@@ -99,6 +99,14 @@ final class MenuModel: ObservableObject {
         failedAction != nil && current?.server == .inactive && current?.state == .unverified
     }
 
+    func prepareForDisplay() {
+        // Two accounts can have identical local status after a logout and
+        // sign-in while the popover was closed. Never reuse the previous check.
+        current = nil
+        standaloneCheck = nil
+        failedAction = nil
+    }
+
     func refresh() async {
         guard !refreshing, busy == nil, !stopping else { return }
         refreshing = true

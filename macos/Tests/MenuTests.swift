@@ -28,6 +28,12 @@ enum MenuTests {
         await model.refresh()
         await model.performAction(.verify)
         precondition(model.standaloneCheck != nil)
+        // The CLI can change accounts while local observation is paused.
+        // Both accounts produce the same inactive, unverified snapshot.
+        model.prepareForDisplay()
+        precondition(model.current == nil)
+        await model.refresh()
+        precondition(model.current?.state == .unverified && model.standaloneCheck == nil)
         fail = true
         await model.performAction(.verify)
         await model.refresh()
@@ -39,6 +45,11 @@ enum MenuTests {
         } catch {
             precondition(!model.stopping)
         }
+        model.prepareForDisplay()
+        await model.refresh()
+        precondition(model.failedAction == nil && !model.offerSignIn)
+        await model.performAction(.verify)
+        precondition(model.offerSignIn)
         fail = false
         await model.performAction(.login)
         precondition(calls.suffix(2) == ["login", "status"])

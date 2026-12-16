@@ -105,6 +105,10 @@ The menu monitors the live server. The offline demo runs independently.
 | Sign In… | Open Microsoft sign-in in the browser. The first sign-in uses Chrome by default and grants no conversation access. Reauthentication keeps existing grants. |
 | Quit Teams MCP | Stop the server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
 
+When the server is inactive, the menu shows a successful check only until
+you close the panel. Reopening it reads local status again. Choose Check
+Session for a fresh online verification.
+
 Stopping preserves the saved session, stored grants and the operation journal.
 Temporary grants and pending reviews end with the process. Microsoft may
 require another sign-in after the browser closes. Let writes finish before
