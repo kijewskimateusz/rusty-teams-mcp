@@ -4,9 +4,9 @@ The standalone server reads Teams data on demand and supports
 [owner-reviewed writes](#review-a-write) for a work or school account. All access
 starts disabled. You can try the [offline demo](#run-the-demo) without signing in.
 
-Install the executable on your PATH or use its absolute path for each
-command below. The program is named `teams-mcp.exe` on Windows. The browser
-profile is separate from the desktop app and from your normal browser.
+The server requires **macOS on Apple Silicon** (`aarch64-apple-darwin`).
+Install `teams-mcp` on your PATH or use its absolute path for each command below.
+The browser profile is separate from the desktop app and from your normal browser.
 
 The MCP client starts the process. It waits silently for one JSON-RPC message per
 line on stdin, reserves stdout for the protocol and sends diagnostics to stderr.
@@ -42,9 +42,10 @@ session lifetime or individual operations.
    teams-mcp login --profile work --allow-chat 48:notes
    ```
 
-   On macOS and Linux, the first login defaults to Chrome. For Chromium, Edge
-   or Brave, add `--browser chromium`, `--browser edge` or `--browser brave`
-   to this command. The profile remembers the browser. Windows uses WebView2.
+   The first login defaults to Chrome. For Chromium, Edge or Brave, add
+   `--browser chromium`, `--browser edge` or `--browser brave` to this command.
+   The server looks for the selected app in `/Applications` and then
+   `~/Applications`. The profile remembers the browser.
 
    Complete sign-in and any MFA in the browser within five minutes. Keep the
    window open until the command reports success. Never provide a password,
@@ -55,7 +56,7 @@ session lifetime or individual operations.
    even when your notes are absent from the first page of `list_chats`.
 
 When the server is running, the terminal command uses a private, same-user
-connection to it. The server minimizes the Chrome window or hides WebView2,
+connection to it. The server minimizes the browser window after sign-in,
 keeping the same browser session until stdin closes. You can also run `login`
 before connecting the client. That closes the browser after verification.
 If the session survives closing, the first permitted online request resumes it
@@ -611,16 +612,15 @@ the next start retries it before allowing access.
 - Choose a name of 1–32 lowercase ASCII letters, digits, underscores or hyphens,
   starting with a letter. One server owns each profile. A second gets
   `profile_in_use`. Use a different name for another client.
-- On macOS and Linux, the default is Chrome. Select an installed browser at
-  first login with `--browser chrome`, `chromium`, `edge` or `brave`. Windows uses
-  WebView2. Browser choice stays with the profile. There is no automatic switch
-  to another browser, account or API. Firefox and guest organizations are
-  outside this stage.
-- The default directory is `RustyTeamsMcp` inside the OS user's local application
-  data directory. To override it, set `TEAMS_MCP_HOME` to the same absolute,
-  private directory for both client and terminal. On Unix only the owner may
-  access it. Treat it as sensitive. The browser can store session and Teams Web
-  data, and local settings include account, organization and allowed chat and channel IDs.
+- Chrome is the default. Select an installed browser at first login with
+  `--browser chrome`, `chromium`, `edge` or `brave`. Browser choice stays with
+  the profile. There is no automatic switch to another browser, account or
+  API. Firefox and guest organizations are outside this stage.
+- The default directory is `~/Library/Application Support/RustyTeamsMcp`.
+  To override it, set `TEAMS_MCP_HOME` to the same absolute, private directory
+  for both client and terminal. Only the owner may access it. Treat it as
+  sensitive. The browser can store session and Teams Web data, and local
+  settings include account, organization and allowed chat and channel IDs.
 - Startup, tool discovery and `session_status` stay local. The server fetches
   pages on demand with no scheduled synchronization or persistent message
   database. The Teams Web page can still generate its own network traffic.
@@ -693,8 +693,8 @@ verification with Teams. Synthetic tests cover scheduling, editing,
 cancellation, restart, duplicate prevention and channel preferences.
 
 The checks excluded writes to other people and channels, read-state changes
-and interactive review of individual writes. Linux and Windows cross-checks
-cover compilation only. Browser behavior depends on the platform and tenant.
+and interactive review of individual writes. Browser behavior depends on the
+selected browser and tenant policies.
 
 ## Run the demo
 
@@ -745,7 +745,8 @@ temporary profiles. It runs the compiled stdio server over pipes, checks the
 owner channel and simulates Teams at the browser transport boundary. It also
 checks that the server dependency tree stays independent of the desktop,
 HTTP server and calendar integrations. Run it from a checkout with Bash,
-a Rust toolchain including rustfmt, cached Cargo dependencies and Node.js.
+a native `aarch64-apple-darwin` Rust toolchain including rustfmt, cached Cargo
+dependencies, Node.js and Python 3.11+.
 
 ```sh
 ./scripts/test-teams-mcp.sh
@@ -782,5 +783,5 @@ waits and reports when the first pages lack an eligible conversation or post.
 python3 scripts/check-teams-mcp-reads.py --live --collections target/release/teams-mcp
 ```
 
-On Windows, pass `target/release/teams-mcp.exe`. To select a supported browser
-explicitly, add e.g. `--browser chrome` on macOS or Linux.
+To choose a browser explicitly, add the `--browser` option, for example
+`--browser chrome`.

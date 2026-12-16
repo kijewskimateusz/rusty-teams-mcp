@@ -8,15 +8,11 @@ publish.workspace = true
 [dependencies]
 serde_json.workspace = true
 session.workspace = true
-
-[target.'cfg(unix)'.dependencies]
 directories.workspace = true
 libc = "0.2"
 tokio.workspace = true
 
 [dev-dependencies]
 url.workspace = true
-
-[target.'cfg(unix)'.dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

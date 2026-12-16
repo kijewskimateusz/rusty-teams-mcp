@@ -10,8 +10,6 @@ mod profile;
 mod requests;
 mod tools;
 mod web;
-#[cfg(windows)]
-mod windows;
 
 use std::sync::Arc;
 
@@ -34,7 +32,6 @@ pub async fn serve_demo() -> Result<(), Box<dyn std::error::Error + Send + Sync>
 }
 
 async fn interrupted() {
-    #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
         tokio::select! {

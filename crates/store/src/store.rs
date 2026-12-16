@@ -1,4 +1,5 @@
 use std::ops::{Deref, DerefMut};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -49,58 +50,44 @@ impl Store {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            #[cfg(unix)]
             let created = !parent.exists();
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
                 .create(parent)
                 .map_err(|source| Error::DataDirectory {
                     path: parent.display().to_string(),
                     source,
                 })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let default_parent = default_database_path(crate::account::process())
-                    .ok()
-                    .and_then(|path| path.parent().map(Path::to_owned));
-                if created || default_parent.as_deref() == Some(parent) {
-                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|source| Error::DataDirectory {
-                            path: parent.display().to_string(),
-                            source,
-                        })?;
-                }
+            let default_parent = default_database_path(crate::account::process())
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_owned));
+            if created || default_parent.as_deref() == Some(parent) {
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(
+                    |source| Error::DataDirectory {
+                        path: parent.display().to_string(),
+                        source,
+                    },
+                )?;
             }
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            (|| -> std::io::Result<()> {
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .mode(0o600)
-                    .open(path)?;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                tighten_sidecars(path)
-            })()
-            .map_err(|source| Error::DataDirectory {
-                path: path.display().to_string(),
-                source,
-            })?;
-        }
+        (|| -> std::io::Result<()> {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            tighten_sidecars(path)
+        })()
+        .map_err(|source| Error::DataDirectory {
+            path: path.display().to_string(),
+            source,
+        })?;
         let connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         let mut store = Self::from_connection(connection)?;
-        #[cfg(unix)]
         tighten_sidecars(path).map_err(|source| Error::DataDirectory {
             path: path.display().to_string(),
             source,
@@ -162,9 +149,7 @@ impl Store {
     }
 }
 
-#[cfg(unix)]
 fn tighten_sidecars(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     for suffix in ["-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
@@ -255,7 +240,6 @@ pub(crate) fn json_ids(ids: &[String]) -> String {
 mod tests {
     use super::Store;
 
-    #[cfg(unix)]
     #[test]
     fn database_and_sidecars_are_private_in_new_and_existing_directories() {
         use std::os::unix::fs::PermissionsExt;
@@ -300,7 +284,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn opening_a_custom_database_does_not_chmod_a_shared_directory() {
         use std::os::unix::fs::PermissionsExt;

@@ -1,5 +1,6 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use mcp::Access;
@@ -7,24 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Failure, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserChoice {
+    #[default]
     Chrome,
     Chromium,
     Edge,
     Brave,
-    Webview2,
-}
-
-impl Default for BrowserChoice {
-    fn default() -> Self {
-        if cfg!(windows) {
-            Self::Webview2
-        } else {
-            Self::Chrome
-        }
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,31 +128,23 @@ pub struct Profile {
 }
 
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(path)?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(path)?;
     let meta = path.symlink_metadata()?;
     if !meta.is_dir() {
         return Err(Failure::ProfileUnavailable);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions.
-        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-            return Err(Failure::ProfileUnavailable);
-        }
+    // SAFETY: geteuid has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(Failure::ProfileUnavailable);
     }
     Ok(())
 }
 
 // Chromium creates a symlink named SingletonLock containing hostname-pid.
 // Only treat a lock as stale when we can positively establish local process exit.
-#[cfg(unix)]
 pub fn browser_busy(directory: &Path) -> bool {
     let target = match fs::read_link(directory.join("SingletonLock")) {
         Err(error) if error.kind() == ErrorKind::NotFound => return false,
@@ -219,11 +202,7 @@ impl Profile {
     pub fn try_lock(&self) -> Result<Option<File>> {
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         let lock = opts.open(self.file("lock"))?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(lock)),
@@ -297,7 +276,6 @@ impl Profile {
         if directory.try_exists()? {
             // Chromium owns this link for the lifetime of the browser. Do not
             // remove an active profile, even after a crash of the MCP process.
-            #[cfg(unix)]
             if browser_busy(&directory) {
                 return Err(Failure::LogoutPending);
             }

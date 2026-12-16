@@ -13,7 +13,6 @@ use crate::error::{Failure, Result};
 use crate::manager::Manager;
 use crate::profile::{OwnerCommand, Profile};
 
-#[cfg(unix)]
 mod platform {
     use super::*;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -101,9 +100,6 @@ mod platform {
         Ok(stream)
     }
 }
-
-#[cfg(windows)]
-use crate::windows::control as platform;
 
 async fn send(stream: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec(message).map_err(|_| Failure::InvalidRequest)?;

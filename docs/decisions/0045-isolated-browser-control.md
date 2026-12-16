@@ -19,7 +19,7 @@ and stop when the client closes stdin.
 Lock a private, named profile for the lifetime of the process. On Unix,
 [launch Chromium](../../crates/browser/src/isolated.rs) with an inherited
 DevTools pipe. Start a silent resume headless. For interactive login, minimize
-the verified window in place. On Windows, give the [WebView2 host](../../crates/webview/src/host.rs)
+the verified window in place. On Windows, give the [WebView2 host](https://github.com/kijewskimateusz/rusty-teams-mcp/blob/ddf9624fd5a566f55491d5098f8ad7e5a415e119/crates/webview/src/host.rs)
 the server's Tokio runtime and explicit commands for hiding and closing the
 window. Only the Teams Web origin or its supported proxy can run a page
 operation. The server never attaches to an existing browser.

@@ -43,7 +43,7 @@ async fn only_the_owner_can_remove_a_single_profile_and_reuse_it_after_eof() {
             "login_required"
         );
         server.close().await;
-        assert!(!root.join("p-work.sock").exists() && !root.join("p-work.pipe").exists());
+        assert!(!root.join("p-work.sock").exists());
         Server::start(&root).await.close().await;
     })
     .await
@@ -79,6 +79,7 @@ async fn invalid_profiles_and_conflicting_modes_do_not_create_browser_data() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("profiles");
     for args in [
+        vec!["login", "--profile", "work", "--browser", "webview2"],
         vec!["stdio", "--profile", "../work"],
         vec!["stdio", "--profile", "Work"],
         vec!["stdio", "--profile", "work", "--demo"],
@@ -104,7 +105,6 @@ async fn invalid_profiles_and_conflicting_modes_do_not_create_browser_data() {
     assert!(!root.exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn long_data_directory_still_supports_owner_commands() {
     let temp = tempfile::tempdir().unwrap();
@@ -119,7 +119,6 @@ async fn long_data_directory_still_supports_owner_commands() {
     server.close().await;
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_signal_works_while_stdin_is_still_open() {
     timeout(Duration::from_secs(15), async {
@@ -136,7 +135,6 @@ async fn shutdown_signal_works_while_stdin_is_still_open() {
     .unwrap();
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_logout_marker_cannot_redirect_cleanup_to_another_file() {
     let temp = tempfile::tempdir().unwrap();
@@ -158,7 +156,6 @@ async fn a_logout_marker_cannot_redirect_cleanup_to_another_file() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn logout_refuses_an_unknown_browser_owner_or_a_shared_directory() {
     use std::os::unix::fs::{PermissionsExt, symlink};

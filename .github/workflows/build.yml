@@ -13,11 +13,8 @@ jobs:
 
   package:
     needs: tests
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
+    name: Package / macOS arm64
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
@@ -31,8 +28,10 @@ jobs:
         run: python scripts/package-teams-mcp.py
       - uses: actions/upload-artifact@v7
         with:
-          name: teams-mcp-${{ matrix.os }}
-          path: dist/teams-mcp-*
+          name: teams-mcp-aarch64-apple-darwin
+          path: |
+            dist/teams-mcp-*-aarch64-apple-darwin.tar.gz
+            dist/teams-mcp-*-aarch64-apple-darwin.tar.gz.sha256
           if-no-files-found: error
 
   publish:
@@ -44,17 +43,25 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: teams-mcp-*
+          name: teams-mcp-aarch64-apple-darwin
           path: dist
-          merge-multiple: true
-      - name: Verify the three native packages
+      - name: Verify the Apple Silicon archive and its checksum
         working-directory: dist
         run: |
-          test "$(find . -name '*.sha256' | wc -l)" -eq 3
-          sha256sum --check ./*.sha256
+          shopt -s nullglob dotglob
+          files=(*)
+          archives=(teams-mcp-*-aarch64-apple-darwin.tar.gz)
+          test "${#files[@]}" -eq 2
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          [[ -f "$archive" && ! -L "$archive" ]]
+          [[ -f "$archive.sha256" && ! -L "$archive.sha256" ]]
+          sha256sum "$archive" | cmp - "$archive.sha256"
       - uses: softprops/action-gh-release@v3
         with:
-          files: dist/teams-mcp-*
+          files: |
+            dist/teams-mcp-*-aarch64-apple-darwin.tar.gz
+            dist/teams-mcp-*-aarch64-apple-darwin.tar.gz.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

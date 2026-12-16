@@ -19,7 +19,6 @@ pub trait Host: Transport {
 
 pub type Launch = dyn Fn(BrowserChoice, &Path, bool) -> Result<Arc<dyn Host>> + Send + Sync;
 
-#[cfg(unix)]
 pub fn launch(choice: BrowserChoice, directory: &Path, visible: bool) -> Result<Arc<dyn Host>> {
     use browser::ChromiumBrowser;
     let program = match choice {
@@ -27,7 +26,6 @@ pub fn launch(choice: BrowserChoice, directory: &Path, visible: bool) -> Result<
         BrowserChoice::Chromium => ChromiumBrowser::Chromium,
         BrowserChoice::Edge => ChromiumBrowser::Edge,
         BrowserChoice::Brave => ChromiumBrowser::Brave,
-        BrowserChoice::Webview2 => return Err(Failure::BrowserUnsupported),
     }
     .program()
     .ok_or(Failure::BrowserUnavailable)?;
@@ -39,7 +37,6 @@ pub fn launch(choice: BrowserChoice, directory: &Path, visible: bool) -> Result<
     Ok(Arc::new(browser))
 }
 
-#[cfg(unix)]
 impl Host for browser::IsolatedChromium {
     fn hide(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async {
@@ -57,9 +54,6 @@ impl Host for browser::IsolatedChromium {
         Box::pin(async { self.stop().await.map_err(|_| Failure::BrowserInUse) })
     }
 }
-
-#[cfg(windows)]
-pub use crate::windows::launch;
 
 pub async fn connect(host: Arc<dyn Host>, visible: bool) -> Result<Session> {
     let budget = if visible {

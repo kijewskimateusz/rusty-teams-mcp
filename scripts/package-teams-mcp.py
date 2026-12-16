@@ -1,10 +1,11 @@
-"""Stage the server sources or package and smoke-test a native release (Python 3.11+)."""
+"""Stage server sources or verify an Apple Silicon release (Python 3.11+)."""
 
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,8 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = "teams-mcp.exe" if os.name == "nt" else "teams-mcp"
+BINARY = "teams-mcp"
+TARGET = "aarch64-apple-darwin"
 WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
 VERSION = WORKSPACE["package"]["version"]
 
@@ -29,6 +31,8 @@ def stage(destination):
         target = destination / path
         target.mkdir(parents=True)
         shutil.copyfile(ROOT / path / "Cargo.toml", target / "Cargo.toml")
+        if (ROOT / path / "build.rs").is_file():
+            shutil.copyfile(ROOT / path / "build.rs", target / "build.rs")
         for name in ("src", "tests", "assets"):
             folder = ROOT / path / name
             if folder.exists():
@@ -64,10 +68,19 @@ def smoke(binary, home, args, expected):
         raise RuntimeError("Unexpected diagnostic or browser launch during local discovery")
 
 
-def check_native_libraries(binary):
-    """A macOS archive has no private framework or package-manager runtime."""
-    if sys.platform != "darwin":
-        return
+def check_host():
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        raise RuntimeError("Packaging requires native macOS on Apple Silicon")
+    rust = subprocess.check_output(["rustc", "-vV"], text=True)
+    if f"host: {TARGET}" not in rust.splitlines():
+        raise RuntimeError(f"Packaging requires the native {TARGET} Rust toolchain")
+
+
+def check_binary(binary):
+    """Verify the extracted executable before running it, including on Rosetta-capable Macs."""
+    archs = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+    if archs != ["arm64"]:
+        raise RuntimeError(f"Expected an arm64-only Mach-O executable, got {archs}")
     linked = subprocess.check_output(["otool", "-L", binary], text=True)
     for line in linked.splitlines()[1:]:
         library = line.strip().split(" (compatibility version", 1)[0]
@@ -77,11 +90,8 @@ def check_native_libraries(binary):
 
 def package(output):
     """Package the host build only. Smoke-test the extracted copy before publishing."""
-    host = next(line.removeprefix("host: ") for line in
-                subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
-                if line.startswith("host: "))
-    name = f"teams-mcp-{VERSION}-{host}"
-    kind = "zip" if os.name == "nt" else "gztar"
+    check_host()
+    name = f"teams-mcp-{VERSION}-{TARGET}"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
@@ -94,11 +104,11 @@ def package(output):
         # Keep the installed guide self-contained, without source-tree links.
         guide, _, _ = guide.partition("\n## Test locally\n")
         (staging / "README.md").write_text(guide, encoding="utf-8")
-        archive = Path(shutil.make_archive(str(work / name), kind, work, name))
+        archive = Path(shutil.make_archive(str(work / name), "gztar", work, name))
         unpacked = work / "unpacked"
         shutil.unpack_archive(archive, unpacked)
         binary = unpacked / name / BINARY
-        check_native_libraries(binary)
+        check_binary(binary)
         home = work / "profile"
         smoke(binary, home, ["--demo"], {
             "list_chats", "list_channels", "read_messages", "recent_messages",

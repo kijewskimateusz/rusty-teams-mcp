@@ -23,7 +23,6 @@ const ALLOWED_PATHS: &[(&str, &str)] = &[
         "sign-in, token refresh, page hosts, token audiences",
     ),
     ("browser/", "headless browser page targets"),
-    ("webview/", "WebView2 page hosts"),
     ("core/src/links.rs", "link classification"),
     ("core/src/meeting_join.rs", "meeting join link parsing"),
     ("core/src/message_link.rs", "message link parsing"),

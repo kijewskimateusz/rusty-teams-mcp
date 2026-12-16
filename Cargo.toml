@@ -8,7 +8,6 @@ members = [
     "crates/session",
     "crates/store",
     "crates/teams-mcp",
-    "crates/webview",
 ]
 default-members = ["crates/teams-mcp"]
 resolver = "2"
@@ -44,7 +43,6 @@ store = { path = "crates/store" }
 mcp = { path = "crates/mcp" }
 teams-core = { path = "crates/core" }
 chatsvc = { path = "crates/chatsvc" }
-webview = { path = "crates/webview" }
 browser = { path = "crates/browser" }
 
 [profile.dev]

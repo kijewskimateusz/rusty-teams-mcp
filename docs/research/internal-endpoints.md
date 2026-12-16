@@ -5,10 +5,11 @@ This inventory covers the shared service adapters retained in the fork. The
 to MCP clients. Each non-Graph host belongs in a named service module checked
 by [the endpoint test](../../crates/chatsvc/tests/internal_endpoints.rs).
 
-The [server session](../../crates/teams-mcp/src/web.rs) uses a Teams Web tab
-with native HTTP disabled. Authenticated requests run through the page, using
-the isolated Chromium pipe or WebView2. Other adapters and the Teams Free
-research below do not imply that those features are enabled. The
+The [server session](../../crates/teams-mcp/src/web.rs) requires macOS on Apple
+Silicon and uses a Teams Web tab with native HTTP disabled. The server controls
+the tab through a private Chromium DevTools pipe. The page makes authenticated
+requests. Other adapters and the Teams Free research below do not imply that
+those features are enabled. The
 [upstream inventory](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/docs/research/internal-endpoints.md)
 covers the removed desktop, calling and calendar components.
 
@@ -19,10 +20,10 @@ R means read, W means write. The last column indicates possible Graph replacemen
 | Host + path | Method | Module | Used for | R/W | Graph? |
 |---|---|---|---|---|---|
 | `login.microsoftonline.com/{tenant}/oauth2/v2.0/token` | POST | `crates/session/assets/fetch.js` | refresh access token per resource from the MSAL refresh token | W | no - the auth flow itself |
-| `login.microsoftonline.com/GetUserRealm.srf?login={email}&json=1` | GET | `crates/session/src/user_realm.rs` | cold-start email prompt (ADR 0031, Linux/macOS): classify an email as work/school vs. consumer *before* any browser profile opens, so the right product path (Work vs. Personal) starts first try. Called directly over `reqwest` (rustls) — the only Microsoft request Rust makes itself instead of through a signed-in page; there is no session yet to run a page-fetch in. `ConsumerDomain: true` → Personal, `NameSpaceType: "Managed"`/`"Federated"` → Work, anything else (including a failed request) → `Unknown`, which the cold-start flow (`AppState::submit_cold_start_email`) maps to Work, matching the web client's own fallback | R | no |
-| `teams.cloud.microsoft/` | page load | `crates/browser/src/isolated.rs`, `crates/session/src/app.rs`, `crates/webview/src/host.rs` | Teams web session that holds the MSAL cache | R | no |
+| `login.microsoftonline.com/GetUserRealm.srf?login={email}&json=1` | GET | `crates/session/src/user_realm.rs` | classify an email as work/school or consumer before sign-in using `reqwest` (upstream ADR 0031). The MCP server does not call this adapter. | R | no |
+| `teams.cloud.microsoft/` | page load | `crates/browser/src/isolated.rs`, `crates/session/src/app.rs` | Teams Web session that holds the MSAL cache | R | no |
 | `teams.cloud.microsoft/robots.txt` | page load | `crates/session/src/app.rs` | parked tab | R | no |
-| `outlook.office.com/mail/`, `outlook.cloud.microsoft/mail/`, `outlook.cloud.microsoft/owa/favicon.ico` | page load | `crates/session/src/app.rs`, `crates/webview/src/host.rs` | second token source (Graph `Chat.*` tokens), parked tab | R | no |
+| `outlook.cloud.microsoft/mail/`, `outlook.cloud.microsoft/owa/favicon.ico` | test fixture | `crates/session/src/app.rs` | examples of unrelated tabs to exclude from Teams sessions | R | no |
 
 Token audiences (not requests): `crates/session/src/scope.rs` - `ic3.teams.office.com`, `presence.teams.microsoft.com`, `outlook.office.com`, `api.spaces.skype.com`; `crates/chatsvc/src/channel_notifications.rs` - `uis.teams.microsoft.com`; chatsvcagg for CSA.
 
@@ -181,8 +182,8 @@ Base and token resource come from `POST teams.cloud.microsoft/api/authsvc/v1.0/a
 |---|---|---|---|
 | `127.0.0.1:9222/json/*`, `ws://127.0.0.1:9222/devtools/page/{id}` | GET, PUT, WS | `crates/session/src/http.rs`, `crates/session/src/transport.rs` | local CDP test fixtures only in this fork |
 | Client standard streams | JSON-RPC | `crates/mcp/src/stdio.rs` | MCP transport, no HTTP endpoint |
-| Private profile owner connection | Unix socket or Windows named pipe | `crates/teams-mcp/src/control.rs`, `crates/teams-mcp/src/windows.rs` | change grants, review, login and local logout |
-| Private browser connection | Chromium pipe or WebView2 | `crates/browser/src/isolated.rs`, `crates/webview/src/transport.rs` | run authorized calls in the Teams tab |
+| Private profile owner connection | Same-user Unix socket | `crates/teams-mcp/src/control.rs` | change grants, review, login and local logout |
+| Private browser connection | Inherited Chromium DevTools pipe | `crates/browser/src/isolated.rs` | run authorized calls in the Teams tab |
 
 ## Graph calls made from service crates (for completeness)
 

@@ -1,8 +1,9 @@
 # teams-mcp
 
-A local Microsoft Teams MCP server for work and school accounts. Connect a client over
-stdio, sign in through Teams Web and fetch conversations when you need them. The MCP
-client owns the process. Closing stdin also stops the temporary listener and browser.
+A local Microsoft Teams MCP server for work and school accounts. It requires
+**macOS on Apple Silicon**. Connect a client over stdio, sign in through Teams Web
+and fetch conversations when you need them. The MCP client owns the process.
+Closing stdin also stops the temporary listener and browser.
 
 The server can read chats and channel threads, open Activity notifications, search
 messages, return Teams links, list shared pins, translate messages, check read
@@ -17,24 +18,31 @@ reviews each write by default.
 
 ## Install
 
-Extract the archive for your platform and put `teams-mcp` (`teams-mcp.exe` on
-Windows) on your PATH. From a checkout with a current Rust toolchain and a native
-C/C++ build toolchain, you can install the same program with Cargo.
+Download `teams-mcp-<version>-aarch64-apple-darwin.tar.gz` and its `.sha256`
+file into the same directory. Verify the checksum from that directory.
+
+```sh
+shasum -a 256 -c teams-mcp-*-aarch64-apple-darwin.tar.gz.sha256
+```
+
+If the check passes, extract the archive and put `teams-mcp` on your PATH.
+
+To install from a checkout, use the Xcode Command Line Tools and a native Rust
+toolchain. The `host` line in `rustc -vV` should say `aarch64-apple-darwin`.
 
 ```sh
 cargo install --locked --path crates/teams-mcp
 teams-mcp --version
 ```
 
-On macOS and Linux, install Chrome, Chromium, Edge or Brave. Windows uses the
-WebView2 runtime. Only sign in where your organization permits the integration.
+For Teams Web, install Chrome, Chromium, Edge or Brave in `/Applications` or
+`~/Applications`. Only sign in where your organization permits the integration.
 Teams Web handles Microsoft sign-in and MFA in a separate profile. No separate
 Entra app registration is required. Organizational access policies still apply.
 
 ## Connect a client
 
-Replace the executable path with the installed absolute path. Use
-`command -v teams-mcp` on Unix or `(Get-Command teams-mcp).Source` in PowerShell.
+Replace the executable path with the absolute path from `command -v teams-mcp`.
 
 ```json
 {
@@ -59,9 +67,9 @@ In a terminal under the same OS user, grant access only to your personal notes.
 teams-mcp login --profile work --allow-chat 48:notes
 ```
 
-On macOS and Linux, the first login uses Chrome by default. To choose another
-browser, add `--browser chromium`, `--browser edge` or `--browser brave` to that
-command. The profile remembers your choice. Windows uses WebView2.
+The first login uses Chrome by default. To choose another browser, add
+`--browser chromium`, `--browser edge` or `--browser brave` to that command.
+The profile remembers your choice.
 
 Complete sign-in in the Microsoft window. Leave it open until the command
 succeeds. Refresh the client's tool list and call `read_messages` with
@@ -86,31 +94,35 @@ teams-mcp logout --profile work --confirm
 
 ## Build and test from source
 
-The [Cargo workspace](Cargo.toml) builds only `teams-mcp`. The offline suite uses
-cached dependencies, Bash and Node.js. Release packaging also needs Python 3.11+.
+The eight crates in the [Cargo workspace](Cargo.toml) build one executable,
+`teams-mcp`. Use the native Rust toolchain above with rustfmt. The offline suite
+uses cached dependencies, Bash, Node.js and Python 3.11+ for the packaging tests.
 
 ```sh
-cargo fetch --locked
+cargo fetch --locked --target aarch64-apple-darwin
 ./scripts/test-teams-mcp.sh
 cargo build --locked --release
 python3 scripts/package-teams-mcp.py
 ```
 
-Packaging produces a native archive and a SHA-256 checksum under `dist/`. The
-script starts the extracted binary in demo mode and with an empty profile,
-checks MCP discovery and verifies clean shutdown without a login. See the
-[Windows instructions](docs/build-windows.md), [roadmap](ROADMAP.md) and
-[implementation plan](MCP-PLAN.md) for platform checks and current limitations.
+Packaging produces a `.tar.gz` archive and a SHA-256 checksum under `dist/`.
+The script requires a Mach-O executable containing only the `arm64` architecture
+and checks its linked libraries. It starts the extracted binary in demo mode
+and with an empty profile, checks MCP discovery and verifies clean shutdown
+without a login. See the [roadmap](ROADMAP.md) and [implementation plan](MCP-PLAN.md)
+for current limitations.
+
 The [optional read check](crates/teams-mcp/README.md#optional-teams-web-read-check)
 measures remote search and diagnoses listener gaps on an approved test account.
 It runs separately from the offline suite.
 
 ## Releases
 
-A merge into `main` runs tests. The [current packaging workflow](.github/workflows/build.yml)
-publishes a GitHub Release when a `v*` tag is pushed. A manual run builds artifacts
-for inspection. The [release plan](RELEASE-PLAN.md) proposes a manually prepared
-draft with release notes, three archives and their SHA-256 checksums.
+A merge into `main` runs [server tests](.github/workflows/test.yml) on `macos-15`.
+The [packaging workflow](.github/workflows/build.yml) publishes a GitHub Release
+when a `v*` tag is pushed. A manual run builds the archive and checksum for
+inspection. The [release plan](RELEASE-PLAN.md) proposes preparing a draft
+with release notes and both files for review before publication.
 
 Based on [Rusty Teams](https://github.com/danieldaeschle/rusty-teams).
 Distributed under the [MIT license](LICENSE).

@@ -1,2 +1,1 @@
-# Bash scripts also run on Windows runners.
 *.sh text eol=lf

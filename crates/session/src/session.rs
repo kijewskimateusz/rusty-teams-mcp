@@ -33,8 +33,7 @@ pub struct SessionConfig {
     pub token_cooldown: Duration,
     pub token_poll: Duration,
     /// How long the reloaded tab must stay on the Microsoft sign-in page before a token wait gives
-    /// up early. A silent sign-in passes through that page too, e.g. WebView2 signing in with the
-    /// Windows account under device-based Conditional Access.
+    /// up early. A silent sign-in can also pass through this page briefly.
     pub login_page_wait: Duration,
     pub evaluate_timeout: Duration,
     pub max_throttle_retries: usize,
@@ -640,8 +639,7 @@ impl Session {
     }
 
     /// Gives MSAL's session-cookie cache key an expiry so the next start can still read the token
-    /// cache. Works over CDP for WebView2 and a managed Chrome session, and over BiDi for Firefox
-    /// through the `storage` module.
+    /// cache in the isolated browser profile.
     pub async fn persist_msal_key(&self) -> Result<bool> {
         if !self.can_persist_msal_key() {
             return Ok(false);

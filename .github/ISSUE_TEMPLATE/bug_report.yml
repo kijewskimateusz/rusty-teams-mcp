@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: Server version and platform
-      description: Include the output of teams-mcp --version, your OS and which browser or WebView2 you used.
+      description: Include the output of teams-mcp --version, your macOS version, Apple chip and browser.
     validations:
       required: true
   - type: textarea

@@ -11,7 +11,6 @@ result
 docs/*
 !docs/decisions/
 !docs/decisions/**
-!docs/build-windows.md
 !docs/research/
 docs/research/*
 !docs/research/internal-endpoints.md

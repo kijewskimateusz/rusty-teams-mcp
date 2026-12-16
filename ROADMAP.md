@@ -1,7 +1,8 @@
 # teams-mcp roadmap
 
-The [implementation plan](MCP-PLAN.md) tracks the standalone fork. It uses
-interactive Teams Web sign-in, a client-managed stdio process and on-demand
+The [standalone fork](MCP-PLAN.md) supports only
+[macOS on Apple Silicon](docs/decisions/0056-apple-silicon-only.md).
+It uses interactive Teams Web sign-in, a client-managed stdio process and on-demand
 requests to Microsoft. The [server guide](crates/teams-mcp/README.md) describes
 access limits and the behavior of each tool.
 
@@ -18,9 +19,7 @@ access limits and the behavior of each tool.
   bounds each remote page and shares directory checks across hits. The
   [read-only check](scripts/check-teams-mcp-reads.py) reproduced a service
   loss report during registration and verified search paging on macOS.
-- Finish native validation on Windows and Linux, including interactive
-  sign-in and silent resume. Verify additional writes only on permitted
-  test destinations.
+- Verify additional writes only on permitted test destinations.
 
 ## Stage 9
 
@@ -51,9 +50,11 @@ access limits and the behavior of each tool.
 
 ## Distribution
 
-The [release plan](RELEASE-PLAN.md) proposes selecting a version and commit,
-reviewing generated notes and tested native packages in a draft, then publishing
-on demand. A merge to `main` continues to run tests only.
+Each release packages the `aarch64-apple-darwin` executable, guide and license
+in one `.tar.gz` archive with a separate `.sha256` file. The
+[release plan](RELEASE-PLAN.md) proposes selecting a version and commit,
+reviewing generated notes and both files in a draft, then publishing on demand.
+A merge to `main` continues to run tests only.
 
 ## Later work
 

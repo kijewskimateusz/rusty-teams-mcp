@@ -219,7 +219,7 @@ if __name__ == "__main__":
                         help="sign in interactively with access to all chats and channels")
     parser.add_argument("--collections", action="store_true",
                         help="also allow the private saved list and run only saved, pins and thread checks")
-    parser.add_argument("--browser", choices=["chrome", "chromium", "edge", "brave", "webview2"])
+    parser.add_argument("--browser", choices=["chrome", "chromium", "edge", "brave"])
     parser.add_argument("binary", type=Path)
     options = parser.parse_args()
     try:

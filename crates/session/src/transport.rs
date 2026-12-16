@@ -17,7 +17,7 @@ pub struct Diagnosis {
     pub app_tab_open: bool,
 }
 
-/// Where the signed-in Teams web app lives: a debug port or an embedded webview.
+/// Access to the signed-in Teams tab in the isolated browser.
 pub trait Transport: Send + Sync {
     fn check(&self) -> BoxFuture<'_, Result<()>>;
 

@@ -33,9 +33,9 @@ FORBIDDEN_PATH_PATTERN = re.compile(rf"^({'|'.join(re.escape(folder) for folder 
 WINDOWS_CODE_PATTERN = re.compile(r"^\+.*(cfg\((all\()?windows|target_os\s*=\s*\"windows\")", re.MULTILINE)
 WINDOWS_PATH_PATTERN = re.compile(r"(^|/)(win32|windows)(/|_[a-z]+\.rs$)|_win(dows)?\.rs$")
 # "Not run: Windows" does not count: the line has to say where this build was tested.
-TESTED_EXAMPLE = "Tested: 0.6.1 on Linux"
+TESTED_EXAMPLE = "Tested: 0.9.0 on macOS"
 TESTED_ON_PATTERN = re.compile(
-    r"(?i)\btested:\s*(?:nightly|v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)\s+on\s+(?:mac os|macos|linux|windows)\b"
+    r"(?i)\btested:\s*(?:nightly|v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)\s+on\s+mac ?os\b"
 )
 # Open pull requests from before this instant keep the old Tests rule.
 TESTED_ON_SINCE = datetime(2026, 11, 30, tzinfo=timezone.utc)
@@ -177,7 +177,7 @@ def check(pull_request: PullRequest) -> list[str]:
     tests = find_section(sections, "Tests") or ""
     if tests and needs_tested_line(pull_request) and not TESTED_ON_PATTERN.search(tests):
         missing.append(
-            f"**Tests**: name the app version and the OS where you tested, for example `{TESTED_EXAMPLE}`."
+            f"**Tests**: name the server version tested on macOS, for example `{TESTED_EXAMPLE}`."
         )
     touches_windows = any(WINDOWS_CODE_PATTERN.search(changed.patch) or WINDOWS_PATH_PATTERN.search(changed.path) for changed in pull_request.files)
     if tests and touches_windows and "windows" not in tests.lower():

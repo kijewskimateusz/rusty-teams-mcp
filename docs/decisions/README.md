@@ -16,7 +16,8 @@ Statuses: `proposed`, `accepted`, `superseded`.
 
 Records 0001–0042 describe the original [Rusty Teams source tree](https://github.com/danieldaeschle/rusty-teams/tree/7210e57d4a73c4ba59b8cefe916f139445c51531).
 Paths inside those records refer to that revision. Records from 0043 onwards
-describe this fork.
+describe this fork. [ADR 0056](0056-apple-silicon-only.md) updates the platform
+scope of 0045, 0049, 0054 and 0055.
 
 | | Decision |
 |---|---|
@@ -72,5 +73,6 @@ describe this fork.
 | [0053](0053-mcp-scheduled-messages.md) | Proposed for this fork — Keep scheduled delivery in Teams and scope channel notifications |
 | [0054](0054-server-source-boundary.md) | Proposed for this fork — Keep the server source tree self-contained |
 | [0055](0055-release-approval.md) | Proposed for this fork — Prepare tested release drafts on demand |
+| [0056](0056-apple-silicon-only.md) | Proposed for this fork — Support only macOS on Apple Silicon |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

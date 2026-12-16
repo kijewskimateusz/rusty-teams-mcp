@@ -17,7 +17,7 @@ teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio and an i
 | Workspace and packaging checks | `scripts/test-teams-mcp.sh` with cached dependencies |
 | Validate a native package | `cargo build --locked --release -p teams-mcp` followed by `python3 scripts/package-teams-mcp.py` |
 
-Code under `cfg(windows)` is not compiled by tests on Linux or macOS. CI builds it on Windows. If you change it and cannot build it, say so in the PR.
+The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). Server CI runs on `macos-15`.
 
 ## Rules
 
@@ -33,7 +33,7 @@ Code under `cfg(windows)` is not compiled by tests on Linux or macOS. CI builds 
 |---|---|
 | Commands, live tools and permissions | `crates/teams-mcp/src/` and `crates/teams-mcp/README.md` |
 | MCP stdio and demo | `crates/mcp/src/stdio.rs` and `crates/mcp/src/tools.rs` |
-| Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/webview/src/`, `crates/session/src/` |
+| Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |
 | Microsoft APIs | `crates/graph/src/`, `crates/chatsvc/src/` and `docs/research/internal-endpoints.md` |
 | Shared models, message processing and storage | `crates/core/src/` and `crates/store/src/` |
 | Packaging | `scripts/package-teams-mcp.py`, `.github/workflows/build.yml` and `RELEASE-PLAN.md` |
@@ -48,7 +48,7 @@ The body has `## Summary`, `## AI model`, `## Tests` and `## Review`, plus `## P
 2. No `Closes` / `Fixes` / `Resolves` plus `#n` or an issue URL on this repo: write `## Problem` (at least 80 characters). Say what is wrong or missing, when a user hits it (steps or when/then), and what should happen instead. Write `Closes #123` only when that issue exists.
 3. A `feat` PR needs an issue labelled `status: accepted`. A maintainer sets that label. Do not add it yourself. Without it, do not mark the PR ready: say so.
 4. A change under `crates/app/src/views/`, `settings/`, `components/`, `widgets/`, a `crates/app/src/*_view.rs` file, or `locales/` needs a screenshot in the body, taken with synthetic demo data. No visible change: tick `- [x] No visible change` and say why. Never a real account.
-5. In `## Tests`, say what ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS where you tested (`Tested: 0.6.1 on Linux`). If the diff touches Windows-only code, say whether you built it on Windows. A bug report names the same version and OS where it happens.
+5. In `## Tests`, say what ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS where you tested (`Tested: 0.9.0 on macOS`). If the diff touches Windows-only code, say whether you built it on Windows. A bug report names the same version and OS where it happens.
 6. Scope: no planning folders in the diff (`openspec/`, `.specify/`, `.kiro/`). A `vendor/` change says why in the summary.
 7. At most 5 open PRs, drafts included.
 8. Title: `type(scope): message`. Type is one of `feat fix perf refactor docs test chore ci build`, the scope is lowercase, no emoji. Write it from the user's view. It becomes the release note line.

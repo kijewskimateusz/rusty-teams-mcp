@@ -17,16 +17,9 @@ jobs:
       - run: python3 -m unittest discover -s .github/scripts -v
 
   test:
-    name: Server only / ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
+    name: Server / macOS arm64
+    runs-on: macos-15
     timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -45,7 +38,6 @@ jobs:
           workspaces: standalone
       - name: Fetch locked dependencies
         working-directory: standalone
-        run: |
-          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+        run: cargo fetch --locked --target aarch64-apple-darwin
       - name: Run offline tests without a profile or graphical session
         run: bash scripts/test-teams-mcp.sh standalone

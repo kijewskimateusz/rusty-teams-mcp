@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -170,11 +171,7 @@ impl Queue {
         }
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         opts.open(&path).map_err(|_| Failure::JournalUnavailable)?;
         let db = Connection::open(path)?;
         db.execute_batch(

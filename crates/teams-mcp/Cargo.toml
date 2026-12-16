@@ -29,13 +29,7 @@ uuid.workspace = true
 sha2 = "0.10"
 tokio = { workspace = true, features = ["signal"] }
 tokio-util = "0.7"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-webview.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
 rmcp = { version = "=3.5.1", features = ["client", "transport-async-rw"] }

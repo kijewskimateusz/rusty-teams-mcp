@@ -113,7 +113,7 @@ enum Command {
     Login {
         #[arg(long)]
         profile: String,
-        /// Browser for a new profile. Defaults to Chrome on macOS/Linux and WebView2 on Windows.
+        /// Browser for a new profile. Defaults to Google Chrome.
         #[arg(long)]
         browser: Option<BrowserChoice>,
         #[command(flatten)]
