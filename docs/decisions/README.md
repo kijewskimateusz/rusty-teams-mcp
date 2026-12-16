@@ -14,6 +14,10 @@ Statuses: `proposed`, `accepted`, `superseded`.
 
 ## Records
 
+Records 0001–0042 describe the original [Rusty Teams source tree](https://github.com/danieldaeschle/rusty-teams/tree/7210e57d4a73c4ba59b8cefe916f139445c51531).
+Paths inside those records refer to that revision. Records from 0043 onwards
+describe this fork.
+
 | | Decision |
 |---|---|
 | [0001](0001-dedicated-call-window.md) | Calls and meetings open in their own window |
@@ -55,5 +59,18 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0038](0038-in-app-video-clips-use-libmpv.md) | In-app video clips use libmpv, loaded at runtime |
 | [0040](0040-chat-list-resync-follows-live-updates.md) | The chat list resync follows live updates |
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
+| [0043](0043-standalone-teams-mcp.md) | Proposed for this fork — Run Teams MCP on demand over stdio |
+| [0044](0044-mcp-browser-session.md) | Proposed for this fork — Use the signed-in Teams Web tab for MCP requests |
+| [0045](0045-isolated-browser-control.md) | Proposed for this fork — Keep browser control private to the MCP process |
+| [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
+| [0047](0047-mcp-activity-and-events.md) | Proposed for this fork — Read Activity on demand and share a temporary listener |
+| [0048](0048-mcp-reviewed-writes.md) | Proposed for this fork — Review Teams writes outside MCP and reconcile interrupted delivery |
+| [0049](0049-server-workspace-and-packaging.md) | Proposed for this fork — Build and distribute the standalone server |
+| [0050](0050-mcp-search-and-event-diagnostics.md) | Proposed for this fork — Bound search checks per page and explain gaps per wait |
+| [0051](0051-mcp-saved-pins-and-follow.md) | Proposed for this fork — Separate private saved items from shared pins |
+| [0052](0052-mcp-message-transfers.md) | Proposed for this fork — Bind forwards and file transfers to reviewed destinations |
+| [0053](0053-mcp-scheduled-messages.md) | Proposed for this fork — Keep scheduled delivery in Teams and scope channel notifications |
+| [0054](0054-server-source-boundary.md) | Proposed for this fork — Keep the server source tree self-contained |
+| [0055](0055-release-approval.md) | Proposed for this fork — Prepare tested release drafts on demand |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

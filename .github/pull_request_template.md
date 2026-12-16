@@ -21,7 +21,7 @@
 
 ## Screenshot
 
-<!-- Every change to UI code: one shot of the changed area, taken with demo data (`cargo run -p app -- --demo` or `scripts/headless-shot.sh`), never a real account.
+<!-- Every change to UI code: one shot of the changed area, using synthetic demo data only. Keep real accounts out of screenshots.
      No visible change? Tick the box and say why. -->
 
 - [ ] No visible change:

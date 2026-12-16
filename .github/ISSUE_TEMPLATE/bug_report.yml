@@ -1,59 +1,29 @@
-name: Bug report
-description: Report a bug with client data and a local support package
+name: Server bug
+description: Report a problem with teams-mcp using synthetic data
 title: "Bug: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        File bugs on [danieldaeschle/rusty-teams](https://github.com/danieldaeschle/rusty-teams/issues). Prefer **Settings → Help → Create support package**, then attach those files. Do not paste tokens, cookies, or passwords.
-        A hang dump can contain sign-in tokens and messages from memory, so share it only with people you trust.
+        For security issues, follow SECURITY.md. Keep real Teams content, account and conversation identifiers, credentials, browser profiles and raw protocol output out of reports.
+  - type: input
+    id: version
+    attributes:
+      label: Server version and platform
+      description: Include the output of teams-mcp --version, your OS and which browser or WebView2 you used.
+    validations:
+      required: true
   - type: textarea
     id: what-happened
     attributes:
-      label: What happened
-      description: Steps to reproduce and what you saw.
-      placeholder: 1. Open … 2. Click … 3. …
+      label: Steps and observed behavior
+      description: Include the MCP client, affected tool or command, and any sanitized error code. Reproduce in demo mode when possible.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected
-      description: What should have happened instead.
+      label: Expected behavior
     validations:
       required: true
-  - type: input
-    id: app-version
-    attributes:
-      label: App version
-      description: The Rusty Teams version where this happens (Settings → Help, or the release you installed).
-      placeholder: "0.6.1"
-    validations:
-      required: true
-  - type: dropdown
-    id: os
-    attributes:
-      label: Operating system
-      description: The OS where this happens.
-      options:
-        - Linux
-        - macOS
-        - Windows
-    validations:
-      required: true
-  - type: textarea
-    id: client
-    attributes:
-      label: Client data
-      description: Paste the Client block from Help (or leave blank if you attach client.md).
-      render: markdown
-    validations:
-      required: false
-  - type: checkboxes
-    id: attachments
-    attributes:
-      label: Support package
-      options:
-        - label: I attached the support package files (client.md, scrubbed diagnostics.log, call reports) or explained why not
-          required: false
