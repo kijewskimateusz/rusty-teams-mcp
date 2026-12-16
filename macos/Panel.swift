@@ -80,7 +80,7 @@ struct Panel: View {
 
     private var serverCard: some View {
         let status: (String, Color, String) = switch profile?.server {
-        case .active: ("Active", .green, "Connected locally over stdio.")
+        case .active: ("Active", .green, "Running locally over stdio.")
         case .inactive: ("Inactive", .secondary, "Start the server from your MCP client.")
         case .unavailable: ("Unavailable", .orange, "Couldn’t read the local server status.")
         case nil: ("Checking…", .secondary, "Reading local server status.")
