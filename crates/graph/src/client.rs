@@ -145,6 +145,45 @@ impl Graph {
         Ok(serde_json::from_value(body)?)
     }
 
+    /// Read one bounded page. A continuation must still name this precise
+    /// channel and post. Reuse only its query on the known Graph path.
+    pub async fn channel_page(
+        &self,
+        team: &str,
+        channel: &str,
+        root: Option<&str>,
+        top: usize,
+        next: Option<&str>,
+    ) -> Result<Page<Message>> {
+        let size = top.clamp(1, MESSAGE_PAGE_SIZE);
+        let mut url = match root {
+            Some(id) => urls::channel_replies(team, channel, id, size),
+            None => urls::channel_messages(team, channel, size),
+        };
+        if let Some(link) = next {
+            let (path, query) = link.split_once('?').ok_or(Error::ForeignNextLink)?;
+            let expected = url.split_once('?').unwrap().0;
+            if query.is_empty()
+                || query.contains('#')
+                || percent_encoding::percent_decode_str(path)
+                    .decode_utf8()
+                    .ok()
+                    != percent_encoding::percent_decode_str(expected)
+                        .decode_utf8()
+                        .ok()
+            {
+                return Err(Error::ForeignNextLink);
+            }
+            url = format!("{expected}?{query}");
+        }
+        let scope = Scope::graph("ChannelMessage.Read.All");
+        let body = self.get(&url, &scope).await?;
+        if !body["value"].is_array() {
+            return Err(Error::Decode("missing message page".into()));
+        }
+        Page::parse(body, scope)
+    }
+
     pub async fn channel_replies(
         &self,
         team_id: &str,
@@ -182,6 +221,17 @@ impl Graph {
         let url = urls::channel_delta(team_id, channel_id, modified_after);
         self.get_page(&url, Scope::graph("ChannelMessage.Read.All"))
             .await
+    }
+
+    /// Resolve a specific directory identity without fetching their reporting chain.
+    pub async fn directory_user(&self, user_id: &str) -> Result<User> {
+        let body = self
+            .get(
+                &urls::user_profile(user_id),
+                &Scope::graph("User.ReadBasic.All"),
+            )
+            .await?;
+        Ok(serde_json::from_value(body)?)
     }
 
     pub async fn search_people(&self, query: &str) -> Result<Vec<User>> {

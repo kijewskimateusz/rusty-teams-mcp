@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rusty Teams: a native Microsoft Teams client in Rust (GPUI). It must behave like the Teams web client.
+teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio and an isolated Teams Web session.
 
 ## Read first
 
@@ -11,33 +11,34 @@ Rusty Teams: a native Microsoft Teams client in Rust (GPUI). It must behave like
 
 | Task | Command |
 |---|---|
-| Run with demo data | `cargo run -p app -- --demo` |
-| Format | `cargo fmt`, never `cargo fmt --all` |
-| Test | `cargo test -p <package> <module>`: only the changed module. The package is `name` in the crate's `Cargo.toml` (`crates/core` is `teams-core`). |
-| UI check | `cargo test -p app layout_guard`, then `cargo build -p app && scripts/headless-shot.sh "$(mktemp --suffix=.png)"`. Linux only, needs Xvfb, xdotool and ImageMagick. The script header lists the input options. |
+| Run with demo data | `cargo run --locked -p teams-mcp -- stdio --demo` |
+| Format | `cargo fmt -p <package>`, never `cargo fmt --all` |
+| Test a changed module | `cargo test --locked -p <package> <module>`. Use the name from the crate manifest. The package for `crates/core` is `teams-core`. |
+| Workspace and packaging checks | `scripts/test-teams-mcp.sh` with cached dependencies |
+| Test release automation offline | `python3 -B -m unittest discover -s scripts` |
+| Validate a native package | `cargo build --locked --release -p teams-mcp` followed by `python3 scripts/package-teams-mcp.py` |
 
-Code under `cfg(windows)` is not compiled by tests on Linux or macOS. CI builds it on Windows. If you change it and cannot build it, say so in the PR.
+The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). Server CI runs on `macos-15`.
 
 ## Rules
 
 - No data from a real Teams account in code, tests, logs or screenshots. Use `--demo`.
 - Testing on a real account follows the table in `GUARDRAILS.md`: nothing to other people without the account owner's yes, clean up afterwards.
 - Teams behaviour you copy needs a source. `docs/research/` is local and may be missing. Name the source in the PR (Teams docs, a screenshot, the web client). If you have none, ask in the issue.
-- `vendor/` holds our patched forks. Change it only when the fix belongs there, and say so in the commit body. `cargo fmt --all` would rewrite it.
+- Keep stdout for MCP frames. Preserve the owner approval, conversation scope and profile isolation checks.
+- The desktop forks under `vendor/` were removed. Explain any vendoring change in the commit body.
 
 ## Where a change lives
 
-Open these files first.
-
-| Change | Files |
+| Change | Entry points |
 |---|---|
-| Chat list, folders, pins | `crates/app/src/views/sidebar.rs`, state in `crates/app-state/src/sidebar_model.rs` |
-| Messages, reactions, save and pin | `crates/app/src/views/conversation.rs`, rows in `crates/app-state/src/rows.rs`, reaction toolbar in `crates/app/src/views/message_actions.rs`, save/pin/forward in `crates/app-state/src/message_actions.rs`. Reaction requests are `set_reaction` in `crates/core/src/actions.rs` |
-| Composer, formatting, drafts | `crates/app/src/views/composer.rs`, model `crates/core/src/draft.rs`, saved text `crates/store/src/drafts.rs`. The send request is `send_message` in `crates/core/src/actions.rs` |
-| Sync, paging, hide, unread | `crates/core/src/engine.rs`, tests `crates/core/tests/engine.rs`, transport `crates/core/src/remote.rs` and `crates/chatsvc/` |
-| Call window and media | `crates/app/src/views/call_view.rs` and the other `call_*.rs` files, state in `crates/app-call-model/`, actions in `crates/app-state/src/call/actions.rs`, media loop `drive` in `crates/calling/src/call/mod.rs` |
-| Demo data | Chats in `crates/app-state/src/demo.rs`. Call scenes in `crates/app-call-model/src/demo.rs` and `demo_scene.rs` |
-| Layout overlap rules | `crates/app/src/layout_guard.rs` |
+| macOS menu bar and local status | `macos/`, `crates/teams-mcp/src/control.rs` and `scripts/package-teams-mcp.py` |
+| Commands, live tools and permissions | `crates/teams-mcp/src/` and `crates/teams-mcp/README.md` |
+| MCP stdio and demo | `crates/mcp/src/stdio.rs` and `crates/mcp/src/tools.rs` |
+| Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |
+| Microsoft APIs | `crates/graph/src/`, `crates/chatsvc/src/` and `docs/research/internal-endpoints.md` |
+| Shared models, message processing and storage | `crates/core/src/` and `crates/store/src/` |
+| Packaging and release drafts | `scripts/package-teams-mcp.py`, `scripts/prepare_release.py`, `.github/workflows/build.yml` and `RELEASE-PLAN.md` |
 
 ## Before the PR leaves draft
 
@@ -48,8 +49,8 @@ The body has `## Summary`, `## AI model`, `## Tests` and `## Review`, plus `## P
 1. Commit, run `git fetch origin`, and get at least two independent reviews of `git diff origin/main...HEAD`. A reviewer must not have written the change: a fresh agent session, a subagent, or a review command such as `/code-review` or `/review` (on Copilot, a Copilot code review on the draft PR counts as one). Fix or answer every valid finding. In `## Review`, write one line per review (what ran it), then one line per finding: fixed, or not fixed and why.
 2. No `Closes` / `Fixes` / `Resolves` plus `#n` or an issue URL on this repo: write `## Problem` (at least 80 characters). Say what is wrong or missing, when a user hits it (steps or when/then), and what should happen instead. Write `Closes #123` only when that issue exists.
 3. A `feat` PR needs an issue labelled `status: accepted`. A maintainer sets that label. Do not add it yourself. Without it, do not mark the PR ready: say so.
-4. A change under `crates/app/src/views/`, `settings/`, `components/`, `widgets/`, a `crates/app/src/*_view.rs` file, or `locales/` needs a screenshot in the body, taken with `cargo run -p app -- --demo` or `scripts/headless-shot.sh`. No visible change: tick `- [x] No visible change` and say why. Never a real account.
-5. In `## Tests`, say what ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS where you tested (`Tested: 0.6.1 on Linux`). If the diff touches Windows-only code, say whether you built it on Windows. A bug report names the same version and OS where it happens.
+4. A change under `crates/app/src/views/`, `settings/`, `components/`, `widgets/`, a `crates/app/src/*_view.rs` file, or `locales/` needs a screenshot in the body, taken with synthetic demo data. No visible change: tick `- [x] No visible change` and say why. Never a real account.
+5. In `## Tests`, say what ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS where you tested (`Tested: 0.9.0 on macOS`). If the diff touches Windows-only code, say whether you built it on Windows. A bug report names the same version and OS where it happens.
 6. Scope: no planning folders in the diff (`openspec/`, `.specify/`, `.kiro/`). A `vendor/` change says why in the summary.
 7. At most 5 open PRs, drafts included.
 8. Title: `type(scope): message`. Type is one of `feat fix perf refactor docs test chore ci build`, the scope is lowercase, no emoji. Write it from the user's view. It becomes the release note line.

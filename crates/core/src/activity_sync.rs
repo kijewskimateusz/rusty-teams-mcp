@@ -108,16 +108,19 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     /// A push on the feed conversation: one refresh at a time, a push during it triggers one more.
-    pub async fn refresh_activity(&self) {
+    /// Returns the completion time of the last successful fetch. A caller that
+    /// only queued a refresh on the current worker gets no freshness claim.
+    pub async fn refresh_activity(&self) -> Result<Option<chrono::DateTime<Utc>>> {
         if !self.activity.lock().unwrap().begin_refresh() {
-            return;
+            return Ok(None);
         }
         loop {
-            if let Err(error) = self.refresh_activity_feed().await {
+            let result = self.refresh_activity_feed().await.map(|_| Some(Utc::now()));
+            if let Err(error) = &result {
                 self.report(format!("cannot refresh the activity feed: {error}"));
             }
             if !self.activity.lock().unwrap().refresh_again() {
-                break;
+                return result;
             }
         }
     }

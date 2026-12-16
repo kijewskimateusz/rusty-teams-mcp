@@ -21,7 +21,7 @@ Claude Code, Opus 5.5
 ## Tests
 
 Ran: `cargo test -p app image_cache`.
-Tested: 0.6.1 on Linux.
+Tested: 0.9.0 on macOS.
 Not run: Windows.
 
 ## Review
@@ -54,7 +54,10 @@ class SectionTests(unittest.TestCase):
     def test_issue_reference_only_with_closing_keyword(self):
         self.assertEqual(linked_issue_numbers("Closes #12, fixes #3, see #99"), [3, 12])
         self.assertEqual(linked_issue_numbers("<!-- Closes #123 -->"), [])
-        self.assertEqual(linked_issue_numbers("Fixes: https://github.com/danieldaeschle/rusty-teams/issues/42"), [42])
+        self.assertEqual(linked_issue_numbers(f"Fixes: https://github.com/{pr_gate.REPOSITORY}/issues/42"), [42])
+
+    def test_issue_in_another_repository_cannot_satisfy_the_gate(self):
+        self.assertEqual(linked_issue_numbers(f"Closes https://github.com/{pr_gate.REPOSITORY}-other/issues/42"), [])
 
 
 class GateTests(unittest.TestCase):
@@ -96,19 +99,24 @@ class GateTests(unittest.TestCase):
         self.assertEqual(check(make(files=[UI_FILE], labels=[LABEL_NO_VISUAL])), [])
 
     def test_tests_need_app_version_and_os(self):
-        body = GOOD_BODY.replace("Tested: 0.6.1 on Linux.\n", "")
+        body = GOOD_BODY.replace("Tested: 0.9.0 on macOS.\n", "")
         self.assertIn("Tests", missing_keys(make(body=body)))
-        self.assertEqual(check(make(body=GOOD_BODY.replace("0.6.1", "0.6.1-joe.11"))), [])
-        self.assertEqual(check(make(body=GOOD_BODY.replace("0.6.1 on Linux", "nightly on macOS"))), [])
-        self.assertIn("Tests", missing_keys(make(body=GOOD_BODY.replace("Tested: 0.6.1 on Linux.", "Not run: Windows."))))
+        self.assertEqual(check(make(body=GOOD_BODY.replace("0.9.0", "0.9.0-rc.1"))), [])
+        self.assertEqual(check(make(body=GOOD_BODY.replace("0.9.0 on macOS", "nightly on macOS"))), [])
+        self.assertIn("Tests", missing_keys(make(body=GOOD_BODY.replace("Tested: 0.9.0 on macOS.", "Not run: Windows."))))
+
+    def test_server_change_requires_a_macos_test(self):
+        for other in ("Linux", "Windows"):
+            with self.subTest(other=other):
+                self.assertIn("Tests", missing_keys(make(body=GOOD_BODY.replace("macOS", other))))
 
     def test_docs_and_ci_skip_the_tested_line(self):
-        body = GOOD_BODY.replace("Tested: 0.6.1 on Linux.\n", "")
+        body = GOOD_BODY.replace("Tested: 0.9.0 on macOS.\n", "")
         for path in ("docs/macos-smoke.md", ".github/scripts/pr_gate.py", "CONTRIBUTING.md"):
             self.assertEqual(check(make(body=body, files=[ChangedFile(path, 1, 1)])), [], path)
 
     def test_prs_opened_before_the_cutoff_skip_the_tested_line(self):
-        body = GOOD_BODY.replace("Tested: 0.6.1 on Linux.\n", "")
+        body = GOOD_BODY.replace("Tested: 0.9.0 on macOS.\n", "")
         old = make(body=body)
         old.created_at = "2026-11-29T12:00:00Z"
         self.assertEqual(check(old), [])

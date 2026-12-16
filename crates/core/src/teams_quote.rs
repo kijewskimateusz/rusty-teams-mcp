@@ -13,13 +13,13 @@ const BOT_PREFIX: &str = "28:";
 const FORMAT_VARIANT: &str = "TEAMS";
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TeamsQuote {
+pub struct TeamsQuote {
     pub html: String,
     pub quoted_message: Value,
 }
 
 /// Teams' `createBlockquoteTag`: no quote of a deleted message or without sender or name; the preview may be empty.
-pub(crate) fn teams_quote(record: &MessageRecord) -> Option<TeamsQuote> {
+pub fn teams_quote(record: &MessageRecord) -> Option<TeamsQuote> {
     if record.deleted {
         return None;
     }
@@ -49,7 +49,7 @@ pub(crate) fn teams_quote(record: &MessageRecord) -> Option<TeamsQuote> {
 }
 
 /// The `properties` Teams' `sendMessageInConv` writes; `None` when a mention has no chatsvc shape here.
-pub(crate) fn message_properties(
+pub fn message_properties(
     quote: Option<&TeamsQuote>,
     mentions: &[OutgoingMention],
     importance: Option<&str>,
@@ -72,7 +72,7 @@ pub(crate) fn message_properties(
 }
 
 /// The chatsvc `mentions` entries; `None` for a team or tag mention (their chatsvc ids are not at hand).
-pub(crate) fn mention_entries(mentions: &[OutgoingMention]) -> Option<Vec<Value>> {
+pub fn mention_entries(mentions: &[OutgoingMention]) -> Option<Vec<Value>> {
     mentions.iter().map(mention_entry).collect()
 }
 
@@ -92,7 +92,7 @@ fn mention_entry(mention: &OutgoingMention) -> Option<Value> {
     }))
 }
 
-pub(crate) fn chatsvc_mention_html(html: &str, mentions: &[OutgoingMention]) -> String {
+pub fn chatsvc_mention_html(html: &str, mentions: &[OutgoingMention]) -> String {
     let mut converted = html.to_owned();
     for mention in mentions {
         converted = converted.replace(

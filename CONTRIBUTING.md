@@ -1,4 +1,4 @@
-# Contributing to Rusty Teams
+# Contributing to teams-mcp
 
 Most of this code is written with AI agents, and that is welcome here. Just say which model did the work.
 
@@ -17,7 +17,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 |---|---|
 | Name the model | Every pull request names the tool and model that wrote the change. It tells the reviewer how closely to look. "None" is a valid answer. |
 | Review before the PR | At least two independent reviews of the local diff, each by a reviewer that did not write the change (a fresh agent session or subagent, or a review command). Fix or answer every valid finding and list them in the PR. Details in [AGENTS.md](AGENTS.md#before-the-pr-leaves-draft). |
-| Report only what ran | Say what you tested and what you could not run. No "works" without a run. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.6.1 on Linux`). A bug report names the same version and OS where it happens. |
+| Report only what ran | Say what you tested and what you could not run. No "works" without a run. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.9.0 on macOS`). A bug report names the same version and OS where it happens. |
 | Keep it short | A summary of a few sentences. Long generated descriptions get sent back. |
 | No real data | Nothing from a real Teams account in code, tests, logs or screenshots: no names, chats, ids or tokens. Use `--demo`. |
 
@@ -25,9 +25,9 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 
 - One topic per pull request. No unrelated refactors, no formatting of files you did not change.
 - Fill in the template. The PR gate below checks it.
-- CI runs the tests on Linux and Windows for every pull request.
+- CI stages the server workspace and runs tests on macOS on Apple Silicon for every pull request.
 - Commit and PR title format: `type(scope): message`, with `type` one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`, `build`, a lowercase scope and no emoji.
-- The PR title becomes the squash commit and a line in the release notes (`feat` under New, `fix` under Fixes). Write it as a user would read it: `fix(chat): a sent image no longer blinks`, not `fix(chat): handle download race`.
+- GitHub uses PR titles in generated release notes. Describe the change from the user’s point of view, e.g. `fix(chat): keep replies in the selected thread`. See the [release guide](RELEASE-PLAN.md).
 - Rebase on `main` instead of merging it in. Answer actionable review comments or say that you will not.
 
 ## When a PR is ready for review
@@ -41,7 +41,7 @@ A bot check (`PR gate`) runs on every PR that is not a draft. Until it passes, t
 | Problem | No `Closes #123`: a Problem section says what is wrong or missing, when a user hits it (steps or when/then) and what should happen instead |
 | Issue first | A `feat` PR links an issue labelled `status: accepted` |
 | Screenshot | A change to UI code (`crates/app/src/views/`, `settings/`, `components/`, `widgets/`, `*_view.rs`, `locales/`) shows the changed area with demo data, or ticks "No visible change" with a reason |
-| Tests | What ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.6.1 on Linux`). A change to Windows-only code says whether it was built on Windows |
+| Tests | What ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS (`Tested: 0.9.0 on macOS`). A change to Windows-only code says whether it was built on Windows |
 | Review | At least two independent reviews, each finding fixed or answered |
 | Scope | No planning folders (`openspec/`, `.specify/`, `.kiro/`). A change to `vendor/` says why in the description |
 | Open PRs | At most 5 open PRs, drafts included |
@@ -50,23 +50,15 @@ A PR that passes gets `status: needs review` and goes into the review queue. `ga
 
 ## Build and test
 
-Build setup is in the [README](README.md#quick-start), the Windows cross build in [docs/build-windows.md](docs/build-windows.md). The everyday commands (demo run, format, tests, UI check) are in [AGENTS.md](AGENTS.md#commands).
+Follow the [server build instructions](README.md#build-and-test-from-source) on a Mac with Apple Silicon. Run `cargo test --locked -p <package> <module>` for the modules you change. For workspace and packaging changes run `scripts/test-teams-mcp.sh`. It uses cached dependencies. Keep account tests separate, with explicit grants and a disposable profile.
 
-## Translations
-
-App strings are `crates/app-base/locales/<code>.yml`. `en.yml` is the source. Copy it to a new code, translate the values, and leave the keys and `%{placeholders}` as they are. Keep each value on one line. A missing key stays English. Set `meta.native_name` to the language's own name (`Français`, not `French` and not `English`). Settings lists every language file compiled into the app, under that name, after the next build. German in this repository uses Swiss spelling (`ss`, never `ß`).
+The active workspace is listed in [Cargo.toml](Cargo.toml). The server demo runs with `cargo run --locked -p teams-mcp -- stdio --demo`. The client communicates over standard streams, so keep stdout free of unrelated output.
 
 ## Code
 
 - Small modules, full variable names (`request_id`, not `rid`).
 - Comments only where the code cannot show the reason: ordering, timing, a workaround for outside behaviour.
 - Every non-Graph endpoint sits behind its own named module.
-
-## UI
-
-- Divider lines run to both panel edges.
-- Paddings are aligned: bottom equals side.
-- Soft surfaces, no hard 1 px outlines.
 
 ## Testing with a real account
 

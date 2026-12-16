@@ -55,6 +55,23 @@ impl ChatListing<SessionMessageTransport> {
     pub fn new(session: &Session) -> Self {
         ChatListing::with_transport(SessionMessageTransport::new(session), DEFAULT_REGION)
     }
+
+    /// Fetch the same scoped GETs as `conversation` in input order. A failed
+    /// lookup must not masquerade as an empty or unrestricted chat history.
+    pub async fn conversations(&self, ids: &[&str]) -> Result<Vec<Value>> {
+        let requests: Vec<_> = ids
+            .iter()
+            .map(|id| Request::get(self.conversation_url(id)))
+            .collect();
+        let answers = self.transport.batch(&requests).await?;
+        answers
+            .into_iter()
+            .map(|answer| {
+                ensure_success(&answer)?;
+                Ok(answer.body)
+            })
+            .collect()
+    }
 }
 
 impl<T: MessageTransport> ChatListing<T> {
@@ -76,7 +93,26 @@ impl<T: MessageTransport> ChatListing<T> {
         format!("{}?{VIEW}&pageSize={page_size}", self.conversations_url())
     }
 
+    /// Rebuild a server-supplied catalog continuation on the configured host.
+    pub fn catalog_continuation(&self, link: &str) -> Option<String> {
+        let query = listing_query(None, link).ok()??;
+        if query.is_empty() {
+            return None;
+        }
+        Some(format!("{}?{query}", self.conversations_url()))
+    }
+
     pub async fn page(&self, url: &str) -> Result<ConversationPage> {
+        let mut page = self.catalog_page(url).await?;
+        page.next_url = page
+            .next_url
+            .filter(|link| link != url && !page.conversations.is_empty());
+        Ok(page)
+    }
+
+    /// Keep a continuation even on an empty page. The caller validates and
+    /// tracks it so that it can report a cycle instead of claiming completion.
+    pub async fn catalog_page(&self, url: &str) -> Result<ConversationPage> {
         let body = self.get(url).await?;
         let conversations = body
             .get("conversations")
@@ -86,7 +122,7 @@ impl<T: MessageTransport> ChatListing<T> {
         let next_url = body
             .pointer("/_metadata/backwardLink")
             .and_then(Value::as_str)
-            .filter(|link| !link.is_empty() && *link != url && !conversations.is_empty())
+            .filter(|link| !link.is_empty())
             .map(str::to_owned);
         Ok(ConversationPage {
             conversations,
@@ -94,13 +130,16 @@ impl<T: MessageTransport> ChatListing<T> {
         })
     }
 
-    pub async fn conversation(&self, conversation_id: &str) -> Result<Value> {
-        let url = format!(
+    fn conversation_url(&self, conversation_id: &str) -> String {
+        format!(
             "{}/{}?{VIEW}",
             self.conversations_url(),
             encode(conversation_id)
-        );
-        self.get(&url).await
+        )
+    }
+
+    pub async fn conversation(&self, conversation_id: &str) -> Result<Value> {
+        self.get(&self.conversation_url(conversation_id)).await
     }
 
     /// The thread with its members; members carry ids and roles but no names.
@@ -220,8 +259,15 @@ const PROXY_HOSTS: [&str; 2] = ["teams.cloud.microsoft", "teams.microsoft.com"];
 
 /// The query of an older-page `link` of `conversation_id`'s message list, or, when the link is
 /// not followed, a description of its host and path shape without ids, tokens or query.
-fn older_page_query(
+pub(crate) fn older_page_query(
     conversation_id: &str,
+    link: &str,
+) -> std::result::Result<Option<String>, String> {
+    listing_query(Some(conversation_id), link)
+}
+
+fn listing_query(
+    conversation_id: Option<&str>,
     link: &str,
 ) -> std::result::Result<Option<String>, String> {
     // The parser would read `\` as `/`, drop tabs and newlines, and resolve dot segments: judge
@@ -268,18 +314,26 @@ fn older_page_query(
     } else {
         return Err(shape());
     };
+    if conversation_id.is_none()
+        && matches!(tail, ["users", me, "conversations"] if me.eq_ignore_ascii_case("me"))
+    {
+        return Ok(parsed.query().map(str::to_owned));
+    }
     let ["users", me, "conversations", conversation, "messages"] = tail else {
         return Err(shape());
     };
     let named = percent_decode_str(conversation).decode_utf8().ok();
-    if !me.eq_ignore_ascii_case("me") || named.as_deref() != Some(conversation_id) {
+    if !me.eq_ignore_ascii_case("me")
+        || conversation_id.is_none()
+        || named.as_deref() != conversation_id
+    {
         return Err(shape());
     }
     Ok(parsed.query().map(str::to_owned))
 }
 
 /// `query` names a `view` already.
-fn has_view(query: &str) -> bool {
+pub(crate) fn has_view(query: &str) -> bool {
     query.split('&').any(|pair| {
         pair.split('=')
             .next()

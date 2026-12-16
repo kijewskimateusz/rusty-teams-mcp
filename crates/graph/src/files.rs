@@ -127,6 +127,21 @@ pub fn etag_guid(etag: &str) -> Option<String> {
     (!guid.is_empty()).then(|| guid.to_owned())
 }
 
+// Never pass a wildcard or list of validators to a conditional rollback.
+fn single_revision(etag: &str) -> bool {
+    let value = etag
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(etag);
+    let Some((id, revision)) = value.strip_prefix('{').and_then(|s| s.split_once("},")) else {
+        return false;
+    };
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !revision.is_empty()
+        && revision.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Inclusive range of the chunk that starts at `start`; a multiple of 320 KiB long except at the end.
 pub fn chunk_range_at(start: u64, total: u64) -> (u64, u64) {
     (start, (start + UPLOAD_CHUNK_BYTES).min(total) - 1)
@@ -177,6 +192,49 @@ pub fn next_expected_start(body: &Value) -> Option<u64> {
     range.split('-').next()?.parse().ok()
 }
 
+pub struct SmallUpload {
+    session: SessionGuard,
+    destination: UploadDestination,
+}
+
+impl SmallUpload {
+    pub async fn finish(mut self, bytes: &[u8]) -> Result<UploadedFile> {
+        let total = bytes.len() as u64;
+        if total == 0 || total > UPLOAD_CHUNK_BYTES {
+            return Err(Error::Upload("invalid single-chunk size".into()));
+        }
+        let mut request = Request::anonymous_bytes(
+            Method::Put,
+            self.session.url.clone(),
+            vec![("Content-Range".into(), content_range(0, total - 1, total))],
+            STANDARD.encode(bytes),
+        );
+        request.transfer_limit = Some(512 * 1024);
+        let answer = self
+            .session
+            .session
+            .send(request, &Scope::graph(FILES_SCOPE))
+            .await?;
+        if !matches!(answer.status, 200 | 201) {
+            return Err(Error::Upload("incomplete upload".into()));
+        }
+        self.session.disarm();
+        if answer.body["size"].as_u64() != Some(total) {
+            return Err(Error::Upload("unexpected uploaded size".into()));
+        }
+        if let UploadDestination::Folder(folder) = &self.destination {
+            let parent = &answer.body["parentReference"];
+            if parent["id"] != folder.item_id
+                || parent["driveId"] != folder.drive_id
+                || answer.body["id"] == folder.item_id
+            {
+                return Err(Error::Upload("unexpected upload destination".into()));
+            }
+        }
+        finished_item(answer.body)
+    }
+}
+
 struct SessionGuard {
     session: Session,
     url: String,
@@ -201,6 +259,7 @@ impl Drop for SessionGuard {
         let request = Request {
             method: Method::Delete,
             anonymous: true,
+            transfer_limit: Some(4096),
             ..Request::get(std::mem::take(&mut self.url))
         };
         runtime.spawn(async move {
@@ -282,6 +341,106 @@ impl Graph {
         })
     }
 
+    async fn create_upload_url(
+        &self,
+        session: &Session,
+        destination: &UploadDestination,
+        file_name: &str,
+    ) -> Result<String> {
+        let session_url = match destination {
+            UploadDestination::ChatFiles => urls::chat_files_upload_session(file_name),
+            UploadDestination::Folder(folder) => {
+                urls::folder_upload_session(&folder.drive_id, &folder.item_id, file_name)
+            }
+        };
+        let created = session
+            .request(
+                Method::Post,
+                &session_url,
+                &Scope::graph(FILES_SCOPE),
+                Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
+            )
+            .await?;
+        let upload_url = created
+            .body
+            .get("uploadUrl")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Upload("no upload URL in the answer".into()))?
+            .to_owned();
+        Ok(upload_url)
+    }
+
+    /// The caller includes the actual candidate in its review snapshot.
+    pub async fn available_file_name(
+        &self,
+        destination: &UploadDestination,
+        name: &str,
+    ) -> Result<String> {
+        self.free_name(self.session(), destination, name).await
+    }
+
+    /// The on-demand client re-checks its grant between session creation
+    /// and the single PUT. Never resume or retry an uncertain commit.
+    pub async fn begin_small_upload(
+        &self,
+        destination: &UploadDestination,
+        name: &str,
+    ) -> Result<SmallUpload> {
+        let session = self.session();
+        let raw = self.create_upload_url(session, destination, name).await?;
+        let url = session::trusted_url::drive_file_url(&raw)
+            .ok_or_else(|| Error::Upload("untrusted upload URL".into()))?;
+        Ok(SmallUpload {
+            session: SessionGuard {
+                session: session.clone(),
+                url,
+                armed: true,
+            },
+            destination: destination.clone(),
+        })
+    }
+
+    /// Downloads only from the signed URL that Graph returned for a drive item.
+    pub async fn download_small_file(&self, item: &SharedFile, limit: usize) -> Result<Vec<u8>> {
+        if item.size > limit as u64 {
+            return Err(Error::Download("file exceeds limit".into()));
+        }
+        let url = session::trusted_url::drive_file_url(&item.download_url)
+            .ok_or_else(|| Error::Download("untrusted download URL".into()))?;
+        let mut request = Request::anonymous_binary_get(&url, Vec::new());
+        request.transfer_limit = Some(limit);
+        let answer = self
+            .session()
+            .send(request, &Scope::graph(FILES_SCOPE))
+            .await?;
+        if answer.status != 200 {
+            return Err(Error::Download("incomplete download".into()));
+        }
+        let bytes = decode_binary(&url, answer)?.bytes;
+        if bytes.len() as u64 != item.size {
+            return Err(Error::Download("file size changed".into()));
+        }
+        Ok(bytes)
+    }
+
+    /// Roll back only the exact revision created by this upload. A concurrent
+    /// change or a failed condition must leave the drive item alone.
+    pub async fn discard_unchanged_upload(&self, file: &UploadedFile) -> Result<()> {
+        if !single_revision(&file.etag) {
+            return Err(Error::Upload("cannot identify the created revision".into()));
+        }
+        let mut request = Request::delete(urls::drive_item(&file.drive_id, &file.item_id));
+        request.headers.push(("If-Match".into(), file.etag.clone()));
+        let response = self
+            .session()
+            .send(request, &Scope::graph(FILES_SCOPE))
+            .await?;
+        if response.status != 204 {
+            return Err(Error::Upload("unconfirmed rollback".into()));
+        }
+        Ok(())
+    }
+
     pub async fn upload_file(
         &self,
         destination: &UploadDestination,
@@ -299,26 +458,9 @@ impl Graph {
         let shown_name = file_name;
         let file_name = self.free_name(session, destination, file_name).await?;
         let file_name = file_name.as_str();
-        let session_url = match destination {
-            UploadDestination::ChatFiles => urls::chat_files_upload_session(file_name),
-            UploadDestination::Folder(folder) => {
-                urls::folder_upload_session(&folder.drive_id, &folder.item_id, file_name)
-            }
-        };
-        let created = session
-            .request(
-                Method::Post,
-                &session_url,
-                &scope,
-                Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
-            )
+        let upload_url = self
+            .create_upload_url(session, destination, file_name)
             .await?;
-        let upload_url = created
-            .body
-            .get("uploadUrl")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Upload("no upload URL in the answer".into()))?
-            .to_owned();
         let mut guard = SessionGuard {
             session: session.clone(),
             url: upload_url.clone(),
@@ -445,6 +587,9 @@ impl Graph {
             .request(Method::Post, &url, &Scope::graph(FILES_SCOPE), Some(body))
             .await
             .map_err(share_error)?;
+        if answer.status == 207 || !(200..300).contains(&answer.status) {
+            return Err(Error::SharingDenied("incomplete share".into()));
+        }
         Ok(answer
             .body
             .pointer("/link/webUrl")
@@ -559,6 +704,23 @@ mod tests {
         assert_eq!(etag_guid("\"abc,3\""), None);
         assert_eq!(etag_guid("{}"), None);
         assert_eq!(etag_guid(""), None);
+    }
+
+    #[test]
+    fn rollback_needs_one_specific_revision() {
+        assert!(single_revision("\"{abcd-1234},3\""));
+        assert!(single_revision("{guid},1"));
+        for invalid in [
+            "*",
+            "\"*\"",
+            "",
+            "{}",
+            "{id},1, *",
+            "{id},1\n",
+            "\"{id},1\",\"{id},2\"",
+        ] {
+            assert!(!single_revision(invalid));
+        }
     }
 
     #[test]

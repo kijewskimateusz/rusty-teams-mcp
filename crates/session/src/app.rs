@@ -26,6 +26,18 @@ impl App {
         }
     }
 
+    /// Recheck the origin inside the tab in case it navigated after discovery.
+    /// Only the host supplies expressions. Login pages must never run them.
+    pub fn guarded_expression(self, expression: &str) -> String {
+        let origins: Vec<String> = self
+            .origins()
+            .iter()
+            .flat_map(|origin| [origin.to_string(), format!("{origin}{MCAS_SUFFIX}")])
+            .collect();
+        let allowed = serde_json::json!(origins);
+        format!("{allowed}.includes(location.origin) ? ({expression}) : null")
+    }
+
     /// With `mcas` the URL goes through the MCAS proxy, where the MSAL cache of a proxied
     /// tenant lives. Personal Teams Free is not proxied through MCAS in this client.
     pub fn start_url(self, mcas: bool) -> &'static str {

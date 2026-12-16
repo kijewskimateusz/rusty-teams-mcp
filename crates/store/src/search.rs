@@ -15,8 +15,8 @@ pub const HIGHLIGHT_END: char = '\u{2}';
 pub(crate) fn index_message(connection: &Connection, message: &MessageRecord) -> Result<()> {
     let existing: Option<i64> = connection
         .query_row(
-            "SELECT id FROM search_keys WHERE conversation_id = ?1 AND message_id = ?2",
-            params![message.conversation_id, message.message_id],
+            "SELECT id FROM search_keys WHERE conversation_id = ?1 AND message_id = ?2 AND reply_scope = COALESCE(?3, '')",
+            params![message.conversation_id, message.message_id, message.reply_to_id],
             |row| row.get(0),
         )
         .optional()?;
@@ -39,8 +39,8 @@ pub(crate) fn index_message(connection: &Connection, message: &MessageRecord) ->
         }
         None => {
             connection.execute(
-                "INSERT INTO search_keys (conversation_id, message_id) VALUES (?1, ?2)",
-                params![message.conversation_id, message.message_id],
+                "INSERT INTO search_keys (conversation_id, message_id, reply_scope) VALUES (?1, ?2, COALESCE(?3, ''))",
+                params![message.conversation_id, message.message_id, message.reply_to_id],
             )?;
             connection.last_insert_rowid()
         }
@@ -68,7 +68,22 @@ pub(crate) fn backfill(transaction: &Transaction<'_>) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for message in &rows {
-        index_message(transaction, message)?;
+        // Migration 4 runs before either table has a reply scope.
+        let body = plain_text(&message.body_html);
+        if !body.is_empty() {
+            transaction.execute(
+                "INSERT INTO search_keys (conversation_id, message_id) VALUES (?1, ?2)",
+                params![message.conversation_id, message.message_id],
+            )?;
+            transaction.execute(
+                "INSERT INTO message_search (rowid, body, sender) VALUES (?1, ?2, ?3)",
+                params![
+                    transaction.last_insert_rowid(),
+                    body,
+                    message.sender_name.as_deref().unwrap_or_default()
+                ],
+            )?;
+        }
     }
     Ok(())
 }
@@ -103,19 +118,19 @@ impl Store {
         };
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(
-            "SELECT k.conversation_id, k.message_id, m.sender_name, m.created_at,
+            "SELECT k.conversation_id, k.message_id, m.sender_name, m.created_at, m.reply_to_id,
                     snippet(message_search, 0, char({}), char({}), '...', {SNIPPET_TOKENS})
              FROM message_search
              JOIN search_keys k ON k.id = message_search.rowid
-             JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+             JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id AND m.reply_scope = k.reply_scope
              WHERE message_search MATCH ?1
                AND message_search.rowid IN (
                    SELECT k.id FROM message_search
                    JOIN search_keys k ON k.id = message_search.rowid
-                   JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+                   JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id AND m.reply_scope = k.reply_scope
                    WHERE message_search MATCH ?1 AND (?2 IS NULL OR k.conversation_id = ?2)
-                   ORDER BY m.created_at DESC LIMIT ?3)
-             ORDER BY m.created_at DESC",
+                   ORDER BY m.created_at DESC, m.message_id DESC, m.conversation_id DESC, m.reply_scope DESC LIMIT ?3)
+             ORDER BY m.created_at DESC, m.message_id DESC, m.conversation_id DESC, m.reply_scope DESC",
             HIGHLIGHT_START as u32, HIGHLIGHT_END as u32
         ))?;
         let hits = statement
@@ -125,7 +140,8 @@ impl Store {
                     message_id: row.get(1)?,
                     sender_name: row.get(2)?,
                     created_at: from_millis(row.get(3)?),
-                    snippet: row.get(4)?,
+                    thread_root_id: row.get(4)?,
+                    snippet: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -144,19 +160,19 @@ impl Store {
         };
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(
-            "SELECT k.conversation_id, k.message_id, m.sender_name, m.created_at,
+            "SELECT k.conversation_id, k.message_id, m.sender_name, m.created_at, m.reply_to_id,
                     snippet(message_search, 0, char({}), char({}), '...', {SNIPPET_TOKENS})
              FROM message_search
              JOIN search_keys k ON k.id = message_search.rowid
-             JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+             JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id AND m.reply_scope = k.reply_scope
              WHERE message_search MATCH ?1
                AND message_search.rowid IN (
                    SELECT k.id FROM message_search
                    JOIN search_keys k ON k.id = message_search.rowid
-                   JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+                   JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id AND m.reply_scope = k.reply_scope
                    WHERE message_search MATCH ?1 AND k.conversation_id IN (SELECT value FROM json_each(?2))
-                   ORDER BY m.created_at DESC LIMIT ?3)
-             ORDER BY m.created_at DESC",
+                   ORDER BY m.created_at DESC, m.message_id DESC, m.conversation_id DESC, m.reply_scope DESC LIMIT ?3)
+             ORDER BY m.created_at DESC, m.message_id DESC, m.conversation_id DESC, m.reply_scope DESC",
             HIGHLIGHT_START as u32, HIGHLIGHT_END as u32
         ))?;
         let hits = statement
@@ -168,7 +184,8 @@ impl Store {
                         message_id: row.get(1)?,
                         sender_name: row.get(2)?,
                         created_at: from_millis(row.get(3)?),
-                        snippet: row.get(4)?,
+                        thread_root_id: row.get(4)?,
+                        snippet: row.get(5)?,
                     })
                 },
             )?

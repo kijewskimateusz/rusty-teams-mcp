@@ -14,12 +14,17 @@ pub struct ForwardResult {
     pub message_id: String,
 }
 
-fn forward_body(target_conversation_id: &str, message_ids: &[String], comment_html: &str) -> Value {
+fn forward_body(
+    target_conversation_id: &str,
+    message_ids: &[String],
+    comment_html: &str,
+    client_id: &str,
+) -> Value {
     json!({
         "targetThreadIds": [target_conversation_id],
         "messageIds": message_ids,
         "additionalMessage": {
-            "clientmessageid": Utc::now().timestamp_millis().to_string(),
+            "clientmessageid": client_id,
             "content": comment_html,
             "messagetype": "RichText/Html",
             "contenttype": "text",
@@ -33,8 +38,11 @@ fn forward_body(target_conversation_id: &str, message_ids: &[String], comment_ht
 fn parse_forward_result(body: &Value) -> Result<ForwardResult> {
     let entry = body
         .as_array()
-        .and_then(|entries| entries.first())
-        .ok_or_else(|| Error::UnexpectedAnswer("no forward result".into()))?;
+        .and_then(|entries| match entries.as_slice() {
+            [entry] => Some(entry),
+            _ => None,
+        })
+        .ok_or_else(|| Error::UnexpectedAnswer("expected one forward result".into()))?;
     let status = entry
         .get("statusCode")
         .and_then(Value::as_u64)
@@ -77,12 +85,31 @@ impl<T: MessageTransport> Messages<T> {
         message_ids: &[String],
         comment_html: &str,
     ) -> Result<ForwardResult> {
+        self.forward_messages_with_id(
+            source_conversation_id,
+            target_conversation_id,
+            message_ids,
+            comment_html,
+            &Utc::now().timestamp_millis().to_string(),
+        )
+        .await
+    }
+
+    /// Keep a caller-generated identifier across dispatch and read-only reconciliation.
+    pub async fn forward_messages_with_id(
+        &self,
+        source_conversation_id: &str,
+        target_conversation_id: &str,
+        message_ids: &[String],
+        comment_html: &str,
+        client_id: &str,
+    ) -> Result<ForwardResult> {
         if message_ids.is_empty() || message_ids.len() > MAX_FORWARD_MESSAGES {
             return Err(Error::UnexpectedAnswer(format!(
                 "forwarding needs 1 to {MAX_FORWARD_MESSAGES} messages"
             )));
         }
-        let body = forward_body(target_conversation_id, message_ids, comment_html);
+        let body = forward_body(target_conversation_id, message_ids, comment_html, client_id);
         let answer = self
             .transport
             .send(Request::with_body(
@@ -206,6 +233,16 @@ mod tests {
         let empty = canned(200, json!([]));
         assert!(matches!(
             empty.forward_messages("a", "b", &ids(&["1"]), "").await,
+            Err(Error::UnexpectedAnswer(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn one_target_cannot_acknowledge_two_messages() {
+        let response = json!({"statusCode":201,"threadId":"b","messageId":"1"});
+        let messages = canned(200, json!([response, response]));
+        assert!(matches!(
+            messages.forward_messages("a", "b", &ids(&["1"]), "").await,
             Err(Error::UnexpectedAnswer(_))
         ));
     }

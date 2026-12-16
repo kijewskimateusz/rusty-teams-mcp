@@ -52,6 +52,10 @@ impl PageScript {
                 &quoted(DEFAULT_EPID_KEY),
                 &quoted(&names.endpoint_storage_key),
             );
+        if config.listen_only {
+            worker_source =
+                worker_source.replace("const LISTEN_ONLY = false;", "const LISTEN_ONLY = true;");
+        }
         if config.forward_callbacks {
             worker_source =
                 worker_source.replace(FORWARD_CALLBACKS_OFF, "const FORWARD_CALLBACKS = true;");
@@ -234,6 +238,66 @@ impl Runner {
             self.force_refresh = false;
         }
         outcome
+    }
+
+    /// The isolated profile supports guarded evaluation only. The promise
+    /// wakes on push or briefly yields the page to other operations. This
+    /// performs no Teams history, presence or activity requests.
+    pub(super) async fn listen(
+        mut self,
+        mut stop: oneshot::Receiver<oneshot::Sender<()>>,
+        output: mpsc::Sender<RealtimeEvent>,
+    ) {
+        let done = tokio::select! {
+            biased;
+            done = &mut stop => done.ok(),
+            _ = output.closed() => None,
+            _ = self.receive_changes(&output) => None,
+        };
+        let stop = format!("return {};", self.script.stop_expression());
+        let _ = tokio::time::timeout(
+            STOP_STEP_TIMEOUT,
+            self.session
+                .run_page_script(App::Teams, &stop, &Value::Null),
+        )
+        .await;
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
+    }
+
+    async fn receive_changes(
+        &mut self,
+        output: &mpsc::Sender<RealtimeEvent>,
+    ) -> session::Result<()> {
+        self.ensure().await?;
+        let take = format!(
+            "return window.{0} ? window.{0}.takeChanges() : null;",
+            self.script.global_name
+        );
+        loop {
+            let batch = self
+                .session
+                .run_page_script(App::Teams, &take, &Value::Null)
+                .await?;
+            let events = batch
+                .as_array()
+                .filter(|v| v.len() <= 200)
+                .ok_or(session::Error::NoAppTab)?;
+            for value in events {
+                let event = match decode_payload(&value.to_string()) {
+                    Ok(event @ (RealtimeEvent::Message(_) | RealtimeEvent::Status(_))) => event,
+                    _ => RealtimeEvent::Status(StatusEvent {
+                        kind: StatusKind::MessageLoss,
+                        detail: "decode_error".into(),
+                    }),
+                };
+                if output.send(event).await.is_err() {
+                    return Ok(());
+                }
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     pub(super) async fn run(

@@ -1,5 +1,6 @@
 (() => {
-  const VERSION = 6;
+  const VERSION = 7;
+  const LISTEN_ONLY = false;
   const GLOBAL_NAME = '__chatsvcTrouter';
   const BINDING_NAME = '__chatsvcRealtime';
   const EPID_KEY = '__chatsvcEpid';
@@ -25,10 +26,15 @@
 
   if (window.top !== window || !location.origin.startsWith('https://teams.')) return;
   const existing = window[GLOBAL_NAME];
-  if (existing && existing.version === VERSION) return;
-  if (existing) existing.shutdown();
+  if (existing && existing.version === VERSION && !LISTEN_ONLY) return;
+  if (existing) {
+    // An interrupted wait must never lend its queue to a new grant or session.
+    if (LISTEN_ONLY) void existing.stop();
+    else existing.shutdown();
+  }
 
   const loadEpid = () => {
+    if (LISTEN_ONLY) return crypto.randomUUID();
     try {
       const stored = sessionStorage.getItem(EPID_KEY);
       if (stored) return stored;
@@ -45,7 +51,30 @@
     closed: false, activity: 'inactive', sentActivity: null, activityAckId: 0, activityTimer: null, activityResendTimer: null, pendingReplies: new Map(), ackCounter: 0, lastFrameAt: 0, registeredAt: 0, retry: 0, reconnectTimer: null, queue: [],
   };
 
+  // A listener has no binding or injected scripts. Wake the outstanding
+  // local read as soon as a push arrives. Keep the queue bounded if the
+  // tab is busy with an ordinary Teams request.
+  let wake = null;
+  let observerTimer = null;
+  const renewObserver = () => {
+    if (!LISTEN_ONLY || state.closed) return;
+    clearTimeout(observerTimer);
+    // Fallback when the local process loses control of the tab mid-wait.
+    observerTimer = setTimeout(() => api.stop(), 30000);
+  };
+  const takeChanges = async () => {
+    renewObserver();
+    if (!state.queue.length && !state.closed) {
+      await new Promise((resolve) => {
+        const finish = () => { clearTimeout(timer); wake = null; resolve(); };
+        const timer = setTimeout(finish, 750);
+        wake = finish;
+      });
+    }
+    return state.queue.splice(0, MAX_QUEUE);
+  };
   const flush = () => {
+    if (LISTEN_ONLY) { if (wake) wake(); return; }
     const sink = window[BINDING_NAME];
     if (typeof sink !== 'function') return;
     while (state.queue.length) {
@@ -55,7 +84,14 @@
   };
   const forward = (message) => {
     state.queue.push(message);
-    if (state.queue.length > MAX_QUEUE) state.queue.shift();
+    if (state.queue.length > MAX_QUEUE) {
+      if (LISTEN_ONLY) {
+        const connected = state.ready && state.queue.some((item) => item.channel === 'status' && item.kind === 'connected');
+        state.queue = [{channel: 'status', kind: 'message_loss', detail: 'observer_overflow'}];
+        if (connected) state.queue.push({channel: 'status', kind: 'connected'});
+        state.queue.push(message);
+      } else state.queue.shift();
+    }
     flush();
   };
   const status = (kind, detail) => forward({channel: 'status', kind, detail: detail || ''});
@@ -115,7 +151,46 @@
       senderName: typeof name === 'string' ? name.slice(0, MAX_SENDER_NAME) : null,
     };
   };
+  const field = (value) => {
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
+    const text = String(value);
+    return text.length > 0 && text.length <= 256 ? text : null;
+  };
+  const changeOf = (resource, conversation, eventKind, receivedAt) => {
+    const properties = resource.properties || {};
+    const version = field(resource.version || properties.deletetime || properties.edittime ||
+      (eventKind === 'new_message' ? resource.id : receivedAt));
+    if (!version) return null;
+    if (conversation === '48:notifications') {
+      let activity = properties.activity;
+      if (typeof activity === 'string') {
+        try { activity = JSON.parse(activity); } catch { return null; }
+      }
+      if (!activity) return null;
+      const sourceId = field(activity.sourceThreadId);
+      const general = !activity.sourceThreadId && !activity.sourceMessageId &&
+        !activity.sourceReplyChainId && !activity.sourceThreadType &&
+        ['msGraph', 'thirdParty', 'teamMembershipChange', 'call', 'callOrMeetup', 'voicemail'].includes(activity.activityType) &&
+        !/19(?::|%3a)meeting_/i.test(JSON.stringify(activity));
+      if (!sourceId && !general) return null;
+      return {kind: 'activity', version, rootId: field(activity.sourceReplyChainId),
+        sourceId, sourceMessageId: field(activity.sourceMessageId), general};
+    }
+    const link = String(resource.conversationLink || resource.to || '');
+    let decoded;
+    try { decoded = decodeURIComponent(link); } catch { return null; }
+    const parent = /;messageid=([^;/?]+)/i.exec(decoded);
+    const rootId = field(parent ? parent[1] : resource.replyChainId || properties.replyChainId);
+    let kind = 'new_message';
+    if (properties.deletetime || resource.isDeleted === true) kind = 'message_deleted';
+    else if (eventKind === 'message_update' || properties.edittime) {
+      kind = 'message_updated';
+      if (properties.emotions != null && String(properties.edittime) !== version) kind = 'reaction_changed';
+    }
+    return {kind, version, rootId, general: false};
+  };
   const forwardNotification = (path, body) => {
+    if (LISTEN_ONLY && path !== 'messaging') return;
     const receivedAt = Date.now();
     if (path === 'unifiedPresenceService') {
       const cut = (value) => (typeof value === 'string' ? value.slice(0, MAX_PRESENCE_FIELD) : null);
@@ -131,6 +206,15 @@
     const resourceType = String((body && body.resourceType) || path || 'unknown').slice(0, 64);
     const eventKind = path === 'messaging' ? classify(resourceType, String((resource && resource.messagetype) || '')) : 'other';
     const messageLike = eventKind === 'new_message' || eventKind === 'message_update';
+    if (LISTEN_ONLY) {
+      if (!messageLike || !resource) return;
+      const conversationId = field(conversationOf(resource).split(';')[0]);
+      const messageId = field(resource.id);
+      if (!conversationId || !messageId) return;
+      const change = changeOf(resource, conversationId, eventKind, receivedAt);
+      if (change) forward({channel: 'event', resourceType, eventKind, receivedAt, conversationId, messageId, change});
+      return;
+    }
     forward({
       channel: 'event', resourceType, eventKind, receivedAt,
       conversationId: resource ? conversationOf(resource) || null : null,
@@ -146,6 +230,7 @@
   const send = (text) => { if (state.socket && state.socket.readyState === 1) state.socket.send(text); };
   const sendEvent = (name, args) => send(`5:${++state.ackCounter}+::` + JSON.stringify({name, args}));
   const transmitActivity = (resend) => {
+    if (LISTEN_ONLY) return;
     clearTimeout(state.activityTimer);
     clearTimeout(state.activityResendTimer);
     if (!state.ready) return;
@@ -155,6 +240,7 @@
     if (!resend) state.activityResendTimer = setTimeout(() => transmitActivity(true), ACTIVITY_ACK_TIMEOUT_MS);
   };
   const setActivity = (next) => {
+    if (LISTEN_ONLY) return;
     if (next !== 'active' && next !== 'inactive') return;
     state.activity = next;
     clearTimeout(state.activityTimer);
@@ -199,6 +285,7 @@
   };
 
   const onFrame = async (socket, message) => {
+    if (state.closed || socket !== state.socket) return;
     state.lastFrameAt = Date.now();
     const packet = parseFrame(String(message.data));
     if (!packet) return;
@@ -213,10 +300,11 @@
       if (event.name === 'trouter.connected') {
         try {
           await register(event.args[0].surl);
+          if (state.closed || socket !== state.socket) return;
           state.ready = true;
           transmitActivity(false);
           state.retry = 0;
-          announceEndpoint();
+          if (!LISTEN_ONLY) announceEndpoint();
           status('connected');
         } catch (error) {
           status('error', registerDetail(error));
@@ -224,6 +312,12 @@
         }
       } else if (event.name === 'trouter.message_loss') {
         sendEvent('trouter.processed_message_loss', event.args);
+        // A loss frame can arrive while the registrar request is still in flight.
+        // Never forward service-supplied tags or identifiers to the observer.
+        if (LISTEN_ONLY) {
+          status('message_loss', state.ready ? 'service_message_loss' : 'service_loss_before_ready');
+          return;
+        }
         const dropped = (event.args && event.args[0] && event.args[0].droppedIndicators) || [];
         status('message_loss', dropped.map((indicator) => String(indicator.tag)).join(',').slice(0, 200));
       }
@@ -282,6 +376,7 @@
   const shutdown = () => {
     state.closed = true;
     clearInterval(maintain);
+    clearTimeout(observerTimer);
     clearTimeout(state.reconnectTimer);
     clearTimeout(state.activityTimer);
     clearTimeout(state.activityResendTimer);
@@ -293,13 +388,15 @@
 
   const api = {
     version: VERSION,
+    takeChanges,
     ensure: (config) => {
+      renewObserver();
       state.token = config.token;
       state.host = config.host;
       setActivity(config.activity);
       connect();
       if (state.ready) {
-        announceEndpoint();
+        if (!LISTEN_ONLY) announceEndpoint();
         status('connected', 'reattached');
       }
       flush();
@@ -310,6 +407,11 @@
     resendActivity: () => transmitActivity(false),
     reply: (id, status, body) => answer(id, status, body),
     stop: async () => {
+      if (LISTEN_ONLY) {
+        shutdown();
+        state.queue.length = 0;
+        if (wake) wake();
+      }
       let unregistered = null;
       if (state.token) {
         try {
@@ -318,8 +420,10 @@
           unregistered = response.status;
         } catch (error) {}
       }
-      shutdown();
-      try { sessionStorage.removeItem(EPID_KEY); } catch (error) {}
+      if (!LISTEN_ONLY) shutdown();
+      if (!LISTEN_ONLY) {
+        try { sessionStorage.removeItem(EPID_KEY); } catch (error) {}
+      }
       return {unregistered};
     },
   };

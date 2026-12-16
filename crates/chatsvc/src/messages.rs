@@ -85,11 +85,15 @@ impl SessionMessageTransport {
             scope: messages_scope(),
         }
     }
+
+    pub(crate) async fn batch(&self, requests: &[Request]) -> Result<Vec<ApiResponse>> {
+        Ok(self.session.batch(requests, &self.scope).await?)
+    }
 }
 
 impl MessageTransport for SessionMessageTransport {
     async fn send(&self, request: Request) -> Result<ApiResponse> {
-        let mut answers = self.session.batch(&[request], &self.scope).await?;
+        let mut answers = self.batch(&[request]).await?;
         Ok(answers.remove(0))
     }
 }
@@ -97,7 +101,7 @@ impl MessageTransport for SessionMessageTransport {
 pub struct Messages<T: MessageTransport = SessionMessageTransport> {
     pub(crate) transport: T,
     pub(crate) base_url: String,
-    retry_delay: Duration,
+    retry_delay: Option<Duration>,
 }
 
 impl Messages<SessionMessageTransport> {
@@ -117,7 +121,7 @@ impl<T: MessageTransport> Messages<T> {
             base_url: format!(
                 "https://teams.cloud.microsoft/api/chatsvc/{region}/v1/users/ME/conversations"
             ),
-            retry_delay: DEFAULT_RETRY_DELAY,
+            retry_delay: Some(DEFAULT_RETRY_DELAY),
         }
     }
 
@@ -127,12 +131,18 @@ impl<T: MessageTransport> Messages<T> {
             transport,
             base_url: "https://teams.live.com/api/chatsvc/consumer/v1/users/ME/conversations"
                 .to_owned(),
-            retry_delay: DEFAULT_RETRY_DELAY,
+            retry_delay: Some(DEFAULT_RETRY_DELAY),
         }
     }
 
     pub fn with_retry_delay(mut self, retry_delay: Duration) -> Self {
-        self.retry_delay = retry_delay;
+        self.retry_delay = Some(retry_delay);
+        self
+    }
+
+    /// Use when the caller must authorize each mutation before sending it.
+    pub fn without_write_retries(mut self) -> Self {
+        self.retry_delay = None;
         self
     }
 
@@ -174,8 +184,10 @@ impl<T: MessageTransport> Messages<T> {
             body["properties"]["subject"] = json!(subject);
         }
         let mut answer = self.put(&url, &body).await?;
-        if answer.status == 404 {
-            tokio::time::sleep(self.retry_delay).await;
+        if answer.status == 404
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.put(&url, &body).await?;
         }
         ensure_success(&answer)
@@ -194,8 +206,10 @@ impl<T: MessageTransport> Messages<T> {
         );
         let body = json!({ "cards": cards });
         let mut answer = self.put(&url, &body).await?;
-        if answer.status == 404 {
-            tokio::time::sleep(self.retry_delay).await;
+        if answer.status == 404
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.put(&url, &body).await?;
         }
         ensure_success(&answer)
@@ -283,12 +297,31 @@ impl<T: MessageTransport> Messages<T> {
         display_name: &str,
         properties: &Value,
     ) -> Result<String> {
+        self.post_message_with_id(
+            conversation,
+            html,
+            display_name,
+            properties,
+            &new_client_message_id(),
+        )
+        .await
+    }
+
+    /// The caller can persist the client ID before dispatch for read-only reconciliation.
+    pub async fn post_message_with_id(
+        &self,
+        conversation: &ConversationRef,
+        html: &str,
+        display_name: &str,
+        properties: &Value,
+        client_id: &str,
+    ) -> Result<String> {
         let url = format!(
             "{}/{}/messages",
             self.base_url,
             encode(&conversation.conversation_id())
         );
-        let body = rich_text_body(html, display_name, properties);
+        let body = rich_text_body(html, display_name, properties, client_id);
         let answer = self
             .transport
             .send(Request::with_body(Method::Post, &url, body))
@@ -327,8 +360,10 @@ impl<T: MessageTransport> Messages<T> {
     ) -> Result<()> {
         let request = || Request::with_body(method, url, body.clone());
         let mut answer = self.transport.send(request()).await?;
-        if (500..600).contains(&answer.status) {
-            tokio::time::sleep(self.retry_delay).await;
+        if (500..600).contains(&answer.status)
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.transport.send(request()).await?;
         }
         ensure_success(&answer)
@@ -351,9 +386,9 @@ fn edit_body(message_id: &str, html: &str) -> Value {
     })
 }
 
-fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
+fn rich_text_body(html: &str, display_name: &str, properties: &Value, client_id: &str) -> Value {
     json!({
-        "clientmessageid": new_client_message_id(),
+        "clientmessageid": client_id,
         "content": html,
         "messagetype": "RichText/Html",
         "contenttype": "text",
@@ -366,7 +401,7 @@ fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
 const CLIENT_MESSAGE_ID_LENGTH: usize = 19;
 
 /// Teams web: two random `uint32` as decimal strings, joined and cut to 19 characters.
-pub(crate) fn new_client_message_id() -> String {
+pub fn new_client_message_id() -> String {
     let random = uuid::Uuid::new_v4().as_u128();
     let first = (random >> 96) as u32;
     let second = (random >> 64) as u32;

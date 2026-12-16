@@ -51,6 +51,26 @@ pub fn is_trusted_https_url(raw: &str, rules: &[HostRule]) -> bool {
     trusted_https_url(raw, rules).is_some()
 }
 
+/// Only OneDrive and SharePoint references and transfer URLs from Graph.
+/// Never forward a bearer token to a pre-authorized transfer URL.
+pub fn drive_file_url(raw: &str) -> Option<String> {
+    const DRIVES: [HostRule; 3] = [
+        HostRule::Domain("sharepoint.com"),
+        HostRule::Domain("onedrive.com"),
+        HostRule::Domain("1drv.com"),
+    ];
+    if raw.len() > 16384 || raw.contains(|c: char| c == '\\' || c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let mut url = trusted_https_url(raw, &DRIVES)?;
+    if url.path() == "/" {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 pub fn may_carry_credentials(raw: &str) -> bool {
     is_trusted_https_url(raw, &MICROSOFT_HOSTS) || is_websocket_to(raw, &MICROSOFT_HOSTS)
 }
@@ -70,6 +90,22 @@ fn is_websocket_to(raw: &str, rules: &[HostRule]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_transfers_require_a_drive_host_and_a_path() {
+        assert!(drive_file_url("https://tenant-my.sharepoint.com/personal/a/test.txt").is_some());
+        assert!(drive_file_url("https://up.1drv.com/upload?sig=example").is_some());
+        for url in [
+            "http://tenant.sharepoint.com/a",
+            "https://tenant.sharepoint.com.example/a",
+            "https://example@tenant.sharepoint.com/a",
+            "https://tenant.sharepoint.com:8080/a",
+            "https://tenant.sharepoint.com/",
+            "file:///local",
+        ] {
+            assert_eq!(drive_file_url(url), None);
+        }
+    }
 
     const AMS: [HostRule; 1] = [HostRule::Domain("asm.skype.com")];
 

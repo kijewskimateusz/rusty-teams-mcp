@@ -29,6 +29,21 @@ pub struct ConversationState {
 }
 
 impl ConversationState {
+    pub fn from_conversation(conversation: &Value) -> Option<Self> {
+        let id = conversation["id"].as_str()?;
+        Some(Self {
+            id: id.to_owned(),
+            muted: conversation["properties"]["alerts"].as_str() == Some(ALERTS_OFF),
+            hidden: hidden_flag(conversation),
+            read: ReadHorizon::from_conversation(conversation),
+            notification_settings: conversation["properties"][chat_notifications::PROPERTY_NAME]
+                .as_str()
+                .map(str::to_owned),
+            history_cleared_ms: history_cleared_ms(conversation),
+            hidden_at_ms: hidden_at_ms(conversation),
+        })
+    }
+
     pub fn desktop_notifications(&self) -> DesktopNotifications {
         chat_notifications::parse_desktop(self.notification_settings.as_deref())
     }
@@ -280,22 +295,7 @@ fn states_in_page(body: &Value) -> Result<Vec<ConversationState>> {
         .ok_or_else(|| Error::UnexpectedAnswer("no conversations list".into()))?;
     Ok(conversations
         .iter()
-        .filter_map(|conversation| {
-            let id = conversation["id"].as_str()?;
-            let muted = conversation["properties"]["alerts"].as_str() == Some(ALERTS_OFF);
-            Some(ConversationState {
-                id: id.to_owned(),
-                muted,
-                hidden: hidden_flag(conversation),
-                read: ReadHorizon::from_conversation(conversation),
-                notification_settings: conversation["properties"]
-                    [chat_notifications::PROPERTY_NAME]
-                    .as_str()
-                    .map(str::to_owned),
-                history_cleared_ms: history_cleared_ms(conversation),
-                hidden_at_ms: hidden_at_ms(conversation),
-            })
-        })
+        .filter_map(ConversationState::from_conversation)
         .collect())
 }
 

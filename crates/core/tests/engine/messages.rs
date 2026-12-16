@@ -989,6 +989,14 @@ async fn activity_feed_is_stored_and_marked_read_like_teams() {
     );
     let stored = teams_core::stored_activity_feed(engine.store()).unwrap();
     assert!(stored.counts_for_bell(&stored.items[0]));
+    let mut refresh_events = engine.subscribe();
+    let started = chrono::Utc::now();
+    let refreshed = engine.refresh_activity().await.unwrap().unwrap();
+    assert!(refreshed >= started);
+    assert!(
+        refresh_events.try_recv().is_err(),
+        "an identical snapshot stays silent"
+    );
 
     engine.mark_activity_read("1791368000001").await.unwrap();
     assert_eq!(fake.calls().last().unwrap(), "activity read 1791368000001");

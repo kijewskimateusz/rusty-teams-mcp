@@ -259,3 +259,36 @@ fn a_null_where_a_list_is_expected_keeps_the_other_results() {
     );
     assert!(!suggestions.people.is_empty());
 }
+
+#[tokio::test]
+async fn a_malformed_success_cannot_masquerade_as_zero_message_matches() {
+    for results in [
+        json!([]),
+        json!([{"Error":"failed"}]),
+        json!([{"Results":3}]),
+    ] {
+        let response = json!({"EntitySets":[{"EntityType":"Message","ResultSets":results}]});
+        let recorder = Recorder::answering(200, response);
+        assert!(matches!(
+            client(&recorder)
+                .query(
+                    &SearchSession::new(),
+                    &QueryRequest::new("term", QueryScope::Messages)
+                )
+                .await,
+            Err(Error::UnexpectedAnswer(_))
+        ));
+    }
+    let recorder = Recorder::answering(
+        200,
+        json!({"EntitySets":[{"EntityType":"Message","ResultSets":[{"Total":0}]}]}),
+    );
+    let page = client(&recorder)
+        .query(
+            &SearchSession::new(),
+            &QueryRequest::new("term", QueryScope::Messages),
+        )
+        .await
+        .unwrap();
+    assert!(page.messages.items.is_empty());
+}

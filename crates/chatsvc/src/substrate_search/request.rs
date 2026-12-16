@@ -159,7 +159,7 @@ pub(super) fn query_body(
             user_id,
             request.size,
             if request.from == 0 {
-                TAB_TOP_RESULTS
+                TAB_TOP_RESULTS.min(request.size)
             } else {
                 0
             },
@@ -372,6 +372,18 @@ mod tests {
             "request",
         );
         assert_eq!(second["EntityRequests"][0]["from"], 25);
+        assert!(second["EntityRequests"][0].get("topResultsCount").is_none());
+    }
+
+    #[test]
+    fn small_message_pages_bound_top_results_and_keep_the_requested_offset() {
+        let mut request = QueryRequest::new("x", QueryScope::Messages);
+        request.size = 2;
+        let first = query_body(&request, "user", "session", "request");
+        assert_eq!(first["EntityRequests"][0]["size"], 2);
+        assert_eq!(first["EntityRequests"][0]["topResultsCount"], 2);
+        let second = query_body(&request.page(2), "user", "session", "request");
+        assert_eq!(second["EntityRequests"][0]["from"], 2);
         assert!(second["EntityRequests"][0].get("topResultsCount").is_none());
     }
 

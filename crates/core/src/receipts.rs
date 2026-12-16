@@ -170,6 +170,23 @@ fn state_of(receipts: &ConversationReceipts, record: &MessageRecord) -> ReceiptS
     }
 }
 
+/// Compute the same receipt snapshot from a single on-demand read, without
+/// starting the sync engine or storing chat horizons.
+pub fn message_receipts(
+    my_user_id: &str,
+    record: &MessageRecord,
+    horizons: Vec<MemberHorizon>,
+    members: &[store::MemberRecord],
+    is_meeting: bool,
+) -> ReceiptState {
+    let horizons: Vec<_> = horizons.into_iter().map(stored_horizon).collect();
+    build(my_user_id, &horizons, members)
+        .or_else(|| is_meeting.then(|| sent_only(my_user_id)))
+        .map_or(ReceiptState::Unknown, |receipts| {
+            state_of(&receipts, record)
+        })
+}
+
 impl<R: Remote> SyncEngine<R> {
     pub fn with_receipt_debounce(mut self, debounce: Duration) -> Self {
         self.receipts.debounce = debounce;

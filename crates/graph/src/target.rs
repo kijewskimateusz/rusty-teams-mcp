@@ -15,6 +15,28 @@ pub enum MessageTarget {
     },
 }
 
+impl crate::Graph {
+    /// Channel addresses include the parent of a reply. Chat reads go through chatsvc.
+    pub async fn channel_item(&self, target: &MessageTarget) -> crate::Result<crate::Message> {
+        let MessageTarget::Channel {
+            team_id,
+            channel_id,
+            message_id,
+            root_id,
+        } = target
+        else {
+            return Err(crate::Error::Decode("expected a channel target".into()));
+        };
+        match root_id {
+            Some(root) => {
+                self.channel_reply(team_id, channel_id, root, message_id)
+                    .await
+            }
+            None => self.channel_message(team_id, channel_id, message_id).await,
+        }
+    }
+}
+
 impl MessageTarget {
     pub fn chat(chat_id: &str, message_id: &str) -> Self {
         MessageTarget::Chat {

@@ -1,0 +1,484 @@
+mod common;
+
+use std::time::Duration;
+
+use common::{Server, cli};
+use rmcp::model::CallToolRequestParams;
+use serde_json::json;
+use tokio::time::timeout;
+
+async fn tools(server: &Server) -> Vec<String> {
+    let tools = server.client.list_all_tools().await.unwrap();
+    let mut names = Vec::new();
+    for tool in tools {
+        assert_eq!(tool.annotations.unwrap().read_only_hint, Some(true));
+        names.push(tool.name.to_string());
+    }
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn initialize_discovery_and_status_do_not_open_a_browser() {
+    timeout(Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        let server = Server::start(&root).await;
+        assert_eq!(tools(&server).await, ["get_me", "session_status"]);
+        let status = server.call("session_status", json!({}), false).await;
+        assert_eq!(status["state"], "login_required");
+        assert!(status["last_verified_at"].is_null());
+        let tools = server.client.list_all_tools().await.unwrap();
+        let tool = tools.iter().find(|t| t.name == "session_status").unwrap();
+        let schema = tool.output_schema.as_ref().unwrap();
+        assert!(schema["properties"].get("profile").is_none());
+        for key in schema["required"].as_array().unwrap() {
+            assert!(status.get(key.as_str().unwrap()).is_some(), "{key}");
+        }
+        let error = server.call("get_me", json!({}), true).await;
+        assert_eq!(error["login_command"], "teams-mcp login");
+        for name in ["login", "logout", "access", "policy", "review", "approve"] {
+            assert!(
+                server
+                    .client
+                    .call_tool(CallToolRequestParams::new(name))
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(!root.join("p-work.browser").exists());
+        assert!(!root.join("p-work.json").exists());
+        server.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn changing_permissions_while_stdio_runs_is_local_and_changes_discovery() {
+    timeout(Duration::from_secs(25), async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        Server::start(&root).await.close().await;
+        let settings = json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
+            "browser":"chrome","chats":"none","mismatch":false});
+        std::fs::write(root.join("p-work.json"), settings.to_string()).unwrap();
+        let server = Server::start(&root).await;
+        assert_eq!(
+            server.call("session_status", json!({}), false).await["state"],
+            "unverified"
+        );
+        let grant = cli(&root)
+            .args(["access", "--allow-chat", "48:notes"])
+            .output()
+            .await
+            .unwrap();
+        assert!(grant.status.success(), "{grant:?}");
+        assert_eq!(
+            tools(&server).await,
+            [
+                "get_conversation",
+                "get_image",
+                "get_me",
+                "get_message",
+                "get_message_link",
+                "get_read_receipts",
+                "list_chats",
+                "list_pins",
+                "read_messages",
+                "recent_messages",
+                "search_messages",
+                "session_status",
+                "translate_message",
+                "wait_for_event"
+            ]
+        );
+        let blocked = server
+            .call(
+                "read_messages",
+                json!({"conversation_id":"19:beta@thread.v2"}),
+                true,
+            )
+            .await;
+        assert_eq!(blocked["code"], "access_denied");
+        let invalid = server
+            .call(
+                "read_messages",
+                json!({"conversation_id":"48:notes","limit":51}),
+                true,
+            )
+            .await;
+        assert_eq!(invalid["code"], "invalid_request");
+        let revoke = cli(&root)
+            .args(["access", "--deny-chats"])
+            .output()
+            .await
+            .unwrap();
+        assert!(revoke.status.success());
+        assert_eq!(tools(&server).await, ["get_me", "session_status"]);
+        let denied = server
+            .call("read_messages", json!({"conversation_id":"48:notes"}), true)
+            .await;
+        assert_eq!(denied["code"], "access_denied");
+        assert!(!root.join("p-work.browser").exists());
+        server.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn channel_grants_discovery_and_invalid_requests_are_entirely_local() {
+    timeout(Duration::from_secs(25), check_channel_grants())
+        .await
+        .unwrap();
+}
+
+async fn check_channel_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    Server::start(&root).await.close().await;
+    // An existing profile from before the channel grant must stay closed.
+    let settings = json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
+            "browser":"chrome","chats":"none","mismatch":false});
+    std::fs::write(root.join("p-work.json"), settings.to_string()).unwrap();
+    let server = Server::start(&root).await;
+    assert_eq!(tools(&server).await, ["get_me", "session_status"]);
+    let channel = "19:example@thread.tacv2";
+    for flags in [
+        vec!["--allow-channel", "48:notes"],
+        vec!["--allow-chat", channel],
+        vec!["--allow-channel", channel, "--deny-channels"],
+        vec!["--allow-all-chats", "--deny-chats"],
+        vec!["--allow-activity", "--deny-activity"],
+        vec!["--allow-saved", "--deny-saved"],
+    ] {
+        assert!(
+            !cli(&root)
+                .arg("access")
+                .args(flags)
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let change = |args: Vec<&'static str>| {
+        let mut command = cli(&root);
+        command.arg("access").args(args);
+        async move { assert!(command.output().await.unwrap().status.success()) }
+    };
+    change(vec!["--allow-channel", channel, "--allow-chat", "48:notes"]).await;
+    assert_eq!(tools(&server).await.len(), 19);
+    assert_eq!(
+        server.call("session_status", json!({}), false).await["saved_access"],
+        false
+    );
+    assert_eq!(
+        server.call("list_saved", json!({}), true).await["code"],
+        "access_denied"
+    );
+    assert_eq!(
+        server
+            .call(
+                "list_pins",
+                json!({"conversation_id":"19:denied@thread.v2"}),
+                true
+            )
+            .await["code"],
+        "access_denied"
+    );
+    change(vec!["--allow-saved"]).await;
+    assert!(tools(&server).await.iter().any(|name| name == "list_saved"));
+    assert_eq!(
+        server
+            .call(
+                "list_saved",
+                json!({"conversation_id":"19:denied@thread.v2"}),
+                true
+            )
+            .await["code"],
+        "access_denied"
+    );
+    assert_eq!(
+        server.call("list_saved", json!({"limit":51}), true).await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        server
+            .call("list_saved", json!({"cursor":"foreign"}), true)
+            .await["code"],
+        "cursor_expired"
+    );
+    assert_eq!(
+        server
+            .call(
+                "read_messages",
+                json!({"conversation_id":"48:notes","include_follow_state":true}),
+                true
+            )
+            .await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        server.call("session_status", json!({}), false).await["activity_access"],
+        "none"
+    );
+    assert_eq!(
+        server.call("list_notifications", json!({}), true).await["code"],
+        "access_denied"
+    );
+    assert_eq!(
+        server
+            .call("wait_for_event", json!({"kinds":["activity"]}), true)
+            .await["code"],
+        "access_denied"
+    );
+    change(vec!["--allow-activity"]).await;
+    assert_eq!(tools(&server).await.len(), 22);
+    assert_eq!(
+        server
+            .call(
+                "list_notifications",
+                json!({"conversation_id":"19:denied@thread.v2"}),
+                true
+            )
+            .await["code"],
+        "access_denied"
+    );
+    assert_eq!(
+        server
+            .call(
+                "get_notification",
+                json!({"notification_id":"../invalid"}),
+                true
+            )
+            .await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        server
+            .call("wait_for_event", json!({"timeout_seconds":121}), true)
+            .await["code"],
+        "invalid_request"
+    );
+    assert_eq!(
+        server
+            .call(
+                "wait_for_event",
+                json!({"conversation_id":"48:notifications"}),
+                true
+            )
+            .await["code"],
+        "access_denied"
+    );
+    let all = server.client.list_all_tools().await.unwrap();
+    assert!(all.iter().all(|tool| tool.output_schema.is_some()));
+    let schema = |name: &str| {
+        all.iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .output_schema
+            .as_ref()
+            .unwrap()
+    };
+    let notification = &schema("get_notification")["properties"]["notification"];
+    assert_eq!(
+        &schema("list_notifications")["properties"]["items"]["items"],
+        notification
+    );
+    assert_eq!(
+        notification["properties"]["target"]["properties"]["thread_root_id"]["type"],
+        "string"
+    );
+    assert_eq!(
+        schema("wait_for_event")["properties"]["event"]["properties"]["received_at"]["format"],
+        "date-time"
+    );
+    let gaps = &schema("wait_for_event")["properties"]["resync_reasons"];
+    assert_eq!(gaps["type"], "array");
+    assert_eq!(gaps["uniqueItems"], true);
+    assert!(
+        gaps["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("service_loss_before_ready"))
+    );
+    let search = all.iter().find(|t| t.name == "search_messages").unwrap();
+    assert_eq!(
+        search.input_schema["properties"]["include_diagnostics"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        schema("search_messages")["properties"]["diagnostics"]["properties"]["query_ms"]["type"],
+        "integer"
+    );
+    let thread = all.iter().find(|t| t.name == "get_thread").unwrap();
+    assert_eq!(
+        thread.input_schema["required"],
+        json!(["conversation_id", "thread_root_id"])
+    );
+    assert_eq!(
+        thread.output_schema.as_ref().unwrap()["properties"]["replies"]["type"],
+        "array"
+    );
+    let filtered =
+        json!({"conversation_id":channel,"query":"demo","mode":"cache","unread_only":true});
+    assert_eq!(
+        server.call("search_messages", filtered, true).await["code"],
+        "cache_unavailable"
+    );
+    let forged = json!({"conversation_id":channel,"thread_root_id":"post","cursor":"https://example.invalid/next"});
+    assert_eq!(
+        server.call("get_thread", forged, true).await["code"],
+        "cursor_expired"
+    );
+    assert_eq!(
+        server
+            .call("get_thread", json!({"conversation_id":channel}), true)
+            .await["code"],
+        "invalid_request"
+    );
+    let unknown = CallToolRequestParams::new("search_messages").with_arguments(
+        json!({"query":"demo","mode":"cache","raw_url":"https://example.invalid"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    if let Ok(rejected) = server.client.call_tool(unknown).await {
+        assert_eq!(rejected.is_error, Some(true));
+        assert_ne!(
+            rejected
+                .structured_content
+                .as_ref()
+                .map(|value| &value["code"]),
+            Some(&json!("cache_unavailable")),
+            "{rejected:?}"
+        );
+    }
+    change(vec!["--deny-chats"]).await;
+    let remaining = tools(&server).await;
+    assert!(remaining.iter().any(|n| n == "list_channels"));
+    assert!(!remaining.iter().any(|n| n == "list_chats"));
+    assert_eq!(
+        server
+            .call(
+                "get_message",
+                json!({"conversation_id":"48:notes","message_id":"x"}),
+                true
+            )
+            .await["code"],
+        "access_denied"
+    );
+    change(vec!["--deny-channels"]).await;
+    assert_eq!(tools(&server).await, ["get_me", "session_status"]);
+    change(vec!["--allow-general-activity"]).await;
+    assert_eq!(
+        tools(&server).await,
+        [
+            "get_me",
+            "get_notification",
+            "list_notifications",
+            "session_status",
+            "wait_for_event"
+        ]
+    );
+    change(vec!["--deny-activity"]).await;
+    assert_eq!(tools(&server).await, ["get_me", "session_status"]);
+    assert!(!root.join("p-work.browser").exists());
+    server.close().await;
+}
+
+#[tokio::test]
+async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface() {
+    timeout(Duration::from_secs(30),async {
+        let temp=tempfile::tempdir().unwrap();
+        let root=temp.path().join("data");
+        Server::start(&root).await.close().await;
+        // A pre-write profile must never grant writes implicitly.
+        let settings=json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
+            "browser":"chrome","chats":{"selected":["48:notes"]},"channels":"all","activity":"scoped","mismatch":false});
+        std::fs::write(root.join("p-work.json"),settings.to_string()).unwrap();
+        let server=Server::start(&root).await;
+        assert_eq!(tools(&server).await.len(),21);
+        let write=|id:&str|json!({"conversation_id":id,"text":"fixture","idempotency_key":"test-only"});
+        assert_eq!(server.call("write_message",write("48:notes"),true).await["code"],"access_denied");
+        let run=|cmd:&str,flags:Vec<&'static str>,success:bool|{
+            let mut command=cli(&root);
+            command.arg(cmd).args(flags).stdin(std::process::Stdio::null());
+            async move {
+                let out=command.output().await.unwrap();
+                assert_eq!(out.status.success(),success,"{out:?}");
+            }
+        };
+        run("review",vec![],false).await;
+        run("access",vec!["--allow-saved"],true).await;
+        run("policy",vec!["--conversation","48:notes","--allow","follow"],false).await;
+        assert_eq!(server.call("download_file",json!({"conversation_id":"48:notes","message_id":"1","file_id":"a".repeat(64)}),true).await["code"],"access_denied");
+        run("policy",vec!["--conversation","48:notes","--allow","download"],true).await;
+        assert_eq!(server.call("session_status",json!({}),false).await["write"],false);
+        assert!(tools(&server).await.iter().any(|name|name=="download_file"));
+        assert!(!tools(&server).await.iter().any(|name|name=="get_operation"));
+        run("policy",vec!["--conversation","48:notes","--allow","download","--without-review","--permanent"],false).await;
+        assert_eq!(server.call("download_file",json!({"conversation_id":"48:notes","message_id":"1","file_id":"https://example.org"}),true).await["code"],"invalid_request");
+        assert_eq!(server.call("translate_message",json!({"conversation_id":"48:notes","message_id":"1","to_language":"../invalid"}),true).await["code"],"invalid_request");
+        run("policy",vec!["--conversation","19:outside@thread.v2","--allow","send"],false).await;
+        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review"],false).await;
+        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review","--minutes","2"],false).await;
+        run("policy",vec!["--conversation","48:notes","--allow","send,react,edit,delete,restore,read-state,notification,save,pin,forward,upload"],true).await;
+        run("policy",vec!["--conversation","48:notes","--allow","schedule"],false).await;
+        run("policy",vec!["--conversation","48:notes","--allow","scheduled-read"],false).await;
+        run("policy",vec!["--conversation","48:notes","--allow","channel-notifications"],false).await;
+        let channel = "19:example@thread.tacv2";
+        assert_eq!(server.call("list_scheduled",json!({"conversation_id":channel}),true).await["code"],"access_denied");
+        assert_eq!(server.call("get_channel_notifications",json!({"conversation_id":"48:notes"}),true).await["code"],"access_denied");
+        run("policy",vec!["--conversation",channel,"--allow","scheduled-read"],true).await;
+        let with_read = server.client.list_all_tools().await.unwrap();
+        assert!(with_read.iter().any(|tool|tool.name=="list_scheduled" && tool.annotations.as_ref().unwrap().read_only_hint == Some(true)));
+        assert!(!with_read.iter().any(|tool|tool.name=="schedule_message"));
+        run("policy",vec!["--conversation",channel,"--allow","send,follow,schedule,channel-notifications"],true).await;
+        run("policy",vec!["--allow","people,create-chat"],true).await;
+        let tools_list=server.client.list_all_tools().await.unwrap();
+        let mut names=std::collections::BTreeSet::new();
+        for tool in &tools_list {
+            assert!(names.insert(tool.name.as_ref()));
+            assert!(!matches!(tool.name.as_ref(),"policy"|"review"|"approve"|"decision"));
+            let hints=tool.annotations.as_ref().unwrap();
+            if matches!(tool.name.as_ref(),"delete_message"|"edit_message") {
+                assert_eq!(hints.destructive_hint,Some(true));
+                assert_eq!(hints.read_only_hint,Some(false));
+            }
+        }
+        assert_eq!(names.len(),50,"{names:?}");
+        for name in ["schedule_message","list_scheduled","update_scheduled","cancel_scheduled","get_channel_notifications","set_channel_notifications","translate_message","get_read_receipts","forward_messages","download_file","upload_file","list_pins","list_saved","save_message","unsave_message","pin_message","unpin_message","follow_thread","unfollow_thread"] {
+            assert!(names.contains(name));
+        }
+        assert_eq!(server.call("forward_messages",json!({"idempotency_key":"outside","source_conversation_id":"19:outside@thread.v2","conversation_id":"48:notes","message_ids":["1"]}),true).await["code"],"access_denied");
+        assert_eq!(server.call("upload_file",json!({"idempotency_key":"bad-file","conversation_id":"48:notes","name":"../file","data_base64":"YQ=="}),true).await["code"],"invalid_request");
+        run("access",vec!["--deny-saved"],true).await;
+        assert!(!server.client.list_all_tools().await.unwrap().iter().any(|tool|tool.name=="list_saved"));
+        assert_eq!(server.call("save_message",json!({"idempotency_key":"invalid","target":{"conversation_id":"48:notes","message_id":"001"}}),true).await["code"],"invalid_request");
+        assert_eq!(server.call("pin_message",json!({"idempotency_key":"denied","target":{"conversation_id":"19:example@thread.tacv2","message_id":"1","thread_root_id":"1"}}),true).await["code"],"access_denied");
+        assert_eq!(server.call("write_message",write("19:outside@thread.v2"),true).await["code"],"access_denied");
+        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review","--minutes","1"],true).await;
+        let status=server.call("session_status",json!({}),false).await;
+        assert!(status["automatic_until"].is_string());
+        assert_eq!(status["automatic_grants"][0]["permission"],"send");
+        assert_eq!(status["automatic_grants"].as_array().unwrap().len(),1);
+        server.close().await;
+        let server=Server::start(&root).await;
+        let status=server.call("session_status",json!({}),false).await;
+        assert!(status["automatic_until"].is_null());
+        assert!(status["grants"].as_array().unwrap().iter().all(|g|g["automatic"]==false));
+        run("access",vec!["--deny-chats"],true).await;
+        let status=server.call("session_status",json!({}),false).await;
+        assert!(status["grants"].as_array().unwrap().iter().all(|g|g["conversation_id"]!="48:notes"));
+        run("policy",vec!["--deny-all"],true).await;
+        assert_eq!(server.call("session_status",json!({}),false).await["write"],false);
+        assert!(tools(&server).await.iter().all(|name|name!="get_operation"));
+        assert!(!root.join("p-work.browser").exists());
+        assert!(!root.join("p-work.operations.sqlite3").exists());
+        server.close().await;
+    }).await.unwrap();
+}

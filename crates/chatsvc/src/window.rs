@@ -89,10 +89,25 @@ impl<T: MessageTransport> Messages<T> {
         direction: WindowDirection,
         page_size: usize,
     ) -> Result<MessageWindow> {
+        let body = self
+            .window_body(chat_id, anchor_id, direction, page_size)
+            .await?;
+        parse_message_window(&body)
+    }
+
+    /// The standalone reader can map the full messages in this response without
+    /// fetching every item a second time.
+    pub async fn window_body(
+        &self,
+        chat_id: &str,
+        anchor_id: &str,
+        direction: WindowDirection,
+        page_size: usize,
+    ) -> Result<Value> {
         let url = self.message_window_url(chat_id, anchor_id, direction, page_size);
         let answer = self.transport.send(Request::get(url)).await?;
         ensure_success(&answer)?;
-        parse_message_window(&answer.body)
+        Ok(answer.body)
     }
 }
 

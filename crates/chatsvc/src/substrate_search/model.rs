@@ -277,7 +277,29 @@ pub fn parse_suggestions(body: &Value) -> Suggestions {
 }
 
 pub fn parse_query_results(body: &Value) -> QueryResults {
-    let wire: WireQuery = WireQuery::deserialize(without_nulls(body)).unwrap_or_default();
+    decode_results(WireQuery::deserialize(without_nulls(body)).unwrap_or_default())
+}
+
+/// A failed query can return HTTP 200 without a usable result set. Do not
+/// report that as a successful search with zero matches.
+pub(super) fn message_query_results(body: &Value) -> Option<QueryResults> {
+    let wire = WireQuery::deserialize(without_nulls(body)).ok()?;
+    let sets = body["EntitySets"]
+        .as_array()?
+        .iter()
+        .find(|set| set["EntityType"] == "Message")?;
+    let results = sets["ResultSets"].as_array()?;
+    if results.is_empty()
+        || results
+            .iter()
+            .any(|page| !page["Results"].is_array() && page["Total"] != 0)
+    {
+        return None;
+    }
+    Some(decode_results(wire))
+}
+
+fn decode_results(wire: WireQuery) -> QueryResults {
     let mut results = QueryResults {
         search_terms: wire.search_terms,
         ..QueryResults::default()

@@ -32,12 +32,12 @@ impl Store {
         {
             let mut stored_version = transaction.prepare_cached(
                 "SELECT deleted, edited_at FROM messages
-                 WHERE conversation_id = ?1 AND message_id = ?2",
+                 WHERE conversation_id = ?1 AND message_id = ?2 AND reply_scope = COALESCE(?3, '')",
             )?;
             let mut upsert = transaction.prepare_cached(&format!(
-                "INSERT INTO messages ({MESSAGE_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT (conversation_id, message_id) DO UPDATE SET
+                "INSERT INTO messages ({MESSAGE_COLUMNS}, reply_scope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, COALESCE(?3, ''))
+                 ON CONFLICT (conversation_id, reply_scope, message_id) DO UPDATE SET
                     reply_to_id = excluded.reply_to_id, sender_id = excluded.sender_id,
                     sender_name = excluded.sender_name, created_at = excluded.created_at,
                     edited_at = excluded.edited_at, deleted = excluded.deleted, body_html = excluded.body_html,
@@ -54,7 +54,11 @@ impl Store {
                 if keep_newer {
                     let stored: Option<(bool, Option<i64>)> = stored_version
                         .query_row(
-                            params![message.conversation_id, message.message_id],
+                            params![
+                                message.conversation_id,
+                                message.message_id,
+                                message.reply_to_id
+                            ],
                             |row| Ok((row.get(0)?, row.get(1)?)),
                         )
                         .optional()?;
@@ -93,7 +97,8 @@ impl Store {
 
     pub fn clear_message_subject(&self, conversation_id: &str, message_id: &str) -> Result<()> {
         self.lock()?.execute(
-            "UPDATE messages SET subject = NULL WHERE conversation_id = ?1 AND message_id = ?2",
+            "UPDATE messages SET subject = NULL WHERE conversation_id = ?1 AND message_id = ?2
+               AND (SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND message_id = ?2) = 1",
             params![conversation_id, message_id],
         )?;
         Ok(())
@@ -108,7 +113,8 @@ impl Store {
         let connection = self.lock()?;
         let changed = connection.execute(
             "UPDATE messages SET links_json = ?3
-             WHERE conversation_id = ?1 AND message_id = ?2 AND links_json <> ?3",
+             WHERE conversation_id = ?1 AND message_id = ?2 AND links_json <> ?3
+               AND (SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND message_id = ?2) = 1",
             params![conversation_id, message_id, links_json],
         )?;
         Ok(changed > 0)
@@ -197,7 +203,7 @@ impl Store {
             .query_row(
                 "SELECT importance, sender_id, created_at FROM messages
                  WHERE conversation_id = ?1 AND deleted = 0 AND call_event_json IS NULL
-                 ORDER BY created_at DESC, message_id DESC LIMIT 1",
+                 ORDER BY created_at DESC, message_id DESC, reply_scope DESC LIMIT 1",
                 params![conversation_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -227,7 +233,7 @@ impl Store {
                  WHERE conversation_id = ?1 AND deleted = 0 AND created_at > ?2
                    AND call_event_json IS NULL
                    AND (sender_id IS NULL OR sender_id != ?3)
-                 ORDER BY created_at ASC, message_id ASC LIMIT 1",
+                 ORDER BY created_at ASC, message_id ASC, reply_scope ASC LIMIT 1",
                 params![
                     conversation_id,
                     optional_to_millis(after).unwrap_or(i64::MIN),
@@ -249,7 +255,7 @@ impl Store {
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE conversation_id = ?1 AND (?2 IS NULL OR created_at < ?2)
-             ORDER BY created_at DESC, message_id DESC LIMIT ?3"
+             ORDER BY created_at DESC, message_id DESC, reply_scope DESC LIMIT ?3"
         ))?;
         let mut messages = statement
             .query_map(
@@ -259,6 +265,68 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         messages.reverse();
         Ok(messages)
+    }
+
+    pub fn message_scopes(&self, conversation: &str, id: &str) -> Result<Vec<Option<String>>> {
+        let connection = self.read()?;
+        let mut statement = connection.prepare_cached(
+            "SELECT reply_to_id FROM messages WHERE conversation_id=?1 AND message_id=?2 ORDER BY reply_scope"
+        )?;
+        Ok(statement
+            .query_map(params![conversation, id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Look up an exact message address. None is the chat or top-level scope.
+    pub fn scoped_message(
+        &self,
+        conversation: &str,
+        root: Option<&str>,
+        id: &str,
+    ) -> Result<Option<MessageRecord>> {
+        Ok(self
+            .read()?
+            .query_row(
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE conversation_id = ?1 AND reply_scope = COALESCE(?2, '') AND message_id = ?3"
+                ),
+                params![conversation, root, id],
+                message_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Keyset paging for visible messages. Equal timestamps must not lose a row.
+    pub fn visible_messages_before(
+        &self,
+        conversation: &str,
+        before: Option<&MessageRecord>,
+        limit: usize,
+    ) -> Result<Vec<MessageRecord>> {
+        let connection = self.read()?;
+        let mut statement = connection.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE conversation_id = ?1 AND deleted = 0
+               AND (?2 IS NULL OR (created_at, message_id, reply_scope) < (?2, ?3, ?4))
+             ORDER BY created_at DESC, message_id DESC, reply_scope DESC LIMIT ?5"
+        ))?;
+        let mut rows = statement
+            .query_map(
+                params![
+                    conversation,
+                    before.map(|r| to_millis(r.created_at)),
+                    before.map(|r| &r.message_id),
+                    before
+                        .and_then(|r| r.reply_to_id.as_deref())
+                        .unwrap_or_default(),
+                    limit as i64
+                ],
+                message_from_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.reverse();
+        Ok(rows)
     }
 
     pub fn messages_between(
@@ -271,7 +339,7 @@ impl Store {
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE conversation_id = ?1 AND created_at >= ?2 AND created_at <= ?3
-             ORDER BY created_at ASC, message_id ASC"
+             ORDER BY created_at ASC, message_id ASC, reply_scope ASC"
         ))?;
         let messages = statement
             .query_map(
@@ -293,7 +361,7 @@ impl Store {
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE conversation_id = ?1 AND created_at > ?2
-             ORDER BY created_at ASC, message_id ASC LIMIT ?3"
+             ORDER BY created_at ASC, message_id ASC, reply_scope ASC LIMIT ?3"
         ))?;
         let messages = statement
             .query_map(
@@ -313,8 +381,8 @@ impl Store {
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE conversation_id = ?1 AND (message_id = ?2 OR reply_to_id = ?2)
-             ORDER BY created_at ASC, message_id ASC"
+             WHERE conversation_id = ?1 AND ((reply_scope = '' AND message_id = ?2) OR reply_scope = ?2)
+             ORDER BY created_at ASC, message_id ASC, reply_scope ASC"
         ))?;
         let messages = statement
             .query_map(params![conversation_id, root_id], message_from_row)?
@@ -326,6 +394,19 @@ impl Store {
         &self,
         scopes: &[RecentScope],
         before: Option<(DateTime<Utc>, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<MessageRecord>> {
+        self.recent_messages_scoped(
+            scopes,
+            before.map(|(at, id, conversation)| (at, id, conversation, "")),
+            limit,
+        )
+    }
+
+    pub fn recent_messages_scoped(
+        &self,
+        scopes: &[RecentScope],
+        before: Option<(DateTime<Utc>, &str, &str, &str)>,
         limit: usize,
     ) -> Result<Vec<MessageRecord>> {
         let scope_json = serde_json::to_string(
@@ -340,13 +421,14 @@ impl Store {
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".to_owned());
-        let (before_time, before_message_id, before_conversation_id) = match before {
-            Some((time, message_id, conversation_id)) => (
+        let (before_time, before_message_id, before_conversation_id, before_root) = match before {
+            Some((time, message_id, conversation_id, root)) => (
                 Some(to_millis(time)),
                 Some(message_id),
                 Some(conversation_id),
+                Some(root),
             ),
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(
@@ -354,8 +436,8 @@ impl Store {
              JOIN json_each(?1) AS scope
                ON messages.conversation_id = json_extract(scope.value, '$.conversation_id')
              WHERE deleted = 0 AND created_at > json_extract(scope.value, '$.after')
-               AND (?2 IS NULL OR (created_at, message_id, messages.conversation_id) < (?2, ?3, ?4))
-             ORDER BY created_at DESC, message_id DESC, messages.conversation_id DESC LIMIT ?5"
+               AND (?2 IS NULL OR (created_at, message_id, messages.conversation_id, reply_scope) < (?2, ?3, ?4, ?6))
+             ORDER BY created_at DESC, message_id DESC, messages.conversation_id DESC, reply_scope DESC LIMIT ?5"
         ))?;
         let messages = statement
             .query_map(
@@ -364,7 +446,8 @@ impl Store {
                     before_time,
                     before_message_id,
                     before_conversation_id,
-                    limit as i64
+                    limit as i64,
+                    before_root
                 ],
                 message_from_row,
             )?
@@ -419,7 +502,8 @@ impl Store {
         let connection = self.read()?;
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE conversation_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))"
+             WHERE conversation_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))
+             GROUP BY conversation_id, message_id HAVING COUNT(*) = 1"
         ))?;
         let ids = serde_json::to_string(message_ids).unwrap_or_else(|_| "[]".to_owned());
         let rows = statement.query_map(
@@ -445,7 +529,7 @@ impl Store {
         let mut statement = connection.prepare_cached(
             "SELECT message_id, reactions_json FROM messages
              WHERE conversation_id = ?1 AND sender_id = ?2 AND deleted = 0
-             ORDER BY created_at DESC, message_id DESC LIMIT ?3",
+             ORDER BY created_at DESC, message_id DESC, reply_scope DESC LIMIT ?3",
         )?;
         let rows = statement
             .query_map(params![conversation_id, sender_id, limit as i64], |row| {
@@ -465,7 +549,7 @@ impl Store {
         let mut statement = connection.prepare_cached(
             "WITH recent AS (
                 SELECT sender_id, sender_name, mentions_json FROM messages
-                WHERE conversation_id = ?1 ORDER BY created_at DESC, message_id DESC LIMIT ?2)
+                WHERE conversation_id = ?1 ORDER BY created_at DESC, message_id DESC, reply_scope DESC LIMIT ?2)
              SELECT DISTINCT sender_id, sender_name FROM recent
              WHERE sender_id IS NOT NULL AND sender_name IS NOT NULL
              UNION
@@ -520,7 +604,7 @@ impl Store {
             "SELECT EXISTS (
                 SELECT 1 FROM messages
                 WHERE conversation_id = ?1 AND sender_id = ?3 AND deleted = 0
-                  AND (message_id = ?2 OR reply_to_id = ?2))",
+                  AND ((reply_scope = '' AND message_id = ?2) OR reply_scope = ?2))",
             params![conversation_id, root_id, user_id],
             |row| row.get(0),
         )?)

@@ -33,8 +33,7 @@ pub struct SessionConfig {
     pub token_cooldown: Duration,
     pub token_poll: Duration,
     /// How long the reloaded tab must stay on the Microsoft sign-in page before a token wait gives
-    /// up early. A silent sign-in passes through that page too, e.g. WebView2 signing in with the
-    /// Windows account under device-based Conditional Access.
+    /// up early. A silent sign-in can also pass through this page briefly.
     pub login_page_wait: Duration,
     pub evaluate_timeout: Duration,
     pub max_throttle_retries: usize,
@@ -264,8 +263,14 @@ impl Session {
                 trace.finish(&statuses, path == Path::Page);
                 trace.set_phase(Phase::RetryWait);
             }
-            let unauthorized_first_try =
-                attempt == 0 && answers.iter().any(|answer| answer.status == 401);
+            // Only reads can be repeated here. A new mutation attempt requires
+            // the owner's current grant and a fresh account and target check.
+            let can_retry = |index: usize| requests[index].method == Method::Get;
+            let unauthorized_first_try = attempt == 0
+                && pending
+                    .iter()
+                    .zip(&answers)
+                    .any(|(&index, answer)| can_retry(index) && answer.status == 401);
             if unauthorized_first_try {
                 // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
                 forced.arm();
@@ -282,10 +287,10 @@ impl Session {
             let mut retry = Vec::new();
             let mut throttled_any = false;
             for (&index, answer) in pending.iter().zip(answers) {
-                throttled_any |= answer.status == 429;
+                throttled_any |= can_retry(index) && answer.status == 429;
                 let throttled = answer.status == 429 || (attempt == 0 && answer.status == 401);
                 results[index] = Some(answer);
-                if throttled {
+                if can_retry(index) && throttled {
                     retry.push(index);
                 }
             }
@@ -368,12 +373,24 @@ impl Session {
         requests: &[&Request],
         scope: &Scope,
     ) -> Result<(Vec<ApiResponse>, Path)> {
-        let results = self.find_token_and_run(requests, scope).await?;
+        let (answers, path) = self.find_token_and_run(requests, scope).await?;
+        // The retry loop pairs answers with the pending requests by position.
+        // A short batch would silently skip a check or shift later responses.
+        if answers.len() != requests.len() {
+            let reason = "unexpected number of batch responses".to_owned();
+            return Err(
+                if requests.iter().any(|request| request.method != Method::Get) {
+                    Error::WriteInterrupted(reason)
+                } else {
+                    Error::Cdp(reason)
+                },
+            );
+        }
         self.no_token_until
             .lock()
             .unwrap()
             .remove(&scope.to_string());
-        Ok(results)
+        Ok((answers, path))
     }
 
     /// Lets the next request for every scope wait for a token again, e.g. right after sign-in.
@@ -622,8 +639,7 @@ impl Session {
     }
 
     /// Gives MSAL's session-cookie cache key an expiry so the next start can still read the token
-    /// cache. Works over CDP for WebView2 and a managed Chrome session, and over BiDi for Firefox
-    /// through the `storage` module.
+    /// cache in the isolated browser profile.
     pub async fn persist_msal_key(&self) -> Result<bool> {
         if !self.can_persist_msal_key() {
             return Ok(false);
@@ -989,6 +1005,61 @@ mod tests {
         drop(first);
         drop(second);
         assert_eq!(flag.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_batches_never_shift_answers_or_replay_a_possible_write() {
+        let url = "https://graph.microsoft.com/v1.0/me";
+        let tab = ScriptedTab::answering(vec![
+            page_result(200, None),
+            json!({"results":[{"status":200},{"status":200}]}),
+            json!({"results":[]}),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let scope = Scope::graph("User.Read");
+        let short = session
+            .batch(&[Request::get(url), Request::get(url)], &scope)
+            .await;
+        assert!(matches!(short, Err(Error::Cdp(_))));
+        let long = session.batch(&[Request::get(url)], &scope).await;
+        assert!(matches!(long, Err(Error::Cdp(_))));
+        let write = session
+            .batch(&[Request::with_body(Method::Post, url, json!({}))], &scope)
+            .await;
+        assert!(matches!(write, Err(Error::WriteInterrupted(_))));
+        assert_eq!(tab.expressions().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mixed_batch_retries_only_the_read_and_preserves_write_failures() {
+        let url = "https://graph.microsoft.com/v1.0/me";
+        let tab = ScriptedTab::answering(vec![
+            json!({"results":[{"status":401},{"status":429},{"status":429}]}),
+            page_result(200, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let replies = session
+            .batch(
+                &[
+                    Request::with_body(Method::Post, url, json!({})),
+                    Request::get(url),
+                    Request::with_body(Method::Put, url, json!({})),
+                ],
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replies.iter().map(|r| r.status).collect::<Vec<_>>(),
+            [401, 200, 429]
+        );
+        let expressions = tab.expressions();
+        assert_eq!(expressions.len(), 2);
+        assert!(!forced_in(&expressions[1]));
     }
 
     #[tokio::test(start_paused = true)]

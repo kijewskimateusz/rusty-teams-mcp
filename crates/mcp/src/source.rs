@@ -2,7 +2,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use store::{MessageRecord, Store};
 
@@ -10,67 +9,8 @@ pub type SourceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SourceError
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
-    #[error("rusty-teams is not connected to Teams")]
-    NotConnected,
-    #[error("{0} is not supported by this build")]
-    Unsupported(&'static str),
     #[error("{0}")]
     Failed(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Meeting {
-    pub title: String,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub all_day: bool,
-    pub organizer: Option<String>,
-    pub join_url: Option<String>,
-    pub meeting_chat_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BusySlot {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PersonAvailability {
-    pub email: String,
-    pub busy: Vec<BusySlot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MeetingDraft {
-    pub subject: String,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub attendees: Vec<String>,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CreatedMeeting {
-    pub join_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TranscriptTurn {
-    pub speaker: String,
-    pub start_seconds: f64,
-    pub end_seconds: f64,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Transcript {
-    pub recording_name: Option<String>,
-    pub created_at: Option<String>,
-    pub turns: Vec<TranscriptTurn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -170,45 +110,4 @@ pub trait TeamsSource: Send + Sync + 'static {
         image_id: &'a str,
         max_edge: u32,
     ) -> SourceFuture<'a, EncodedImage>;
-
-    fn reaction_supported(&self, emoji: &str) -> bool;
-
-    fn image_dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)>;
-
-    fn rendered_text(&self, markdown: &str) -> String;
-
-    /// Per name: the `@name` spans (in rendered text offsets) where a mention may sit.
-    fn plain_mention_spans(
-        &self,
-        markdown: &str,
-        names: &[String],
-        ignore_case: bool,
-    ) -> Vec<Vec<std::ops::Range<usize>>>;
-
-    fn refresh_recent(&self, conversation_ids: Vec<String>) -> SourceFuture<'_, ()>;
-
-    fn calendar(
-        &self,
-        _start: DateTime<Utc>,
-        _end: DateTime<Utc>,
-    ) -> SourceFuture<'_, Vec<Meeting>> {
-        Box::pin(async { Err(SourceError::Unsupported("calendar")) })
-    }
-
-    fn transcript<'a>(&'a self, _meeting_chat_id: &'a str) -> SourceFuture<'a, Transcript> {
-        Box::pin(async { Err(SourceError::Unsupported("transcript")) })
-    }
-
-    fn availability(
-        &self,
-        _emails: Vec<String>,
-        _start: DateTime<Utc>,
-        _end: DateTime<Utc>,
-    ) -> SourceFuture<'_, Vec<PersonAvailability>> {
-        Box::pin(async { Err(SourceError::Unsupported("availability")) })
-    }
-
-    fn create_meeting(&self, _draft: MeetingDraft) -> SourceFuture<'_, CreatedMeeting> {
-        Box::pin(async { Err(SourceError::Unsupported("create_meeting")) })
-    }
 }

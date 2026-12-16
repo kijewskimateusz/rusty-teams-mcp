@@ -12,8 +12,8 @@
 
 ## Tests
 
-<!-- Ran: the commands and manual checks that ran. Not run: what you could not run, e.g. Windows-only code without a Windows build.
-     Tested: for a change under crates/ or vendor/ opened on or after 2026-11-30, the app version and the OS, e.g. `Tested: 0.6.1 on Linux`. -->
+<!-- List commands and manual checks on Apple Silicon. Say what you could not run.
+     Tested: for a change under crates/ or vendor/ opened on or after 2026-11-30, the app version and the OS, e.g. `Tested: 0.9.0 on macOS`. -->
 
 ## Review
 
@@ -21,7 +21,7 @@
 
 ## Screenshot
 
-<!-- Every change to UI code: one shot of the changed area, taken with demo data (`cargo run -p app -- --demo` or `scripts/headless-shot.sh`), never a real account.
+<!-- Every change to UI code: one shot of the changed area, using synthetic demo data only. Keep real accounts out of screenshots.
      No visible change? Tick the box and say why. -->
 
 - [ ] No visible change:
