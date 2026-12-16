@@ -264,8 +264,14 @@ impl Session {
                 trace.finish(&statuses, path == Path::Page);
                 trace.set_phase(Phase::RetryWait);
             }
-            let unauthorized_first_try =
-                attempt == 0 && answers.iter().any(|answer| answer.status == 401);
+            // Only reads can be repeated here. A new mutation attempt requires
+            // the owner's current grant and a fresh account and target check.
+            let can_retry = |index: usize| requests[index].method == Method::Get;
+            let unauthorized_first_try = attempt == 0
+                && pending
+                    .iter()
+                    .zip(&answers)
+                    .any(|(&index, answer)| can_retry(index) && answer.status == 401);
             if unauthorized_first_try {
                 // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
                 forced.arm();
@@ -282,10 +288,10 @@ impl Session {
             let mut retry = Vec::new();
             let mut throttled_any = false;
             for (&index, answer) in pending.iter().zip(answers) {
-                throttled_any |= answer.status == 429;
+                throttled_any |= can_retry(index) && answer.status == 429;
                 let throttled = answer.status == 429 || (attempt == 0 && answer.status == 401);
                 results[index] = Some(answer);
-                if throttled {
+                if can_retry(index) && throttled {
                     retry.push(index);
                 }
             }
@@ -1026,6 +1032,36 @@ mod tests {
             .await;
         assert!(matches!(write, Err(Error::WriteInterrupted(_))));
         assert_eq!(tab.expressions().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mixed_batch_retries_only_the_read_and_preserves_write_failures() {
+        let url = "https://graph.microsoft.com/v1.0/me";
+        let tab = ScriptedTab::answering(vec![
+            json!({"results":[{"status":401},{"status":429},{"status":429}]}),
+            page_result(200, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let replies = session
+            .batch(
+                &[
+                    Request::with_body(Method::Post, url, json!({})),
+                    Request::get(url),
+                    Request::with_body(Method::Put, url, json!({})),
+                ],
+                &Scope::graph("User.Read"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replies.iter().map(|r| r.status).collect::<Vec<_>>(),
+            [401, 200, 429]
+        );
+        let expressions = tab.expressions();
+        assert_eq!(expressions.len(), 2);
+        assert!(!forced_in(&expressions[1]));
     }
 
     #[tokio::test(start_paused = true)]

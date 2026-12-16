@@ -103,8 +103,7 @@ impl Manager {
             && failure.ends_session()
             && !generation.is_cancelled()
         {
-            self.failed(failure)?;
-            let _ = active.stop().await;
+            self.discard_session(active, failure).await?;
             return Err(failure);
         }
         let _ = active.idle(true).await;
@@ -401,8 +400,9 @@ impl Manager {
         // Persist the provider's acknowledgement before any optional re-read.
         {
             let mut local = self.local.lock().unwrap();
-            local.queue.save(&item)?;
+            // The remote change still happened if recording its receipt fails.
             local.invalidate_result(&item);
+            local.queue.save(&item)?;
         }
         let result = self
             .checked_result(&reader, session, &settings, &generation, item)

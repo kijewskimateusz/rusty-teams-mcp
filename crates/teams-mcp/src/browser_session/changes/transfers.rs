@@ -515,6 +515,36 @@ async fn interrupted_browser_resume_does_not_carry_an_automatic_grant_into_a_new
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_offline_read_discards_pending_writes_and_temporary_grants_before_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Permission::Send], false).await;
+    allow_temporary_forwards(&manager).await;
+    let proposal = manager.submit(write("pending", "Review")).await.unwrap();
+    assert_eq!(proposal["state"], "pending_review");
+    let ticket = manager.review().unwrap().unwrap();
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/v1.0/me?".into(), 503, Value::Null));
+    assert_eq!(manager.read(Read::Me).await, Err(Failure::Offline));
+    assert!(manager.status()["automatic_until"].is_null());
+    manager.read(Read::Me).await.unwrap();
+    assert_eq!(
+        decide(&manager, &ticket, true).await,
+        Err(Failure::ReviewExpired)
+    );
+    let request = forward("after-offline", CHANNEL, CHAT, &["10"], None);
+    assert_eq!(
+        manager.submit(request).await.unwrap()["state"],
+        "pending_review"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn expired_login_after_a_forward_ends_the_window_but_preserves_the_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();

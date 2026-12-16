@@ -24,7 +24,7 @@ pub(super) struct Service {
     extra_member: bool,
     lose_reply: bool,
     hide_delivery: bool,
-    deny: bool,
+    reject_write: Option<u16>,
     existing_direct: bool,
     read_notice: bool,
 }
@@ -64,8 +64,8 @@ impl Service {
                 .unwrap_or_default();
             mutation["body"] = body.clone();
             self.sent.push(mutation);
-            if self.deny {
-                return response(403, json!({"error":"private delivery failure"}));
+            if let Some(status) = self.reject_write {
+                return response(status, json!({"error":"private delivery failure"}));
             }
             if path.ends_with("/threads") {
                 return response(201, json!({"id":"19:created@thread.v2"}));
@@ -873,13 +873,41 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
     manager.shutdown().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn rejected_mutations_are_never_replayed_by_the_transport_or_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send, Edit, React], true).await;
+    let initial = message(&manager, "m1").await;
+    let edit = Intent::EditMessage(input(json!({
+        "target":{"conversation_id":CHAT,"message_id":"m1"},
+        "idempotency_key":"edit-once","text":"After","expected_version":initial["message"]["version"]
+    })));
+    let react = Intent::AddReaction(input(json!({
+        "conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"react-once"
+    })));
+    for (status, action) in [
+        (404, edit),
+        (503, react),
+        (429, write("throttled", "Once")),
+        (401, write("unauthorized", "Once")),
+    ] {
+        let previous = fake.sent().len();
+        fake.service(|s| s.reject_write = Some(status));
+        let receipt = manager.submit(action).await.unwrap();
+        assert_ne!(receipt["state"], "succeeded");
+        assert_eq!(fake.sent().len(), previous + 1, "HTTP {status}");
+    }
+}
+
 #[tokio::test]
 async fn provider_denial_is_redacted_and_logout_forgets_every_pending_body() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     grant(&manager, Some(CHAT), &[Send], true).await;
-    fake.service(|s| s.deny = true);
+    fake.service(|s| s.reject_write = Some(403));
     let result = manager.submit(reply("denied", "m1")).await.unwrap();
     assert_eq!(result["state"], "failed");
     assert_eq!(result["error"], "access_denied");
@@ -1170,6 +1198,42 @@ async fn ledger_failures_block_dispatch_or_recover_an_unacknowledged_send_withou
             assert_eq!(fake.sent().len(), sends);
         }
     }
+}
+
+#[tokio::test]
+async fn a_delete_evicts_cached_text_even_if_the_journal_cannot_save_the_receipt() {
+    use crate::requests::Mode;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Delete], false).await;
+    let before = message(&manager, "m1").await;
+    let search = || history::search(Mode::Cache, "Before");
+    assert_eq!(
+        manager.read(search()).await.unwrap()["hits"][0]["message_id"],
+        "m1"
+    );
+    let request = Intent::DeleteMessage(input(json!({
+        "target":{"conversation_id":CHAT,"message_id":"m1"},
+        "expected_version":before["message"]["version"],"idempotency_key":"delete-once"
+    })));
+    manager.submit(request).await.unwrap();
+    let ticket = manager.review().unwrap().unwrap();
+    let db = rusqlite::Connection::open(manager.profile.file("operations.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER stop_transition BEFORE UPDATE ON operations
+        WHEN json_extract(NEW.record,'$.state') = 'succeeded'
+        BEGIN SELECT RAISE(ABORT,'synthetic disk error'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        decide(&manager, &ticket, true).await,
+        Err(Failure::JournalUnavailable)
+    );
+    assert_eq!(fake.sent().len(), 1);
+    assert_eq!(manager.read(search()).await.unwrap()["hits"], json!([]));
+    fake.service(|s| s.messages.insert("m1".into(), raw("m1", "Before")));
+    assert_eq!(message(&manager, "m1").await["deleted"], true);
 }
 
 #[tokio::test]

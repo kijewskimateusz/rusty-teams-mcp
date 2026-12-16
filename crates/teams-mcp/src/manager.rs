@@ -288,8 +288,6 @@ impl Manager {
                 local.cache.finish(&read, page)
             }
             Err(error) => {
-                // Persist a mismatch before a cancelled request can interrupt cleanup.
-                let recorded = self.failed(error);
                 if matches!(
                     error,
                     Failure::AccessDenied
@@ -300,11 +298,11 @@ impl Manager {
                         | Failure::CursorExpired
                         | Failure::InvalidRequest
                 ) {
+                    self.record_failure(error, false)?;
                     let _ = active.idle(true).await;
                 } else {
-                    let _ = active.stop().await;
+                    self.discard_session(&mut active, error).await?;
                 }
-                recorded?;
                 Err(error)
             }
         }
@@ -353,13 +351,22 @@ impl Manager {
         Ok(())
     }
 
-    fn failed(&self, error: Failure) -> Result<()> {
+    async fn discard_session(&self, active: &mut Active, error: Failure) -> Result<()> {
+        // Revoke approvals and persist any mismatch before cancellation can interrupt shutdown.
+        let recorded = self.record_failure(error, true);
+        let _ = active.stop().await;
+        recorded
+    }
+
+    fn record_failure(&self, error: Failure, session_lost: bool) -> Result<()> {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
-        if (error.ends_session() || matches!(error, Failure::Offline | Failure::RequestTimeout))
-            && let Some(window) = local.window.take()
-        {
-            window.fail(error);
+        if session_lost {
+            // End temporary grants and pending reviews, preserving completed receipts.
+            local.queue.revoke();
+            if let Some(window) = local.window.take() {
+                window.fail(error);
+            }
         }
         // Keep no readable page after a lost session or a remote denial.
         if !matches!(
@@ -370,11 +377,6 @@ impl Manager {
                 | Failure::ThreadRootRequired
         ) {
             local.cache.invalidate_changes(None);
-        }
-        // A temporary review exception cannot survive the browser session.
-        // Keep completed operations available after owner sign-in.
-        if error.ends_session() {
-            local.queue.revoke();
         }
         local.phase = match error {
             Failure::IdentityMismatch => Phase::IdentityMismatch,
@@ -538,9 +540,7 @@ impl Manager {
                 };
                 self.login_cancel.lock().unwrap().take();
                 if let Err(error) = result {
-                    let recorded = self.failed(error);
-                    let _ = active.stop().await;
-                    recorded?;
+                    self.discard_session(&mut active, error).await?;
                     return Err(error);
                 }
                 {

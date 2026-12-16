@@ -86,7 +86,7 @@ impl Reader<'_> {
         let id = scope.id()?;
         let msg = scope.message_id.as_deref().unwrap_or_default();
         let target = conversation(scope)?;
-        let service = Messages::new(self.session);
+        let service = Messages::new(self.session).without_write_retries();
         let conversations = Conversations::new(self.session);
         match action {
             ScheduleMessage(_) | UpdateScheduled(_) | CancelScheduled(_) => {

@@ -101,7 +101,7 @@ impl MessageTransport for SessionMessageTransport {
 pub struct Messages<T: MessageTransport = SessionMessageTransport> {
     pub(crate) transport: T,
     pub(crate) base_url: String,
-    retry_delay: Duration,
+    retry_delay: Option<Duration>,
 }
 
 impl Messages<SessionMessageTransport> {
@@ -121,7 +121,7 @@ impl<T: MessageTransport> Messages<T> {
             base_url: format!(
                 "https://teams.cloud.microsoft/api/chatsvc/{region}/v1/users/ME/conversations"
             ),
-            retry_delay: DEFAULT_RETRY_DELAY,
+            retry_delay: Some(DEFAULT_RETRY_DELAY),
         }
     }
 
@@ -131,12 +131,18 @@ impl<T: MessageTransport> Messages<T> {
             transport,
             base_url: "https://teams.live.com/api/chatsvc/consumer/v1/users/ME/conversations"
                 .to_owned(),
-            retry_delay: DEFAULT_RETRY_DELAY,
+            retry_delay: Some(DEFAULT_RETRY_DELAY),
         }
     }
 
     pub fn with_retry_delay(mut self, retry_delay: Duration) -> Self {
-        self.retry_delay = retry_delay;
+        self.retry_delay = Some(retry_delay);
+        self
+    }
+
+    /// Use when the caller must authorize each mutation before sending it.
+    pub fn without_write_retries(mut self) -> Self {
+        self.retry_delay = None;
         self
     }
 
@@ -178,8 +184,10 @@ impl<T: MessageTransport> Messages<T> {
             body["properties"]["subject"] = json!(subject);
         }
         let mut answer = self.put(&url, &body).await?;
-        if answer.status == 404 {
-            tokio::time::sleep(self.retry_delay).await;
+        if answer.status == 404
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.put(&url, &body).await?;
         }
         ensure_success(&answer)
@@ -198,8 +206,10 @@ impl<T: MessageTransport> Messages<T> {
         );
         let body = json!({ "cards": cards });
         let mut answer = self.put(&url, &body).await?;
-        if answer.status == 404 {
-            tokio::time::sleep(self.retry_delay).await;
+        if answer.status == 404
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.put(&url, &body).await?;
         }
         ensure_success(&answer)
@@ -350,8 +360,10 @@ impl<T: MessageTransport> Messages<T> {
     ) -> Result<()> {
         let request = || Request::with_body(method, url, body.clone());
         let mut answer = self.transport.send(request()).await?;
-        if (500..600).contains(&answer.status) {
-            tokio::time::sleep(self.retry_delay).await;
+        if (500..600).contains(&answer.status)
+            && let Some(delay) = self.retry_delay
+        {
+            tokio::time::sleep(delay).await;
             answer = self.transport.send(request()).await?;
         }
         ensure_success(&answer)
