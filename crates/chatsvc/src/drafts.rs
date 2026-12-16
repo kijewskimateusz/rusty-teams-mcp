@@ -3,6 +3,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use session::{ApiResponse, Method, Request, Session};
+use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::messages::{
@@ -25,6 +26,21 @@ pub struct ScheduledDraft {
     pub send_at: DateTime<Utc>,
     pub html: String,
     pub delivery_state: Option<String>,
+}
+
+/// One account-wide window. A full window cannot prove absence of a draft.
+#[derive(Default)]
+pub struct DraftPage {
+    pub entries: Vec<DraftEntry>,
+    pub partial: bool,
+}
+
+pub struct DraftEntry {
+    pub draft: ScheduledDraft,
+    /// Cover server properties that are not projected onto ScheduledDraft.
+    pub revision: String,
+    /// PUT replaces the whole message, including the properties object.
+    pub text_only: bool,
 }
 
 pub struct ScheduledDrafts<T: MessageTransport = SessionMessageTransport> {
@@ -61,6 +77,29 @@ impl<T: MessageTransport> ScheduledDrafts<T> {
 
     pub fn draft_url(&self, draft_id: &str) -> String {
         format!("{}/{}", self.base_url, encode(draft_id))
+    }
+
+    /// Single mutation for callers with a durable client ID and their own
+    /// reconciliation. The POST acknowledgement carries no service draft ID.
+    pub async fn save_once(&self, draft: &ScheduledDraft, display_name: &str) -> Result<()> {
+        let id = (!draft.id.is_empty()).then_some(draft.id.as_str());
+        let (method, url) = match id {
+            None => (Method::Post, self.base_url.clone()),
+            Some(id) => (Method::Put, self.draft_url(id)),
+        };
+        let body = draft_body(
+            &draft.inner_thread_id,
+            &draft.html,
+            draft.send_at,
+            display_name,
+            &draft.client_message_id,
+            id,
+        );
+        let answer = self
+            .transport
+            .send(Request::with_body(method, url, body))
+            .await?;
+        ensure_success(&answer)
     }
 
     pub async fn create(
@@ -109,6 +148,16 @@ impl<T: MessageTransport> ScheduledDrafts<T> {
     }
 
     pub async fn list_at(&self, now: DateTime<Utc>) -> Result<Vec<ScheduledDraft>> {
+        Ok(self
+            .page_at(now)
+            .await?
+            .entries
+            .into_iter()
+            .map(|e| e.draft)
+            .collect())
+    }
+
+    pub async fn page_at(&self, now: DateTime<Utc>) -> Result<DraftPage> {
         let start_time = (now - ChronoDuration::days(LIST_WINDOW_DAYS)).timestamp_millis();
         let url = format!(
             "{}?view=msnp24Equivalent&pageSize={LIST_PAGE_SIZE}&startTime={start_time}",
@@ -116,7 +165,7 @@ impl<T: MessageTransport> ScheduledDrafts<T> {
         );
         let answer = self.transport.send(Request::get(&url)).await?;
         if answer.status == 404 {
-            return Ok(Vec::new());
+            return Ok(DraftPage::default());
         }
         ensure_success(&answer)?;
         Ok(parse_drafts(&answer.body))
@@ -215,24 +264,67 @@ fn draft_body(
     })
 }
 
-fn parse_drafts(body: &Value) -> Vec<ScheduledDraft> {
-    body.get("drafts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(parse_draft)
-        .collect()
+fn parse_drafts(body: &Value) -> DraftPage {
+    let Some(rows) = body["drafts"].as_array() else {
+        return DraftPage {
+            partial: true,
+            ..Default::default()
+        };
+    };
+    let mut page = DraftPage {
+        partial: rows.len() >= LIST_PAGE_SIZE as usize
+            || body["_metadata"]["backwardLink"].is_string(),
+        ..Default::default()
+    };
+    for row in rows {
+        if row["draftType"] != SCHEDULED_DRAFT || !row["properties"]["deletetime"].is_null() {
+            continue;
+        }
+        let Some(draft) = parse_draft(row) else {
+            page.partial = true;
+            continue;
+        };
+        let simple = |v: &Value| {
+            v.is_null() || v == "" || v == "[]" || v.as_array().is_some_and(Vec::is_empty)
+        };
+        let html = draft.html.to_ascii_lowercase();
+        let text_only = [
+            "files",
+            "mentions",
+            "cards",
+            "links",
+            "quotes",
+            "subject",
+            "attachments",
+            "importance",
+            "forwardedMessage",
+        ]
+        .iter()
+        .all(|key| simple(&row["properties"][key]) && simple(&row[key]))
+            && (row["properties"].is_null() || row["properties"].is_object())
+            && (row["messagetype"].is_null() || row["messagetype"] == "RichText/Html")
+            && ![
+                "<img",
+                "<at",
+                "<blockquote",
+                "<video",
+                "<audio",
+                "itemtype=",
+            ]
+            .iter()
+            .any(|marker| html.contains(marker));
+        page.entries.push(DraftEntry {
+            revision: format!("{:x}", Sha256::digest(row.to_string())),
+            draft,
+            text_only,
+        });
+    }
+    page
 }
 
 fn parse_draft(draft: &Value) -> Option<ScheduledDraft> {
-    if draft["draftType"].as_str()? != SCHEDULED_DRAFT {
-        return None;
-    }
     let properties = &draft["properties"];
     let html = draft["content"].as_str().filter(|html| !html.is_empty())?;
-    if !properties["deletetime"].is_null() {
-        return None;
-    }
     let send_at_millis: i64 = draft["draftDetails"]["sendAt"]
         .as_str()
         .and_then(|text| text.parse().ok())

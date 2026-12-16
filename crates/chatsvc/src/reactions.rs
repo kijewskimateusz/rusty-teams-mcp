@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const EMOTIONS: &str = include_str!("../assets/emotions.tsv");
-const EMOTICONS: &str = include_str!("../../app/assets/emoticons.tsv");
+pub const EMOTICON_CATALOG: &str = include_str!("../assets/emoticons.tsv");
 const SKIN_TONES: std::ops::RangeInclusive<char> = '\u{1f3fb}'..='\u{1f3ff}';
 const TONE_MARKER: &str = "-tone";
 const ZERO_WIDTH_JOINER: char = '\u{200d}';
@@ -31,7 +31,7 @@ fn index() -> &'static Index {
 fn diverse_ids() -> &'static std::collections::HashSet<&'static str> {
     static PARSED: OnceLock<std::collections::HashSet<&'static str>> = OnceLock::new();
     PARSED.get_or_init(|| {
-        EMOTICONS
+        EMOTICON_CATALOG
             .lines()
             .filter_map(|line| {
                 let fields: Vec<&str> = line.split('\t').collect();

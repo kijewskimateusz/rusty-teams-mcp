@@ -205,13 +205,35 @@
         if (!granted.token) return {status: 0, body: `no token for ${extra.resource}`};
         requestBody = requestBody.split(extra.placeholder).join(granted.token);
       }
+      const bounded = request.anonymous && Number.isSafeInteger(request.transferLimit);
       const response = await fetch(request.url, {
         method: request.method,
+        ...(bounded ? {redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer'} : {}),
         headers: request.anonymous ? request.headers : {Authorization: 'Bearer ' + token, ...request.headers},
         body: request.bodyBase64 ? Uint8Array.from(atob(request.bodyBase64), (character) => character.charCodeAt(0)) : requestBody,
       });
+      // A server can ignore Range or send no Content-Length. Bound the stream
+      // before constructing any base64 or error text for a signed transfer.
+      let limited;
+      if (bounded) {
+        const limit = Math.min(maxBytes, request.transferLimit);
+        const reader = response.body?.getReader();
+        const buffer = new Uint8Array(limit);
+        let offset = 0;
+        while (reader) {
+          const part = await reader.read();
+          if (part.done) break;
+          if (offset + part.value.length > limit) {
+            await reader.cancel();
+            return {status: 413, body: null};
+          }
+          buffer.set(part.value, offset);
+          offset += part.value.length;
+        }
+        limited = buffer.subarray(0, offset);
+      }
       if (request.binary && response.ok) {
-        const bytes = new Uint8Array(await response.arrayBuffer());
+        const bytes = limited ?? new Uint8Array(await response.arrayBuffer());
         if (bytes.length > maxBytes) return {status: 413, body: `download is ${bytes.length} bytes, over the ${maxBytes} limit`};
         let binary = '';
         for (let offset = 0; offset < bytes.length; offset += 0x8000) {
@@ -219,7 +241,7 @@
         }
         return {status: response.status, body: {base64: btoa(binary), contentType: response.headers.get('Content-Type')}};
       }
-      const text = await response.text();
+      const text = limited ? new TextDecoder().decode(limited) : await response.text();
       let body = text;
       try { body = text ? JSON.parse(text) : null; } catch (error) {}
       const location = response.headers.get('Location');

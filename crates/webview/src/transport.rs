@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -7,12 +6,7 @@ use session::{
     App, BoxFuture, Diagnosis, Error, OpenedTab, Result, TabChannel, TabCommand, TabEvent,
     Transport, is_login_url,
 };
-use tokio::sync::{
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    watch,
-};
-
-use crate::dialog::{DialogCommand, DialogEvent, DialogHandle, DialogSpec};
+use tokio::sync::{mpsc::UnboundedSender, watch};
 
 const ENDPOINT_NAME: &str = "WebView2";
 const READY_WAIT: Duration = Duration::from_secs(30);
@@ -34,15 +28,8 @@ pub(crate) enum UiRequest {
         held: bool,
     },
     Retry,
-    OpenDialog {
-        id: u64,
-        spec: DialogSpec,
-        events: UnboundedSender<DialogEvent>,
-    },
-    Dialog {
-        id: u64,
-        command: DialogCommand,
-    },
+    Hide(tokio::sync::oneshot::Sender<()>),
+    Shutdown,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,7 +44,7 @@ pub struct WebViewTransport {
     waker: Arc<dyn Fn() + Send + Sync>,
     state: watch::Receiver<HostState>,
     ready_wait: Duration,
-    next_dialog: AtomicU64,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl WebViewTransport {
@@ -71,20 +58,34 @@ impl WebViewTransport {
             waker,
             state,
             ready_wait: READY_WAIT,
-            next_dialog: AtomicU64::new(1),
+            runtime: None,
         }
     }
 
-    pub fn open_dialog(&self, spec: DialogSpec) -> (DialogHandle, UnboundedReceiver<DialogEvent>) {
-        let id = self.next_dialog.fetch_add(1, Ordering::Relaxed);
-        let (events, receiver) = unbounded_channel();
-        let handle = DialogHandle {
-            id,
-            requests: self.requests.clone(),
-            waker: self.waker.clone(),
-        };
-        let _ = self.send(UiRequest::OpenDialog { id, spec, events });
-        (handle, receiver)
+    pub(crate) fn managed(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    pub async fn hide(&self) -> Result<()> {
+        let (sender, received) = tokio::sync::oneshot::channel();
+        self.send(UiRequest::Hide(sender))?;
+        received
+            .await
+            .map_err(|_| no_browser("window closed".into()))
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        let mut state = self.state.clone();
+        if state.has_changed().is_err() {
+            return Ok(());
+        }
+        self.send(UiRequest::Shutdown)?;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while state.changed().await.is_ok() {}
+        })
+        .await
+        .map_err(|_| no_browser("WebView2 did not stop".into()))
     }
 
     fn send(&self, request: UiRequest) -> Result<()> {
@@ -115,7 +116,9 @@ impl Transport for WebViewTransport {
             match &state.failure {
                 Some(reason) if !state.ready => {
                     let error = no_browser(reason.clone());
-                    let _ = self.send(UiRequest::Retry);
+                    if self.runtime.is_none() {
+                        let _ = self.send(UiRequest::Retry);
+                    }
                     Err(error)
                 }
                 _ => Ok(()),
@@ -125,6 +128,20 @@ impl Transport for WebViewTransport {
 
     fn open(&self, app: App, with_events: bool) -> BoxFuture<'_, Result<Option<OpenedTab>>> {
         Box::pin(async move {
+            if self.runtime.is_some() {
+                if self.state.has_changed().is_err() || self.state.borrow().failure.is_some() {
+                    return Err(no_browser("window closed".into()));
+                }
+                if !self
+                    .state
+                    .borrow()
+                    .urls
+                    .get(&app)
+                    .is_some_and(|url| app.is_app_url(url))
+                {
+                    return Ok(None);
+                }
+            }
             if !self.state.borrow().ready {
                 return Ok(None);
             }
@@ -135,7 +152,12 @@ impl Transport for WebViewTransport {
             let requests = self.requests.clone();
             let waker = self.waker.clone();
             let mut commands = channel.commands;
-            app_base::runtime::handle().spawn(async move {
+            let runtime = self
+                .runtime
+                .clone()
+                .or_else(|| tokio::runtime::Handle::try_current().ok())
+                .ok_or_else(|| no_browser("missing Tokio runtime".into()))?;
+            runtime.spawn(async move {
                 while let Some(command) = commands.recv().await {
                     if requests.send(UiRequest::Call { app, command }).is_err() {
                         break;
@@ -153,6 +175,10 @@ impl Transport for WebViewTransport {
 
     fn hold(&self, app: App, held: bool) {
         let _ = self.send(UiRequest::Hold { app, held });
+    }
+
+    fn supports_cookie_storage(&self) -> bool {
+        self.runtime.is_none()
     }
 
     fn diagnose(&self) -> BoxFuture<'_, Result<Diagnosis>> {
@@ -220,6 +246,37 @@ mod tests {
         let error = ui.transport.check().await.unwrap_err();
         assert!(matches!(error, Error::NoBrowser { .. }), "{error}");
         assert!(matches!(ui.requests.try_recv(), Ok(UiRequest::Retry)));
+    }
+
+    #[tokio::test]
+    async fn managed_transport_uses_only_the_app_origin_and_leaves_retries_to_the_owner() {
+        let mut ui = fake_ui();
+        ui.transport = ui.transport.managed(tokio::runtime::Handle::current());
+        assert!(!ui.transport.supports_cookie_storage());
+        ui.state
+            .send_replace(ready(&[(App::Teams, "https://login.microsoftonline.com/")]));
+        assert!(
+            ui.transport
+                .open(App::Teams, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        ui.state
+            .send_replace(ready(&[(App::Teams, App::Teams.start_url(false))]));
+        assert!(
+            ui.transport
+                .open(App::Teams, false)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        ui.state.send_replace(HostState {
+            failure: Some("window closed".into()),
+            ..HostState::default()
+        });
+        assert!(ui.transport.check().await.is_err());
+        assert!(ui.requests.try_recv().is_err());
     }
 
     #[tokio::test]

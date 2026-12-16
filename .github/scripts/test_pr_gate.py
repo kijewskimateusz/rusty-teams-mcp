@@ -54,7 +54,10 @@ class SectionTests(unittest.TestCase):
     def test_issue_reference_only_with_closing_keyword(self):
         self.assertEqual(linked_issue_numbers("Closes #12, fixes #3, see #99"), [3, 12])
         self.assertEqual(linked_issue_numbers("<!-- Closes #123 -->"), [])
-        self.assertEqual(linked_issue_numbers("Fixes: https://github.com/danieldaeschle/rusty-teams/issues/42"), [42])
+        self.assertEqual(linked_issue_numbers(f"Fixes: https://github.com/{pr_gate.REPOSITORY}/issues/42"), [42])
+
+    def test_issue_in_another_repository_cannot_satisfy_the_gate(self):
+        self.assertEqual(linked_issue_numbers(f"Closes https://github.com/{pr_gate.REPOSITORY}-other/issues/42"), [])
 
 
 class GateTests(unittest.TestCase):

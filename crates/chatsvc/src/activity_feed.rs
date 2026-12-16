@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{Method, Request, Session};
 
+use crate::chat_listing::{has_view, older_page_query};
 use crate::error::{Error, Result};
 use crate::messages::{MessageTransport, SessionMessageTransport, encode, ensure_success};
 use crate::pins::DEFAULT_REGION;
 
 pub const ACTIVITY_FEED_ID: &str = "48:notifications";
+const VIEW: &str = "view=msnp24Equivalent|supportsMessageProperties";
 const PAGE_SIZE: usize = 200;
 const MAX_PAGES: usize = 3;
 const READ_PROPERTY: &str = "isread";
@@ -87,6 +89,14 @@ impl ActivitySnapshot {
     }
 }
 
+/// One server page. Keep service links inside the trusted adapter and
+/// distinguish an invalid continuation from the end of the stream.
+pub struct ActivityPage {
+    pub items: Vec<ActivityItem>,
+    pub next: Option<String>,
+    pub incomplete: bool,
+}
+
 pub struct ActivityFeed<T: MessageTransport = SessionMessageTransport> {
     transport: T,
     conversation_url: String,
@@ -111,33 +121,80 @@ impl<T: MessageTransport> ActivityFeed<T> {
 
     pub fn first_page_url(&self) -> String {
         format!(
-            "{}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize={PAGE_SIZE}&startTime=1",
+            "{}/messages?{VIEW}&pageSize={PAGE_SIZE}&startTime=1",
             self.conversation_url
         )
     }
 
-    pub async fn snapshot(&self) -> Result<ActivitySnapshot> {
+    pub async fn horizons(&self) -> Result<ActivityHorizons> {
         let answer = self
             .transport
             .send(Request::get(&self.conversation_url))
             .await?;
         ensure_success(&answer)?;
-        let horizons = parse_horizons(&answer.body);
+        if !answer.body.is_object() || answer.body.get("error").is_some_and(|v| !v.is_null()) {
+            return Err(Error::UnexpectedAnswer("invalid activity horizons".into()));
+        }
+        Ok(parse_horizons(&answer.body))
+    }
+
+    fn continuation(&self, link: &str) -> Option<String> {
+        let mut query = older_page_query(ACTIVITY_FEED_ID, link).ok()??;
+        if query.is_empty() || query.len() > 16384 {
+            return None;
+        }
+        if !has_view(&query) {
+            query.push('&');
+            query.push_str(VIEW);
+        }
+        Some(format!("{}/messages?{query}", self.conversation_url))
+    }
+
+    pub async fn page(&self, continuation: Option<&str>) -> Result<ActivityPage> {
+        let url = match continuation {
+            Some(link) => self
+                .continuation(link)
+                .ok_or_else(|| Error::StaleLink("invalid activity continuation".into()))?,
+            None => self.first_page_url(),
+        };
+        let answer = self.transport.send(Request::get(&url)).await?;
+        ensure_success(&answer)?;
+        let mut items = parse_page(&answer.body)?;
+        items.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
+        let link = answer
+            .body
+            .pointer("/_metadata/backwardLink")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let next = link
+            .and_then(|link| self.continuation(link))
+            .filter(|next| next != &url);
+        Ok(ActivityPage {
+            items,
+            incomplete: link.is_some() && next.is_none(),
+            next,
+        })
+    }
+
+    /// The Activity message ID is distinct from the ID of its source message.
+    pub async fn notification(&self, id: &str) -> Result<Option<ActivityItem>> {
+        let url = format!("{}/messages/{}?{VIEW}", self.conversation_url, encode(id));
+        let answer = self.transport.send(Request::get(&url)).await?;
+        ensure_success(&answer)?;
+        Ok(activity_item(&answer.body).filter(|item| item.message_id == id))
+    }
+
+    pub async fn snapshot(&self) -> Result<ActivitySnapshot> {
+        let horizons = self.horizons().await?;
         let mut items = Vec::new();
-        let mut next_url = Some(self.first_page_url());
+        let mut continuation = None;
         for _ in 0..MAX_PAGES {
-            let Some(url) = next_url.take() else {
+            let page = self.page(continuation.as_deref()).await?;
+            items.extend(page.items);
+            continuation = page.next;
+            if continuation.is_none() {
                 break;
-            };
-            let answer = self.transport.send(Request::get(&url)).await?;
-            ensure_success(&answer)?;
-            items.extend(parse_page(&answer.body)?);
-            next_url = answer
-                .body
-                .pointer("/_metadata/backwardLink")
-                .and_then(Value::as_str)
-                .filter(|link| !link.is_empty() && *link != url)
-                .map(str::to_owned);
+            }
         }
         items.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
         Ok(ActivitySnapshot { items, horizons })
@@ -511,7 +568,7 @@ mod tests {
             (
                 200,
                 json!({"messages": [message("a", 10, json!({"activityType": "mention", "activityTimestamp": "10"}), "true")],
-                       "_metadata": {"backwardLink": "https://next"}}),
+                       "_metadata": {"backwardLink": format!("{BASE}/messages?syncState=older")}}),
             ),
             (
                 200,
@@ -536,8 +593,44 @@ mod tests {
                 "{BASE}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize=200&startTime=1"
             )
         );
-        assert_eq!(requests[2].url, "https://next");
+        assert_eq!(
+            requests[2].url,
+            format!("{BASE}/messages?syncState=older&{VIEW}")
+        );
         assert_eq!(requests.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_horizons_and_continuations_without_following_them() {
+        let transport = Canned::new(vec![(200, json!({"error":{"code":"denied"}}))]);
+        let feed = ActivityFeed::with_transport(&transport, "emea");
+        assert!(feed.horizons().await.is_err());
+        assert!(
+            feed.page(Some(
+                "https://example.invalid/users/ME/conversations/other/messages?syncState=1"
+            ))
+            .await
+            .is_err()
+        );
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn single_activity_checks_the_feed_id_and_filters_deleted_messages() {
+        let activity = json!({"activityType":"mention"});
+        let mut deleted = message("a", 30, activity.clone(), "false");
+        deleted["properties"]["deletetime"] = json!("30");
+        let transport = Canned::new(vec![
+            (200, message("b", 20, activity, "false")),
+            (200, deleted),
+        ]);
+        let feed = ActivityFeed::with_transport(&transport, "emea");
+        assert!(feed.notification("a").await.unwrap().is_none());
+        assert!(feed.notification("a").await.unwrap().is_none());
+        assert_eq!(
+            transport.requests.lock().unwrap()[0].url,
+            format!("{BASE}/messages/a?{VIEW}")
+        );
     }
 
     #[tokio::test]

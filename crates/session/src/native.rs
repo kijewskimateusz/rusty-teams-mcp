@@ -381,7 +381,8 @@ pub fn ensure_crypto_provider() {
 
 /// Page-only: websocket exchanges, tokens spliced into bodies, and app-origin calls that may rely on its cookies.
 fn eligible(request: &Request) -> bool {
-    request.signalr.is_none()
+    request.transfer_limit.is_none()
+        && request.signalr.is_none()
         && request.augloop.is_none()
         && request.body_tokens.is_empty()
         && request.url.starts_with("https://")

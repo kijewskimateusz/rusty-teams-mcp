@@ -1,0 +1,594 @@
+//! One SQLite ledger per locked profile. Only hashes, addresses, timestamps and
+//! receipts cross a restart. Text and image bytes live in the pending queue.
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::error::{Failure, Result};
+use crate::operations::{Intent, Scope, hash};
+use crate::policy::Window;
+use crate::profile::{Profile, Settings};
+
+const MAX_PENDING: usize = 16;
+const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
+const RETENTION_DAYS: i64 = 7;
+const REVIEW_MINUTES: i64 = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    PendingReview,
+    Queued,
+    Executing,
+    Succeeded,
+    Rejected,
+    Expired,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Receipt {
+    pub message_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub version: Option<String>,
+    pub cache_pending: bool,
+    pub unchanged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_edit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attachment: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_hashes: Vec<String>,
+}
+
+/// Only the address, instant and a digest of the proposed draft survive restart.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DraftProof {
+    pub draft_id: Option<String>,
+    pub send_at: DateTime<Utc>,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub operation_id: String,
+    pub scope: Scope,
+    pub state: State,
+    pub created_at: DateTime<Utc>,
+    pub deadline: DateTime<Utc>,
+    expires: DateTime<Utc>,
+    pub client_id: String,
+    pub error: Option<Failure>,
+    pub receipt: Receipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftProof>,
+    digest: String,
+    account: String,
+}
+
+impl Record {
+    pub fn view(&self) -> Value {
+        let c = &self.receipt;
+        let mut data = json!({
+            "operation_id":self.operation_id,"state":self.state,"tool":self.scope.tool,
+            "created_at":self.created_at,"deduplicated_until":self.expires,
+            "conversation_id":c.conversation_id.as_ref().or(self.scope.conversation_id.as_ref()),
+            "thread_root_id":self.scope.thread_root_id,"message_id":c.message_id.as_ref().or(self.scope.message_id.as_ref()),
+            "notification_id":self.scope.notification_id,"version":c.version,"cache_pending":c.cache_pending,
+            "unchanged":c.unchanged,"error":self.error,
+        });
+        if matches!(
+            self.scope.permission,
+            crate::policy::Permission::Send
+                | crate::policy::Permission::Forward
+                | crate::policy::Permission::Upload
+        ) {
+            data["message_id"] = json!(c.message_id);
+            data["target_message_id"] = json!(self.scope.message_id);
+        }
+        if self.scope.tool == "post_to_channel"
+            || (matches!(
+                self.scope.permission,
+                crate::policy::Permission::Forward | crate::policy::Permission::Upload
+            ) && self.scope.thread_root_id.is_none()
+                && self
+                    .scope
+                    .conversation_id
+                    .as_deref()
+                    .is_some_and(crate::profile::valid_channel))
+        {
+            data["thread_root_id"] = json!(c.message_id);
+        }
+        if let Some(draft) = &self.draft {
+            data["message_id"] = Value::Null;
+            data["draft_id"] = json!(draft.draft_id);
+            data["send_at"] = json!(draft.send_at);
+            if self.state == State::Succeeded {
+                data["schedule_state"] = json!(if self.scope.tool == "cancel_scheduled" {
+                    "cancelled"
+                } else {
+                    "scheduled"
+                });
+            }
+        }
+        if self.state == State::PendingReview {
+            data["review_before"] = json!(self.deadline);
+        }
+        if self.state == State::Unknown {
+            data["warning"] = json!("delivery_unknown_do_not_resend");
+            if self.scope.permission == crate::policy::Permission::Upload {
+                data["file_may_remain"] = json!(true);
+            }
+        }
+        data
+    }
+}
+
+fn account(settings: &Settings) -> Result<String> {
+    Ok(hash(
+        serde_json::to_vec(settings.identity.as_ref().ok_or(Failure::LoginRequired)?)
+            .map_err(|_| Failure::JournalUnavailable)?,
+    ))
+}
+
+pub struct Pending {
+    pub action: Arc<Intent>,
+    pub record: Record,
+    pub snapshot: Value,
+    proof: String,
+    bytes: usize,
+}
+
+#[derive(Default)]
+pub struct Queue {
+    db: Option<Connection>,
+    pub pending: BTreeMap<String, Pending>,
+    pub window: Option<Window>,
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::JournalUnavailable
+    }
+}
+
+impl Queue {
+    pub fn open(&mut self, profile: &Profile) -> Result<()> {
+        if self.db.is_some() {
+            return self.expire();
+        }
+        let path = profile.file("operations.sqlite3");
+        if let Ok(meta) = path.symlink_metadata()
+            && !meta.is_file()
+        {
+            return Err(Failure::JournalUnavailable);
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        opts.open(&path).map_err(|_| Failure::JournalUnavailable)?;
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS operations (
+                account TEXT NOT NULL, key_hash TEXT NOT NULL, id TEXT UNIQUE NOT NULL,
+                expires INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(account,key_hash));
+            CREATE INDEX IF NOT EXISTS expiry ON operations(expires);",
+        )?;
+        // Never reconstruct a job. A crash may have happened after the remote commit.
+        db.execute_batch(
+            "UPDATE operations SET record=json_set(record,'$.state',
+            CASE json_extract(record,'$.state') WHEN 'executing' THEN 'unknown' ELSE 'expired' END)
+            WHERE json_extract(record,'$.state') IN ('executing','queued','pending_review')",
+        )?;
+        self.db = Some(db);
+        self.expire()
+    }
+
+    fn db(&self) -> Result<&Connection> {
+        self.db.as_ref().ok_or(Failure::JournalUnavailable)
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        let now = Utc::now();
+        if self.window.as_ref().is_some_and(|w| w.until <= now) {
+            self.window = None;
+        }
+        let stale: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, job)| job.record.deadline <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.finish_pending(&id, State::Expired, None)?;
+        }
+        self.db()?.execute(
+            "DELETE FROM operations WHERE expires<=?1",
+            [now.timestamp_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke(&mut self) {
+        self.pending.clear();
+        self.window = None;
+        if let Some(db) = &self.db {
+            // Loss of the in-memory proposal always wins, even on a full disk.
+            let _ = db.execute(
+                "UPDATE operations SET record=json_set(record,'$.state','expired')
+                 WHERE json_extract(record,'$.state') IN ('pending_review','queued')",
+                [],
+            );
+        }
+    }
+
+    fn lookup(&self, settings: &Settings, by_id: bool, value: &str) -> Result<Option<Record>> {
+        let sql = if by_id {
+            "SELECT record FROM operations WHERE account=?1 AND id=?2"
+        } else {
+            "SELECT record FROM operations WHERE account=?1 AND key_hash=?2"
+        };
+        let row: Option<String> = self
+            .db()?
+            .query_row(sql, params![account(settings)?, value], |r| r.get(0))
+            .optional()?;
+        row.map(|json| {
+            let item: Record =
+                serde_json::from_str(&json).map_err(|_| Failure::JournalUnavailable)?;
+            item.scope.authorize(settings)?;
+            Ok(item)
+        })
+        .transpose()
+    }
+
+    pub fn get(&self, settings: &Settings, id: &str) -> Result<Record> {
+        self.lookup(settings, true, id)?
+            .ok_or(Failure::OperationUnavailable)
+    }
+
+    pub fn previous(&self, settings: &Settings, key: &str, digest: &str) -> Result<Option<Record>> {
+        let item = self.lookup(settings, false, &hash(key))?;
+        if item.as_ref().is_some_and(|item| item.digest != digest) {
+            return Err(Failure::IdempotencyConflict);
+        }
+        Ok(item)
+    }
+
+    pub fn reserve(
+        &mut self,
+        settings: &Settings,
+        action: Arc<Intent>,
+        snapshot: Value,
+        digest: String,
+        bytes: usize,
+        draft: Option<DraftProof>,
+    ) -> Result<Record> {
+        if self.pending.len() >= MAX_PENDING
+            || self.pending.values().map(|job| job.bytes).sum::<usize>() + bytes > MAX_PENDING_BYTES
+        {
+            return Err(Failure::QueueFull);
+        }
+        let scope = action.scope();
+        let permanent = scope.authorize(settings)?;
+        let now = Utc::now();
+        let mut deadline = now + Duration::minutes(REVIEW_MINUTES);
+        let window = self.window.as_ref().filter(|w| {
+            w.until > now
+                && w.grants.iter().any(|g| {
+                    g.permission == scope.permission && g.conversation_id == scope.conversation_id
+                })
+        });
+        if let Some(proof) = &draft {
+            deadline = deadline.min(proof.send_at);
+        }
+        // A short automatic grant must not silently schedule a later send.
+        let window = window.filter(|w| {
+            matches!(action.as_ref(), Intent::CancelScheduled(_))
+                || draft.as_ref().is_none_or(|d| d.send_at <= w.until)
+        });
+        if !permanent && let Some(w) = window {
+            deadline = deadline.min(w.until);
+        }
+        let state = if permanent || window.is_some() {
+            State::Queued
+        } else {
+            State::PendingReview
+        };
+        let item = Record {
+            operation_id: Uuid::new_v4().simple().to_string(),
+            scope,
+            state,
+            created_at: now,
+            deadline,
+            expires: now + Duration::days(RETENTION_DAYS),
+            client_id: chatsvc::new_client_message_id(),
+            error: None,
+            receipt: Receipt::default(),
+            draft,
+            digest,
+            account: account(settings)?,
+        };
+        self.db()?.execute(
+            "INSERT INTO operations (account,key_hash,id,expires,record) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                item.account,
+                hash(action.key()),
+                item.operation_id,
+                item.expires.timestamp_millis(),
+                encode(&item)?
+            ],
+        )?;
+        self.pending.insert(
+            item.operation_id.clone(),
+            Pending {
+                action,
+                snapshot,
+                proof: Uuid::new_v4().simple().to_string(),
+                record: item.clone(),
+                bytes,
+            },
+        );
+        Ok(item)
+    }
+
+    pub fn save(&mut self, item: &Record) -> Result<()> {
+        let saved = self.persist(item);
+        if saved.is_err() {
+            // The on-disk state may precede the last network request. Reopen
+            // through crash recovery before accepting a new operation.
+            self.pending.clear();
+            self.window = None;
+            self.db = None;
+        }
+        saved
+    }
+
+    fn persist(&self, item: &Record) -> Result<()> {
+        if self.db()?.execute(
+            "UPDATE operations SET record=?1 WHERE id=?2 AND account=?3",
+            params![encode(item)?, item.operation_id, item.account],
+        )? != 1
+        {
+            return Err(Failure::JournalUnavailable);
+        }
+        Ok(())
+    }
+
+    pub fn review(&mut self) -> Result<Option<Value>> {
+        if self.db.is_none() {
+            return Ok(None);
+        }
+        self.expire()?;
+        let proposal = self
+            .pending
+            .values()
+            .filter(|p| p.record.state == State::PendingReview)
+            .min_by_key(|p| p.record.created_at);
+        Ok(proposal.map(|p| {
+            json!({
+                "operation_id":p.record.operation_id,
+                "proof":p.proof,
+                "expires":p.record.deadline,
+                "target":p.snapshot,
+                "request":p.action.preview(),
+            })
+        }))
+    }
+
+    pub fn decide(&mut self, id: &str, proof: &str, approve: bool) -> Result<Record> {
+        self.expire()?;
+        let job = self
+            .pending
+            .get(id)
+            .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
+            .ok_or(Failure::ReviewExpired)?;
+        if !approve {
+            return self.finish_pending(id, State::Rejected, None);
+        }
+        let mut item = job.record.clone();
+        item.state = State::Queued;
+        self.save(&item)?;
+        self.pending.get_mut(id).unwrap().record = item.clone();
+        Ok(item)
+    }
+
+    pub fn finish_pending(
+        &mut self,
+        id: &str,
+        state: State,
+        error: Option<Failure>,
+    ) -> Result<Record> {
+        let mut item = self
+            .pending
+            .remove(id)
+            .ok_or(Failure::ReviewExpired)?
+            .record;
+        item.state = state;
+        item.error = error;
+        self.save(&item)?;
+        Ok(item)
+    }
+}
+
+fn encode(item: &Record) -> Result<String> {
+    serde_json::to_string(item).map_err(|_| Failure::JournalUnavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{Grant, Permission, PolicyChange};
+    use crate::profile::Identity;
+
+    fn fixture() -> (tempfile::TempDir, Profile, Settings, Queue) {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = Profile::at(temp.path().join("profiles"), "work".into()).unwrap();
+        let settings = Settings {
+            identity: Some(Identity {
+                user_id: "user".into(),
+                tenant_id: "tenant".into(),
+            }),
+            chats: mcp::Access::All,
+            grants: vec![Grant {
+                permission: Permission::Send,
+                conversation_id: Some("48:notes".into()),
+                automatic: false,
+            }],
+            ..Default::default()
+        };
+        let mut queue = Queue::default();
+        queue.open(&profile).unwrap();
+        (temp, profile, settings, queue)
+    }
+
+    fn reserve(queue: &mut Queue, settings: &Settings, key: &str) -> Record {
+        let args = json!({"conversation_id":"48:notes","text":"synthetic","idempotency_key":key});
+        let action = Arc::new(Intent::WriteMessage(
+            serde_json::from_value(args.clone()).unwrap(),
+        ));
+        queue
+            .reserve(
+                settings,
+                action,
+                json!({}),
+                hash(args.to_string()),
+                128,
+                None,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn crash_expires_approvals_and_keeps_delivery_uncertain_across_restarts() {
+        let (_temp, profile, mut settings, mut queue) = fixture();
+        let in_flight = reserve(&mut queue, &settings, "started");
+        queue
+            .finish_pending(&in_flight.operation_id, State::Executing, None)
+            .unwrap();
+        let queued = reserve(&mut queue, &settings, "queued");
+        let proof = queue.pending[&queued.operation_id].proof.clone();
+        queue.decide(&queued.operation_id, &proof, true).unwrap();
+        let waiting = reserve(&mut queue, &settings, "waiting");
+        drop(queue);
+        let mut recovered = Queue::default();
+        recovered.open(&profile).unwrap();
+        assert!(recovered.review().unwrap().is_none());
+        assert!(recovered.pending.is_empty());
+        for item in [waiting, queued] {
+            assert_eq!(
+                recovered.get(&settings, &item.operation_id).unwrap().state,
+                State::Expired
+            );
+        }
+        let prior = recovered
+            .previous(&settings, "started", &in_flight.digest)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.state, State::Unknown);
+        assert_eq!(prior.client_id, in_flight.client_id);
+        assert_eq!(prior.operation_id, in_flight.operation_id);
+        settings.identity.as_mut().unwrap().tenant_id = "other".into();
+        assert!(matches!(
+            recovered.get(&settings, &prior.operation_id),
+            Err(Failure::OperationUnavailable)
+        ));
+        assert!(
+            recovered
+                .previous(&settings, "started", &in_flight.digest)
+                .unwrap()
+                .is_none()
+        );
+        let next = reserve(&mut recovered, &settings, "started");
+        assert_ne!(next.operation_id, prior.operation_id);
+    }
+
+    #[test]
+    fn deadline_is_checked_on_use_and_a_temporary_grant_never_extends_itself() {
+        let (_temp, _profile, mut settings, mut queue) = fixture();
+        let req = PolicyChange {
+            conversation: Some("48:notes".into()),
+            allow: vec![Permission::Send],
+            without_review: true,
+            minutes: Some(2),
+            ..Default::default()
+        };
+        queue.window = settings.policy(req.clone()).unwrap();
+        let automatic = reserve(&mut queue, &settings, "auto");
+        assert_eq!(automatic.state, State::Queued);
+        assert_eq!(automatic.deadline, queue.window.as_ref().unwrap().until);
+        let past = Utc::now() - Duration::seconds(1);
+        queue.window.as_mut().unwrap().until = past;
+        queue
+            .pending
+            .get_mut(&automatic.operation_id)
+            .unwrap()
+            .record
+            .deadline = past;
+        let pending = reserve(&mut queue, &settings, "manual");
+        assert_eq!(pending.state, State::PendingReview);
+        let proof = queue.pending[&pending.operation_id].proof.clone();
+        queue
+            .pending
+            .get_mut(&pending.operation_id)
+            .unwrap()
+            .record
+            .deadline = past;
+        assert!(matches!(
+            queue.decide(&pending.operation_id, &proof, true),
+            Err(Failure::ReviewExpired)
+        ));
+        assert!(queue.window.is_none() && queue.pending.is_empty());
+        for item in [automatic, pending] {
+            assert_eq!(
+                queue.get(&settings, &item.operation_id).unwrap().state,
+                State::Expired
+            );
+        }
+        settings.grants[0].automatic = true;
+        assert!(matches!(settings.policy(req), Err(Failure::AccessDenied)));
+    }
+
+    #[test]
+    fn bounded_queue_honours_retention_and_does_not_mix_profiles() {
+        let (temp, _profile, settings, mut queue) = fixture();
+        let other_profile = Profile::at(temp.path().join("profiles"), "other".into()).unwrap();
+        let mut other = Queue::default();
+        other.open(&other_profile).unwrap();
+        let item = reserve(&mut queue, &settings, "first");
+        assert!(matches!(
+            other.get(&settings, &item.operation_id),
+            Err(Failure::OperationUnavailable)
+        ));
+        for i in 1..MAX_PENDING {
+            reserve(&mut queue, &settings, &i.to_string());
+        }
+        let action = queue.pending[&item.operation_id].action.clone();
+        assert!(matches!(
+            queue.reserve(&settings, action, json!({}), item.digest.clone(), 1, None),
+            Err(Failure::QueueFull)
+        ));
+        queue.revoke();
+        queue
+            .db()
+            .unwrap()
+            .execute("UPDATE operations SET expires=0", [])
+            .unwrap();
+        queue.expire().unwrap();
+        assert!(
+            queue
+                .previous(&settings, "first", &item.digest)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

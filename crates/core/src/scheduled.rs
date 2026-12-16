@@ -7,6 +7,25 @@ use crate::remote::Remote;
 
 pub const NOTES_CHAT_ID: &str = "48:notes";
 
+/// Address a scheduled draft after resolving the destination in the directory.
+/// The on-demand client has no persistent conversation store.
+pub fn scheduled_thread_id(
+    conversation_id: &str,
+    is_channel: bool,
+    thread_root_id: Option<&str>,
+) -> Result<String> {
+    if conversation_id == NOTES_CHAT_ID {
+        return Err(Error::Unsupported("schedule send in the notes chat"));
+    }
+    let target = match (is_channel, thread_root_id) {
+        (false, None) => ConversationRef::chat(conversation_id),
+        (true, None) => ConversationRef::channel_root(conversation_id),
+        (true, Some(root)) => ConversationRef::channel_reply(conversation_id, root),
+        (false, Some(_)) => return Err(Error::Unsupported("a thread reply in a chat")),
+    };
+    Ok(target.conversation_id())
+}
+
 impl<R: Remote> SyncEngine<R> {
     pub async fn schedule_message(
         &self,
@@ -48,20 +67,12 @@ impl<R: Remote> SyncEngine<R> {
         conversation_id: &str,
         thread_root_id: Option<&str>,
     ) -> Result<String> {
-        if conversation_id == NOTES_CHAT_ID {
-            return Err(Error::Unsupported("schedule send in the notes chat"));
-        }
-        let conversation = match (self.resolve_stored(conversation_id)?, thread_root_id) {
-            (Conversation::Chat, None) => ConversationRef::chat(conversation_id),
-            (Conversation::Channel { .. }, None) => ConversationRef::channel_root(conversation_id),
-            (Conversation::Channel { .. }, Some(root_id)) => {
-                ConversationRef::channel_reply(conversation_id, root_id)
-            }
-            (Conversation::Chat, Some(_)) => {
-                return Err(Error::Unsupported("a thread reply in a chat"));
-            }
-        };
-        Ok(conversation.conversation_id())
+        let channel = conversation_id != NOTES_CHAT_ID
+            && matches!(
+                self.resolve_stored(conversation_id)?,
+                Conversation::Channel { .. }
+            );
+        scheduled_thread_id(conversation_id, channel, thread_root_id)
     }
 
     async fn display_name(&self) -> Result<String> {

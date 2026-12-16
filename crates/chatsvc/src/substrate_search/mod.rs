@@ -146,6 +146,10 @@ impl<T: CsaTransport> SubstrateSearch<T> {
             .send(request, search_session, QUERY_CLIENT_VERSION)
             .await?;
         ensure_success(&answer)?;
+        if query.scope == QueryScope::Messages {
+            return model::message_query_results(&answer.body)
+                .ok_or_else(|| Error::UnexpectedAnswer("missing message search results".into()));
+        }
         Ok(parse_query_results(&answer.body))
     }
 

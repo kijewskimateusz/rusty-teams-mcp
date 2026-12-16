@@ -324,6 +324,7 @@ pub struct ImageRecord {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
+    pub thread_root_id: Option<String>,
     pub conversation_id: String,
     pub message_id: String,
     pub sender_name: Option<String>,

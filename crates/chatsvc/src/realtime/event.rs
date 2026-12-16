@@ -27,8 +27,31 @@ pub enum EventKind {
     Other,
 }
 
+/// Only identifiers and version hints cross the page boundary for a listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    NewMessage,
+    MessageUpdated,
+    MessageDeleted,
+    ReactionChanged,
+    Activity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Change {
+    pub kind: ChangeKind,
+    pub version: String,
+    pub root_id: Option<String>,
+    pub source_id: Option<String>,
+    pub source_message_id: Option<String>,
+    pub general: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageEvent {
+    pub change: Option<Change>,
     pub resource_type: String,
     pub kind: EventKind,
     pub conversation_id: Option<String>,
@@ -106,6 +129,8 @@ enum Wire {
         conversation_id: Option<String>,
         #[serde(rename = "messageId", default)]
         message_id: Option<String>,
+        #[serde(default)]
+        change: Option<Change>,
         #[serde(rename = "receivedAt")]
         received_at: i64,
         #[serde(default)]
@@ -138,6 +163,7 @@ pub fn decode_payload(payload: &str) -> Result<RealtimeEvent> {
         Wire::Event {
             resource_type,
             event_kind,
+            change,
             conversation_id,
             message_id,
             received_at,
@@ -163,6 +189,7 @@ pub fn decode_payload(payload: &str) -> Result<RealtimeEvent> {
                 return Ok(RealtimeEvent::Typing(event));
             }
             Ok(RealtimeEvent::Message(MessageEvent {
+                change,
                 resource_type: bounded(resource_type),
                 kind: event_kind,
                 conversation_id,
@@ -218,8 +245,12 @@ pub fn decode_payload(payload: &str) -> Result<RealtimeEvent> {
     }
 }
 
+pub fn is_notes_stream(conversation_id: &str) -> bool {
+    conversation_id.starts_with(NOTES_STREAM_PREFIX)
+}
+
 fn notes_alias(conversation_id: String) -> String {
-    if conversation_id.starts_with(NOTES_STREAM_PREFIX) {
+    if is_notes_stream(&conversation_id) {
         NOTES_CONVERSATION_ID.to_owned()
     } else {
         conversation_id

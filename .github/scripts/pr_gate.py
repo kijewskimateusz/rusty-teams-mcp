@@ -23,8 +23,9 @@ TITLE_PATTERN = re.compile(r"^(feat|fix|perf|refactor|docs|test|chore|ci|build)(
 UI_DIRECTORIES = ("views", "settings", "components", "widgets")
 UI_PATH_PATTERN = re.compile(rf"^crates/app/src/({'|'.join(UI_DIRECTORIES)})/|^crates/app/src/[^/]+_view\.rs$|/locales/")
 IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\(|<img\s|<video\s|github\.com/user-attachments/|\.(png|jpe?g|gif|webp|mp4|webm)\b", re.IGNORECASE)
+REPOSITORY = os.environ.get("GITHUB_REPOSITORY") or "kijewskimateusz/rusty-teams-mcp"
 ISSUE_REFERENCE_PATTERN = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https://github\.com/danieldaeschle/rusty-teams/issues/|#)(\d+)", re.IGNORECASE
+    rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https://github\.com/{re.escape(REPOSITORY)}/issues/|#)(\d+)", re.IGNORECASE
 )
 NO_VISUAL_CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*no visible change", re.IGNORECASE | re.MULTILINE)
 PLANNING_FOLDERS = ("openspec", ".specify", ".kiro")
@@ -54,7 +55,6 @@ LABEL_SKIP = "gate: skip"
 
 COMMENT_MARKER = "<!-- pr-gate -->"
 GATE_WORKFLOW = "pr-gate.yml"
-DEFAULT_REPOSITORY = "danieldaeschle/rusty-teams"
 
 
 @dataclass
@@ -353,8 +353,7 @@ def dry_run(github: GitHub, number: int) -> int:
 
 
 def main() -> int:
-    repository = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
-    github = GitHub(repository, os.environ.get("GITHUB_TOKEN", ""))
+    github = GitHub(REPOSITORY, os.environ.get("GITHUB_TOKEN", ""))
     if len(sys.argv) > 1:
         number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--dry-run" else None
         if not number_argument:

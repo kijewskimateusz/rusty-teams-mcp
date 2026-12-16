@@ -13,7 +13,6 @@ pub(crate) struct Activity {
     pub login_pending: bool,
     pub held: bool,
     pub in_flight: bool,
-    pub dialogs_open: bool,
     pub subscribed: bool,
 }
 
@@ -88,7 +87,6 @@ pub(crate) fn blocker(activity: Activity) -> Option<&'static str> {
         (activity.login_pending, "sign-in pending"),
         (activity.held, "an app is held"),
         (activity.in_flight, "a protocol call is running"),
-        (activity.dialogs_open, "a dialog is open"),
         (activity.subscribed, "a tab subscriber is attached"),
     ]
     .into_iter()
@@ -124,7 +122,8 @@ impl<C> Sleep<C> {
         self.asleep
     }
 
-    pub(crate) fn should_sleep(&self, activity: Activity, now: Instant) -> bool {
+    #[cfg(test)]
+    fn should_sleep(&self, activity: Activity, now: Instant) -> bool {
         self.quiet(now) && blocker(activity).is_none()
     }
 
@@ -185,10 +184,16 @@ mod tests {
 
     #[test]
     fn parked_idle_views_sleep_after_the_quiet_period() {
-        let sleep: Sleep<u32> = Sleep::default();
+        let mut sleep: Sleep<u32> = Sleep::default();
         let start = sleep.last_use;
         assert!(!sleep.should_sleep(idle(), start + SLEEP_AFTER - Duration::from_secs(1)));
         assert!(sleep.should_sleep(idle(), start + SLEEP_AFTER));
+        sleep.touch(start + SLEEP_AFTER);
+        assert!(!sleep.should_sleep(idle(), start + SLEEP_AFTER));
+        sleep.fall_asleep();
+        assert!(sleep.asleep());
+        assert!(sleep.wake(&[App::Teams]));
+        assert!(!sleep.asleep());
     }
 
     #[test]
@@ -213,10 +218,6 @@ mod tests {
             },
             Activity {
                 in_flight: true,
-                ..idle()
-            },
-            Activity {
-                dialogs_open: true,
                 ..idle()
             },
             Activity {
@@ -269,7 +270,7 @@ mod tests {
         assert_eq!(
             blocker(Activity {
                 held: true,
-                dialogs_open: true,
+                subscribed: true,
                 ..idle()
             }),
             Some("an app is held")

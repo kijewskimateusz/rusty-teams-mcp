@@ -2463,3 +2463,106 @@ fn a_chat_without_a_last_message_keeps_the_time_of_its_last_real_activity() {
         Some(at(3))
     );
 }
+
+#[test]
+fn reply_scope_keeps_duplicate_ids_and_fts_hits_separate() {
+    let store = Store::open_in_memory().unwrap();
+    let mut left = html_message("channel", "same", 1, "Ada", "shared left");
+    left.reply_to_id = Some("one".into());
+    let mut right = html_message("channel", "same", 1, "Ada", "shared right");
+    right.reply_to_id = Some("two".into());
+    store
+        .upsert_messages(&[left.clone(), right.clone()])
+        .unwrap();
+    assert!(
+        store
+            .messages_by_id("channel", &["same".into()])
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.thread_messages("channel", "one").unwrap(),
+        vec![left.clone()]
+    );
+    assert_eq!(
+        store
+            .scoped_message("channel", Some("two"), "same")
+            .unwrap(),
+        Some(right)
+    );
+    let hits = store
+        .search_messages_in("shared", &["channel".into()], 10)
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].thread_root_id.as_deref(), Some("two"));
+    left.deleted = true;
+    store.upsert_messages(&[left]).unwrap();
+    let hits = store.search_messages("shared", None, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].thread_root_id.as_deref(), Some("two"));
+}
+
+#[test]
+fn reply_scope_cursor_keeps_equal_times_and_filters_before_limit() {
+    let store = Store::open_in_memory().unwrap();
+    let mut removed = message("c", "z", 1);
+    removed.deleted = true;
+    let mut reply = message("c", "a", 1);
+    reply.reply_to_id = Some("root".into());
+    store
+        .upsert_messages(&[
+            removed,
+            message("c", "a", 1),
+            reply.clone(),
+            message("c", "b", 1),
+        ])
+        .unwrap();
+    let first = store.visible_messages_before("c", None, 1).unwrap();
+    assert_eq!(first[0].message_id, "b");
+    let second = store
+        .visible_messages_before("c", first.first(), 1)
+        .unwrap();
+    assert_eq!(second, [reply]);
+    let third = store
+        .visible_messages_before("c", second.first(), 1)
+        .unwrap();
+    assert_eq!(third, [message("c", "a", 1)]);
+    assert!(
+        store
+            .visible_messages_before("c", third.first(), 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn migration_to_v39_preserves_existing_replies_and_their_search_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("old.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../src/migrations/0001_initial.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../src/migrations/0004_images_and_search.sql"))
+        .unwrap();
+    db.execute_batch("ALTER TABLE messages ADD COLUMN sender_application_id TEXT;
+        ALTER TABLE messages ADD COLUMN links_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE messages ADD COLUMN subject TEXT;
+        ALTER TABLE messages ADD COLUMN call_event_json TEXT;
+        ALTER TABLE messages ADD COLUMN importance TEXT;
+        INSERT INTO messages(conversation_id, message_id, reply_to_id, created_at, body_html) VALUES ('c', 'r', 'p', 1000, 'legacy');
+        INSERT INTO search_keys VALUES (7, 'c', 'r');
+        INSERT INTO message_search(rowid,body,sender) VALUES (7,'legacy','');
+        PRAGMA user_version=38;").unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    let hits = store.search_messages("legacy", None, 10).unwrap();
+    assert_eq!(hits[0].thread_root_id.as_deref(), Some("p"));
+    assert_eq!(
+        store
+            .scoped_message("c", Some("p"), "r")
+            .unwrap()
+            .unwrap()
+            .body_html,
+        "legacy"
+    );
+}

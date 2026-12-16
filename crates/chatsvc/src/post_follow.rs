@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use session::{Method, Request};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::members::user_mri;
 use crate::messages::{MessageTransport, Messages, encode, ensure_success};
 
@@ -112,17 +112,39 @@ impl<T: MessageTransport> Messages<T> {
         root_id: &str,
         followed: bool,
     ) -> Result<Option<String>> {
+        self.set_post_follow_metadata(user_id, channel_id, root_id, followed)
+            .await?;
+        let annotation = self
+            .set_post_follow_annotation(channel_id, root_id, followed)
+            .await;
+        Ok(annotation.err().map(|error| error.to_string()))
+    }
+
+    pub async fn set_post_follow_metadata(
+        &self,
+        user_id: &str,
+        channel_id: &str,
+        root_id: &str,
+        followed: bool,
+    ) -> Result<()> {
         let answer = self
             .transport
             .send(self.post_follow_request(user_id, channel_id, root_id, followed))
             .await?;
-        ensure_success(&answer)?;
-        let annotation = self
+        ensure_success(&answer)
+    }
+
+    pub async fn set_post_follow_annotation(
+        &self,
+        channel_id: &str,
+        root_id: &str,
+        followed: bool,
+    ) -> Result<()> {
+        let answer = self
             .transport
             .send(self.post_follow_annotation_request(channel_id, root_id, followed))
-            .await
-            .and_then(|answer| ensure_success(&answer));
-        Ok(annotation.err().map(|error| error.to_string()))
+            .await?;
+        ensure_success(&answer)
     }
 
     pub async fn post_follow_states(
@@ -139,6 +161,47 @@ impl<T: MessageTransport> Messages<T> {
             .send(self.post_follow_states_request(channel_id, &numeric))
             .await?;
         ensure_success(&answer)?;
+        // A 207 can contain failures for individual posts. An inaccessible or
+        // ambiguous preference must never be shown as an unset preference.
+        let invalid = || Error::UnexpectedAnswer("invalid reply chain metadata".into());
+        if answer
+            .body
+            .get("conversationId")
+            .is_some_and(|id| id != channel_id)
+        {
+            return Err(invalid());
+        }
+        let entries = answer.body["rcMetadataList"]
+            .as_array()
+            .ok_or_else(invalid)?;
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries {
+            let root = crate::json_id::id_text(&entry["rootMessageId"]).ok_or_else(invalid)?;
+            if !seen.insert(root) {
+                return Err(invalid());
+            }
+            if let Some(status) = entry.get("statusCode") {
+                let status = status
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(invalid)?;
+                if status == 404 && entry.pointer("/rcMetadata/f").is_none() {
+                    continue;
+                }
+                if !(200..300).contains(&status) {
+                    return Err(Error::Session(session::Error::api(
+                        status,
+                        "chatsvc",
+                        Value::Null,
+                    )));
+                }
+            }
+            if let Some(code) = entry.pointer("/rcMetadata/f")
+                && !matches!(code.as_u64(), Some(0..=3))
+            {
+                return Err(invalid());
+            }
+        }
         Ok(parse_post_follow_states(&answer.body))
     }
 }
@@ -272,6 +335,35 @@ mod tests {
             format!("{BASE}/ME/conversations/19%3Ac/getrcmetadata")
         );
         assert_eq!(requests[0].body, Some(json!({"rootMessageIds": [11, 12]})));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_success_is_not_an_empty_preference() {
+        let messages = canned(200, json!({}));
+        assert!(
+            messages
+                .post_follow_states("19:c", &["11".into()])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_failed_ambiguous_or_misdirected_preferences() {
+        for body in [
+            json!({"conversationId":"19:other","rcMetadataList":[]}),
+            json!({"rcMetadataList":[{"rootMessageId":11,"statusCode":403}]}),
+            json!({"rcMetadataList":[{"rootMessageId":11,"rcMetadata":{"f":9}}]}),
+            json!({"rcMetadataList":[{"rootMessageId":11},{"rootMessageId":"11"}]}),
+        ] {
+            let messages = canned(207, body);
+            assert!(
+                messages
+                    .post_follow_states("19:c", &["11".into()])
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]

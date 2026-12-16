@@ -81,8 +81,10 @@ mod tests {
     fn a_running_command_delays_the_park_until_it_answers() {
         let mut gate = ParkGate::default();
         gate.command_started(App::Teams);
+        assert_eq!(gate.in_flight(App::Teams), 1);
         assert_eq!(gate.decide(App::Teams), ParkDecision::Wait);
         gate.command_finished(App::Teams);
+        assert_eq!(gate.in_flight(App::Teams), 0);
         assert_eq!(gate.decide(App::Teams), ParkDecision::Park);
     }
 

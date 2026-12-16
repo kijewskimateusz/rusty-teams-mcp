@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 
 pub use callback::{CallbackReplier, TrouterCallback};
 pub use event::{
-    EventKind, MessageEvent, PresenceUpdate, RealtimeEvent, StatusEvent, StatusKind,
-    TrouterEndpoint, TypingEvent, decode_payload,
+    Change, ChangeKind, EventKind, MessageEvent, PresenceUpdate, RealtimeEvent, StatusEvent,
+    StatusKind, TrouterEndpoint, TypingEvent, decode_payload, is_notes_stream,
 };
 pub use host::{DEFAULT_TROUTER_HOST, PERSONAL_TROUTER_HOST, is_trouter_host};
 pub use liveness::{Confirmed, Liveness};
@@ -43,6 +43,9 @@ pub struct RealtimeConfig {
     pub ringable: bool,
     pub initially_active: bool,
     pub native: bool,
+    /// Receive message metadata through the guarded work tab. Do not send
+    /// activity, register for calls or load a script into future documents.
+    pub listen_only: bool,
     /// Wakes the native reconnect backoff early, e.g. from the banner's Retry action.
     pub retry: Option<Arc<Notify>>,
 }
@@ -80,14 +83,20 @@ impl Default for RealtimeConfig {
             ringable: false,
             initially_active: false,
             native: std::env::var_os("TEAMS_PAGE_TROUTER").is_none(),
+            listen_only: false,
             retry: None,
         }
     }
 }
 
+enum EventQueue {
+    Desktop(mpsc::UnboundedReceiver<RealtimeEvent>),
+    Observer(mpsc::Receiver<RealtimeEvent>),
+}
+
 pub struct Realtime {
     host: String,
-    events: mpsc::UnboundedReceiver<RealtimeEvent>,
+    events: EventQueue,
     callbacks: Option<mpsc::UnboundedReceiver<TrouterCallback>>,
     replier: CallbackReplier,
     activity: watch::Sender<bool>,
@@ -122,10 +131,26 @@ impl Realtime {
         Self::start_with(session, RealtimeConfig::default()).await
     }
 
-    pub async fn start_with(session: &Session, config: RealtimeConfig) -> Result<Realtime> {
+    pub async fn start_with(session: &Session, mut config: RealtimeConfig) -> Result<Realtime> {
+        if config.listen_only {
+            if config.app != App::Teams {
+                return Err(crate::error::Error::UnexpectedAnswer(
+                    "work account required".into(),
+                ));
+            }
+            config.native = false;
+            config.ringable = false;
+            config.forward_callbacks = false;
+            config.instance = InstanceNames {
+                global: "__chatsvcObserver".into(),
+                binding: "__chatsvcObservation".into(),
+                endpoint_storage_key: "__chatsvcObserverEpid".into(),
+            };
+        }
         let session = session.clone();
         let host = host::resolve(&session, &config).await;
         let (output, events) = mpsc::unbounded_channel();
+        let mut events = EventQueue::Desktop(events);
         let (callback_output, callbacks) = mpsc::unbounded_channel();
         let (reply_sender, replies) = mpsc::unbounded_channel();
         let (activity, activity_receiver) = watch::channel(config.initially_active);
@@ -157,7 +182,11 @@ impl Realtime {
             tokio::spawn(trouter.run(stop_receiver))
         } else {
             let script = runner::PageScript::new(&config);
-            let attached = attach(&session, &script, config.app).await?;
+            let attached = if config.listen_only {
+                None
+            } else {
+                Some(attach(&session, &script, config.app).await?)
+            };
             let mut runner = Runner::new(
                 session,
                 config,
@@ -168,11 +197,17 @@ impl Realtime {
                 activity_receiver,
                 resend.clone(),
             );
-            if let Err(error) = runner.ensure().await {
-                attached.shutdown().await;
-                return Err(error.into());
+            if let Some(attached) = attached {
+                if let Err(error) = runner.ensure().await {
+                    attached.shutdown().await;
+                    return Err(error.into());
+                }
+                tokio::spawn(runner.run(attached, stop_receiver))
+            } else {
+                let (changes, receiver) = mpsc::channel(200);
+                events = EventQueue::Observer(receiver);
+                tokio::spawn(runner.listen(stop_receiver, changes))
             }
-            tokio::spawn(runner.run(attached, stop_receiver))
         };
         Ok(Realtime {
             host,
@@ -199,7 +234,7 @@ impl Realtime {
     }
 
     pub async fn recv(&mut self) -> Option<RealtimeEvent> {
-        self.events.recv().await
+        std::future::poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
     }
 
     /// Callbacks only flow when `forward_callbacks` is set; the receiver can be taken once.
@@ -238,6 +273,9 @@ impl Stream for Realtime {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<RealtimeEvent>> {
-        self.events.poll_recv(context)
+        match &mut self.events {
+            EventQueue::Desktop(events) => events.poll_recv(context),
+            EventQueue::Observer(events) => events.poll_recv(context),
+        }
     }
 }

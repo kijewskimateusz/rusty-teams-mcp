@@ -1,33 +1,15 @@
-mod auth;
-mod hub;
-pub mod install;
-mod meetings;
+//! Bounded stdio transport and the read-only, synthetic demo.
+
 mod policy;
-mod remote;
-mod server;
-mod settings;
 mod source;
+mod stdio;
 mod tools;
 
-pub use hub::{
-    AgentHub, CaptionLine, Event, EventKind, FreeWriting, FreeWritingAsk, MeetingOutcome,
-    MeetingProposal, NewProposal, NewReactionProposal, Outcome, Proposal, ProposalImage,
-    ProposalMention, ReactionOutcome, ReactionProposal, UiEvent, Wakeup,
-};
-pub use policy::{Access, AgentPolicy, ConversationKind, DEFAULT_PORT};
-pub use remote::{ListedTool, ToolSession};
-pub use server::{ServerError, ServerHandle, start};
-pub use settings::{
-    load as load_policy, load_or_create_token, regenerate_token, save as save_policy,
-};
+pub use policy::Access;
 pub use source::{
-    BusySlot, CreatedMeeting, EncodedImage, FileInfo, ForwardedInfo, ImageInfo, ImageKind,
-    LinkInfo, Meeting, MeetingDraft, MentionInfo, MessageExtras, PersonAvailability, QuoteInfo,
-    ReactionInfo, SourceError, SourceFuture, TeamsSource, Transcript, TranscriptTurn,
+    EncodedImage, FileInfo, ForwardedInfo, ImageInfo, ImageKind, LinkInfo, MentionInfo,
+    MessageExtras, QuoteInfo, ReactionInfo, SourceError, SourceFuture, TeamsSource,
 };
+pub use stdio::{StdioError, serve_io_handler, serve_stdio};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpEndpoint {
-    pub url: String,
-    pub token: String,
-}
+const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;

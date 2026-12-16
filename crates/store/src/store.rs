@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
@@ -38,8 +37,6 @@ pub struct Store {
     connection: Mutex<Connection>,
     /// WAL lets these read while the writer holds `connection`; empty for an in-memory store.
     readers: Vec<Mutex<Connection>>,
-    pub(crate) google_tokens: Mutex<HashMap<String, crate::calendar_accounts::CachedGoogleTokens>>,
-    pub(crate) google_token_read_failures: Mutex<HashMap<String, Instant>>,
 }
 
 impl Store {
@@ -115,7 +112,9 @@ impl Store {
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::from_connection(Connection::open_in_memory()?)
+        let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        Self::from_connection(connection)
     }
 
     fn from_connection(mut connection: Connection) -> Result<Self> {
@@ -125,8 +124,6 @@ impl Store {
         Ok(Store {
             connection: Mutex::new(connection),
             readers: Vec::new(),
-            google_tokens: Mutex::new(HashMap::new()),
-            google_token_read_failures: Mutex::new(HashMap::new()),
         })
     }
 

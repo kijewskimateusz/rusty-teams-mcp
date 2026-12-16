@@ -308,6 +308,7 @@ async fn read_event_burst_triggers_one_fetch() {
 }
 pub(crate) fn read_event(conversation_id: Option<&str>) -> chatsvc::MessageEvent {
     chatsvc::MessageEvent {
+        change: None,
         resource_type: "NewMessage".into(),
         kind: chatsvc::EventKind::ReadReceipt,
         conversation_id: conversation_id.map(str::to_owned),

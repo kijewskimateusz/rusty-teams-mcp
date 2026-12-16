@@ -18,33 +18,18 @@ const NOT_A_SERVICE: &[&str] = &["graph.microsoft.com", "schema.skype.com"];
 
 const ALLOWED_PATHS: &[(&str, &str)] = &[
     ("chatsvc/", "Teams service clients, one module per service"),
-    ("calling/src/signaling.rs", "call signaling and flightproxy"),
-    ("calling/src/relay.rs", "TURN relay tokens"),
-    ("calling/src/meeting_options.rs", "meeting options MT"),
-    ("calling/src/whiteboard.rs", "meeting whiteboard MT"),
-    ("calling/src/breakout.rs", "breakout room join link parsing"),
-    ("calling/assets/", "in-page caption bot command"),
     (
         "session/",
         "sign-in, token refresh, page hosts, token audiences",
     ),
     ("browser/", "headless browser page targets"),
     ("webview/", "WebView2 page hosts"),
-    ("app-base/src/task_dialog/sdk.rs", "task dialog host origin"),
     ("core/src/links.rs", "link classification"),
     ("core/src/meeting_join.rs", "meeting join link parsing"),
     ("core/src/message_link.rs", "message link parsing"),
     ("core/src/call_event.rs", "recording link host check"),
     ("core/src/external_image.rs", "GIF host check"),
-    ("app-call-model/src/agenda.rs", "demo join link"),
-    ("app-call-model/src/demo.rs", "demo data"),
-    ("app-state/src/demo.rs", "demo data"),
-    ("app-base/src/demo_", "demo data"),
-    ("app/src/layout_guard.rs", "layout test fixture"),
     ("graph/src/tabs.rs", "channel tab web links"),
-    ("app/src/inline_video.rs", "SharePoint video player link"),
-    ("app/src/views/status_menu.rs", "View account web link"),
-    ("app-state/src/call/week.rs", "demo join link"),
 ];
 
 #[test]

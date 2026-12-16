@@ -245,3 +245,47 @@ async fn edit_retries_on_not_found_up_to_three_times() {
     assert!(matches!(error, Error::Session(_)));
     assert_eq!(mock.requests().len(), 4);
 }
+
+#[tokio::test]
+async fn save_once_uses_a_stable_client_id_without_replaying_mutations() {
+    let mock = Mock::new(vec![(404, Value::Null), (200, Value::Null)]);
+    let drafts = drafts(&mock);
+    let mut item = draft();
+    let id = std::mem::take(&mut item.id);
+    assert!(drafts.save_once(&item, "Me").await.is_err());
+    item.id = id;
+    item.send_at += chrono::Duration::minutes(10);
+    drafts.save_once(&item, "Me").await.unwrap();
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].method, Method::Post);
+    assert_eq!(reqs[0].url, BASE);
+    assert_eq!(reqs[1].method, Method::Put);
+    assert_eq!(reqs[1].url, format!("{BASE}/d%201"));
+    for r in &reqs {
+        assert_eq!(sent_client_message_id(r), item.client_message_id);
+    }
+    assert_eq!(
+        reqs[1].body.as_ref().unwrap()["draftDetails"]["sendAt"],
+        item.send_at.timestamp_millis().to_string()
+    );
+}
+
+#[tokio::test]
+async fn partial_pages_and_complex_content_cannot_look_like_a_complete_text_feed() {
+    let mut rows = vec![listed("abc")["drafts"][0].clone(); 200];
+    rows[0]["properties"]["mentions"] = json!("[{}]");
+    rows[1]["content"] = json!("<p><IMG src='x'></p>");
+    rows[2]["draftType"] = json!("RegularDraft");
+    let mock = Mock::new(vec![
+        (200, json!({"drafts":rows})),
+        (200, json!({"drafts":null})),
+    ]);
+    let page = drafts(&mock).page_at(send_at()).await.unwrap();
+    assert!(page.partial);
+    assert_eq!(page.entries.len(), 199);
+    assert!(!page.entries[0].text_only);
+    assert!(!page.entries[1].text_only);
+    assert!(page.entries[2].text_only);
+    assert!(drafts(&mock).page_at(send_at()).await.unwrap().partial);
+}

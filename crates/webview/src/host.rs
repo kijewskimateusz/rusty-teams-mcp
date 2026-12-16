@@ -23,7 +23,6 @@ use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::cdp_failure::{CallContext, failure_reason, tab_state};
 use crate::fanout::Subscribers;
-use crate::host_dialog::{self, Dialog};
 use crate::park::{ParkDecision, ParkGate};
 use crate::sleep::{Activity, CallTally, Sleep, blocker, call_label};
 use crate::transport::{HostState, UiRequest, WebViewTransport};
@@ -60,12 +59,13 @@ struct View {
     webview: ICoreWebView2,
 }
 
-pub(crate) struct Shared {
+struct Shared {
     config: HostConfig,
+    /// None delegates window management to the desktop sign-in flow.
+    managed_visible: Cell<Option<bool>>,
     windows: HashMap<App, HWND>,
     views: RefCell<HashMap<App, View>>,
-    pub(crate) environment: RefCell<Option<ICoreWebView2Environment>>,
-    pub(crate) dialogs: RefCell<HashMap<u64, Dialog>>,
+    environment: RefCell<Option<ICoreWebView2Environment>>,
     subscribers: RefCell<Subscribers>,
     park_gate: RefCell<ParkGate>,
     state: watch::Sender<HostState>,
@@ -82,19 +82,36 @@ thread_local! {
     static SHARED: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn shared() -> Option<Rc<Shared>> {
+fn shared() -> Option<Rc<Shared>> {
     SHARED.with(|slot| slot.borrow().clone())
 }
 
 /// Starts the WebView2 UI thread; the transport answers once both apps are loaded.
 pub fn start(config: HostConfig) -> Arc<WebViewTransport> {
+    start_inner(config, None)
+}
+
+/// Owner-controlled sign-in. A silent resume must never reveal a login window.
+pub fn start_managed(
+    config: HostConfig,
+    runtime: tokio::runtime::Handle,
+    visible: bool,
+) -> Arc<WebViewTransport> {
+    start_inner(config, Some((runtime, visible)))
+}
+
+fn start_inner(
+    config: HostConfig,
+    managed: Option<(tokio::runtime::Handle, bool)>,
+) -> Arc<WebViewTransport> {
+    let visible = managed.as_ref().map(|(_, visible)| *visible);
     let (requests_sender, requests) = mpsc::channel();
     let (state_sender, state) = watch::channel(HostState::default());
     let (window_sender, window_receiver) = mpsc::channel::<isize>();
     let failure_state = state_sender.clone();
     let spawned = std::thread::Builder::new()
         .name("webview2".into())
-        .spawn(move || run(config, requests, state_sender, window_sender));
+        .spawn(move || run(config, requests, state_sender, window_sender, visible));
     if let Err(error) = spawned {
         failure_state
             .send_modify(|state| state.failure = Some(format!("no webview thread: {error}")));
@@ -107,7 +124,11 @@ pub fn start(config: HostConfig) -> Arc<WebViewTransport> {
             }
         }
     });
-    Arc::new(WebViewTransport::new(requests_sender, waker, state))
+    let transport = WebViewTransport::new(requests_sender, waker, state);
+    Arc::new(match managed {
+        Some((runtime, _)) => transport.managed(runtime),
+        None => transport,
+    })
 }
 
 fn run(
@@ -115,6 +136,7 @@ fn run(
     requests: mpsc::Receiver<UiRequest>,
     state: watch::Sender<HostState>,
     window_sender: mpsc::Sender<isize>,
+    visible: Option<bool>,
 ) {
     let fail = |reason: String| state.send_modify(|state| state.failure = Some(reason));
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok() {
@@ -134,10 +156,10 @@ fn run(
     let _ = window_sender.send(primary_window.0 as isize);
     let shared = Rc::new(Shared {
         config,
+        managed_visible: Cell::new(visible),
         windows,
         views: RefCell::new(HashMap::new()),
         environment: RefCell::new(None),
-        dialogs: RefCell::new(HashMap::new()),
         subscribers: RefCell::new(Subscribers::default()),
         park_gate: RefCell::new(ParkGate::default()),
         state,
@@ -151,12 +173,31 @@ fn run(
     });
     SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
     load(&shared);
-    unsafe { SetTimer(Some(primary_window), SLEEP_TIMER, SLEEP_CHECK_MS, None) };
+    match visible {
+        None => unsafe {
+            SetTimer(Some(primary_window), SLEEP_TIMER, SLEEP_CHECK_MS, None);
+        },
+        Some(true) => show(&shared, primary),
+        Some(false) => {}
+    }
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
         unsafe {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
+        }
+    }
+    if visible.is_some() {
+        SHARED.with(|slot| slot.borrow_mut().take());
+        for (_, view) in shared.views.borrow_mut().drain() {
+            unsafe {
+                let _ = view.controller.Close();
+            }
+        }
+        for window in shared.windows.values() {
+            unsafe {
+                let _ = DestroyWindow(*window);
+            }
         }
     }
 }
@@ -211,7 +252,11 @@ fn create_views(
     shared: &Rc<Shared>,
     first_url: impl Fn(App) -> &'static str,
 ) -> std::result::Result<(), String> {
-    let environment = create_environment(&shared.config.user_data_folder, shared.config.os_sso)?;
+    let environment = create_environment(
+        &shared.config.user_data_folder,
+        shared.config.os_sso,
+        shared.managed_visible.get().is_some(),
+    )?;
     *shared.environment.borrow_mut() = Some(environment.clone());
     for app in shared.config.apps.iter().copied() {
         let view = create_view(shared, &environment, app, first_url(app))
@@ -221,7 +266,7 @@ fn create_views(
     Ok(())
 }
 
-pub(crate) fn environment_options(os_sso: bool) -> ICoreWebView2EnvironmentOptions {
+fn environment_options(os_sso: bool) -> ICoreWebView2EnvironmentOptions {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         options.set_additional_browser_arguments(BROWSER_ARGUMENTS.to_owned());
@@ -233,8 +278,17 @@ pub(crate) fn environment_options(os_sso: bool) -> ICoreWebView2EnvironmentOptio
 fn create_environment(
     user_data_folder: &std::path::Path,
     os_sso: bool,
+    managed: bool,
 ) -> std::result::Result<ICoreWebView2Environment, String> {
-    let options = environment_options(os_sso);
+    let options = if managed {
+        let options = CoreWebView2EnvironmentOptions::default();
+        unsafe {
+            options.set_allow_single_sign_on_using_os_primary_account(os_sso);
+        }
+        options.into()
+    } else {
+        environment_options(os_sso)
+    };
     let folder = HSTRING::from(user_data_folder.as_os_str());
     let (sender, receiver) = mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
@@ -294,7 +348,9 @@ fn create_view(
     watch_source(&webview, app)?;
     watch_loads(&webview, app)?;
     watch_failures(&webview, app)?;
-    forward_events(&webview, app)?;
+    if shared.managed_visible.get().is_none() {
+        forward_events(&webview, app)?;
+    }
     unsafe { webview.Navigate(&HSTRING::from(first_url)) }?;
     Ok(View {
         controller,
@@ -324,7 +380,7 @@ fn watch_loads(webview: &ICoreWebView2, app: App) -> windows::core::Result<()> {
         for command in waiting {
             call(&shared, app, command);
         }
-        if is_running_app(app, &url) {
+        if shared.managed_visible.get().is_none() && is_running_app(app, &url) {
             unsafe { SetTimer(Some(shared.windows[&app]), PARK_TIMER, PARK_DELAY_MS, None) };
             if shared.park_gate.borrow().held(app) {
                 set_memory_level(&sender, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
@@ -399,6 +455,19 @@ fn watch_failures(webview: &ICoreWebView2, app: App) -> windows::core::Result<()
         if shared.sleep.borrow().asleep() {
             return Ok(());
         }
+        if shared.managed_visible.get().is_some() {
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+            {
+                shared.state.send_modify(|state| {
+                    state.ready = false;
+                    state.failure = Some("browser stopped".into());
+                });
+                unsafe { PostQuitMessage(0) };
+            }
+            return Ok(());
+        }
         if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
             if !shared.restarting.replace(true) {
                 unsafe {
@@ -453,6 +522,9 @@ fn on_source_changed(shared: &Shared, app: App, url: String) {
     shared.state.send_modify(|state| {
         state.urls.insert(app, url);
     });
+    if shared.managed_visible.get().is_some() {
+        return;
+    }
     unsafe {
         if login {
             SetTimer(Some(window), LOGIN_TIMER, LOGIN_SHOW_DELAY_MS, None);
@@ -488,21 +560,41 @@ fn drain(shared: &Rc<Shared>) {
             UiRequest::Subscribe { app, sink } => shared.subscribers.borrow_mut().add(app, sink),
             UiRequest::Wake { app } => wake(shared, app),
             UiRequest::Hold { app, held } => hold(shared, app, held),
+            UiRequest::Hide(done) => {
+                if shared.managed_visible.get().is_some() {
+                    shared.managed_visible.set(Some(false));
+                    for window in shared.windows.values() {
+                        unsafe {
+                            let _ = ShowWindow(*window, SW_HIDE);
+                        }
+                    }
+                    let _ = done.send(());
+                }
+            }
+            UiRequest::Shutdown => {
+                if shared.managed_visible.get().is_some() {
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                }
+            }
             UiRequest::Retry => {
                 if !shared.state.borrow().ready && !shared.restarting.replace(true) {
                     restart(shared);
                 }
             }
-            UiRequest::OpenDialog { id, spec, events } => {
-                wake_views(shared, None);
-                host_dialog::open(shared, id, spec, events)
-            }
-            UiRequest::Dialog { id, command } => host_dialog::run(shared, id, command),
         }
     }
 }
 
-fn call(shared: &Rc<Shared>, app: App, command: TabCommand) {
+fn call(shared: &Rc<Shared>, app: App, mut command: TabCommand) {
+    if shared.managed_visible.get().is_some() {
+        if command.method != "Runtime.evaluate" || !app.is_app_url(&current_url(shared, app)) {
+            return command.respond(Err(Error::NoAppTab));
+        }
+        let expression = command.params["expression"].as_str().unwrap_or("null");
+        command.params["expression"] = Value::String(app.guarded_expression(expression));
+    }
     shared.sleep.borrow_mut().touch(Instant::now());
     shared.calls.borrow_mut().note(format!(
         "{app} {}",
@@ -605,6 +697,9 @@ fn wake(shared: &Rc<Shared>, app: App) {
 }
 
 fn prompt_login(shared: &Shared, app: App) {
+    if shared.managed_visible.get().is_some() {
+        return;
+    }
     let recently = shared
         .last_login_prompt
         .get()
@@ -635,7 +730,6 @@ fn restart(shared: &Rc<Shared>) {
     }
     shared.subscribers.borrow_mut().clear();
     shared.park_gate.borrow_mut().forget_commands();
-    host_dialog::close_all(shared);
     let views: Vec<View> = shared
         .views
         .borrow_mut()
@@ -666,7 +760,6 @@ fn maybe_sleep(shared: &Rc<Shared>) {
         in_flight: apps
             .iter()
             .any(|&app| shared.park_gate.borrow().in_flight(app) > 0),
-        dialogs_open: !shared.dialogs.borrow().is_empty(),
         subscribed: shared.subscribers.borrow_mut().has_live(),
     };
     if !shared.sleep.borrow().quiet(Instant::now()) {
@@ -734,7 +827,7 @@ fn wake_views(shared: &Rc<Shared>, full: Option<App>) {
     }
 }
 
-pub(crate) fn fit(window: HWND, controller: &ICoreWebView2Controller) {
+fn fit(window: HWND, controller: &ICoreWebView2Controller) {
     let mut bounds = RECT::default();
     unsafe {
         if GetClientRect(window, &mut bounds).is_ok() {
@@ -795,6 +888,12 @@ extern "system" fn window_procedure(
                 }
             }
         }
+        WM_CLOSE if shared.managed_visible.get().is_some() => unsafe {
+            shared
+                .state
+                .send_modify(|state| state.failure = Some("window closed".to_owned()));
+            PostQuitMessage(0);
+        },
         WM_CLOSE => unsafe {
             let _ = ShowWindow(window, SW_HIDE);
         },

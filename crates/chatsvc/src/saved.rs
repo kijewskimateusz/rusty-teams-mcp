@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use session::{Method, Request};
 
+use crate::chat_listing::{has_view, older_page_query};
 use crate::error::{Error, Result};
 use crate::messages::{MessageTransport, Messages, encode, ensure_success};
 
@@ -21,6 +22,12 @@ pub struct SavedMessage {
     pub preview: String,
     pub saved_at: DateTime<Utc>,
     pub topic: Option<String>,
+}
+
+pub struct SavedPage {
+    pub items: Vec<SavedMessage>,
+    pub next: Option<String>,
+    pub incomplete: bool,
 }
 
 fn text_or_number(value: &Value, key: &str) -> Option<String> {
@@ -109,12 +116,47 @@ impl<T: MessageTransport> Messages<T> {
     }
 
     pub async fn list_saved(&self) -> Result<Vec<SavedMessage>> {
-        let answer = self
-            .transport
-            .send(Request::get(self.saved_list_url()))
-            .await?;
+        Ok(self.saved_page(None).await?.items)
+    }
+
+    fn saved_continuation(&self, link: &str) -> Option<String> {
+        let mut query = older_page_query(SAVED_CONVERSATION, link).ok()??;
+        if query.is_empty() || query.len() > 16384 {
+            return None;
+        }
+        if !has_view(&query) {
+            query.push_str("&view=msnp24Equivalent");
+        }
+        Some(format!(
+            "{}/{}/messages?{query}",
+            self.base_url,
+            encode(SAVED_CONVERSATION)
+        ))
+    }
+
+    /// Keep the conversation and host fixed even when the response carries a full URL.
+    pub async fn saved_page(&self, continuation: Option<&str>) -> Result<SavedPage> {
+        let url = match continuation {
+            Some(link) => self
+                .saved_continuation(link)
+                .ok_or_else(|| Error::StaleLink("invalid saved continuation".into()))?,
+            None => self.saved_list_url(),
+        };
+        let answer = self.transport.send(Request::get(&url)).await?;
         ensure_success(&answer)?;
-        parse_saved_messages(&answer.body)
+        let link = answer
+            .body
+            .pointer("/_metadata/backwardLink")
+            .and_then(Value::as_str)
+            .filter(|link| !link.is_empty());
+        let next = link
+            .and_then(|link| self.saved_continuation(link))
+            .filter(|n| n != &url);
+        Ok(SavedPage {
+            items: parse_saved_messages(&answer.body)?,
+            incomplete: link.is_some() && next.is_none(),
+            next,
+        })
     }
 }
 
@@ -236,6 +278,29 @@ mod tests {
             requests[0].url,
             "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Asaved/messages?view=msnp24Equivalent&pageSize=200&startTime=1"
         );
+    }
+
+    #[tokio::test]
+    async fn saved_pages_bind_the_conversation_host_and_view() {
+        let link = "https://amer-02.ng.msg.teams.microsoft.com/v1/users/ME/conversations/48:saved/messages?syncState=older";
+        let messages = canned(
+            200,
+            json!({"messages":[], "_metadata":{"backwardLink":link}}),
+        );
+        let next = messages.saved_page(None).await.unwrap().next.unwrap();
+        assert_eq!(
+            next,
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Asaved/messages?syncState=older&view=msnp24Equivalent"
+        );
+        let page = messages.saved_page(Some(&next)).await.unwrap();
+        assert!(page.next.is_none() && page.incomplete);
+        for bad in [
+            link.replace("48:saved", "48:notes"),
+            link.replace("amer-02.ng.msg.teams.microsoft.com", "example.org"),
+        ] {
+            assert!(messages.saved_page(Some(&bad)).await.is_err());
+        }
+        assert_eq!(messages.transport.requests.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

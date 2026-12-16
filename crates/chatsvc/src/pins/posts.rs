@@ -113,6 +113,23 @@ impl<T: CsaTransport> Pins<T> {
         }
     }
 
+    pub async fn channel_pinned_page(
+        &self,
+        team_thread_id: &str,
+        channel_id: &str,
+        token: Option<&str>,
+    ) -> Result<PinnedPostsPage> {
+        if token.is_some_and(|s| {
+            s.len() > 16384 || !s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        }) {
+            return Err(Error::StaleLink("invalid pin continuation".into()));
+        }
+        let request = self.pinned_posts_request(team_thread_id, channel_id, token);
+        let answer = self.transport.send(request).await?;
+        ensure_success(&answer)?;
+        parse_pinned_posts(&answer.body)
+    }
+
     /// Pinned root posts in service order; only roots can be pinned while `enablePinMessageV2` is off.
     pub async fn channel_pinned_posts(
         &self,
@@ -122,14 +139,9 @@ impl<T: CsaTransport> Pins<T> {
         let mut pins = Vec::new();
         let mut continuation_token: Option<String> = None;
         for _ in 0..MAX_PINNED_POST_PAGES {
-            let request = self.pinned_posts_request(
-                team_thread_id,
-                channel_id,
-                continuation_token.as_deref(),
-            );
-            let answer = self.transport.send(request).await?;
-            ensure_success(&answer)?;
-            let page = parse_pinned_posts(&answer.body)?;
+            let page = self
+                .channel_pinned_page(team_thread_id, channel_id, continuation_token.as_deref())
+                .await?;
             pins.extend(page.pins);
             match page.continuation_token {
                 Some(token) if Some(&token) != continuation_token.as_ref() => {
@@ -197,6 +209,19 @@ mod tests {
             },
             "emea",
         )
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_continuation_headers_before_transport() {
+        let pins = canned(vec![]);
+        for token in ["next\r\nother: value", &"x".repeat(16385)] {
+            assert!(
+                pins.channel_pinned_page(TEAM, CHANNEL, Some(token))
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(pins.transport.requests.lock().unwrap().is_empty());
     }
 
     #[test]

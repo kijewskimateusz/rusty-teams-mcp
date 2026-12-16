@@ -368,12 +368,24 @@ impl Session {
         requests: &[&Request],
         scope: &Scope,
     ) -> Result<(Vec<ApiResponse>, Path)> {
-        let results = self.find_token_and_run(requests, scope).await?;
+        let (answers, path) = self.find_token_and_run(requests, scope).await?;
+        // The retry loop pairs answers with the pending requests by position.
+        // A short batch would silently skip a check or shift later responses.
+        if answers.len() != requests.len() {
+            let reason = "unexpected number of batch responses".to_owned();
+            return Err(
+                if requests.iter().any(|request| request.method != Method::Get) {
+                    Error::WriteInterrupted(reason)
+                } else {
+                    Error::Cdp(reason)
+                },
+            );
+        }
         self.no_token_until
             .lock()
             .unwrap()
             .remove(&scope.to_string());
-        Ok(results)
+        Ok((answers, path))
     }
 
     /// Lets the next request for every scope wait for a token again, e.g. right after sign-in.
@@ -989,6 +1001,31 @@ mod tests {
         drop(first);
         drop(second);
         assert_eq!(flag.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_batches_never_shift_answers_or_replay_a_possible_write() {
+        let url = "https://graph.microsoft.com/v1.0/me";
+        let tab = ScriptedTab::answering(vec![
+            page_result(200, None),
+            json!({"results":[{"status":200},{"status":200}]}),
+            json!({"results":[]}),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let scope = Scope::graph("User.Read");
+        let short = session
+            .batch(&[Request::get(url), Request::get(url)], &scope)
+            .await;
+        assert!(matches!(short, Err(Error::Cdp(_))));
+        let long = session.batch(&[Request::get(url)], &scope).await;
+        assert!(matches!(long, Err(Error::Cdp(_))));
+        let write = session
+            .batch(&[Request::with_body(Method::Post, url, json!({}))], &scope)
+            .await;
+        assert!(matches!(write, Err(Error::WriteInterrupted(_))));
+        assert_eq!(tab.expressions().len(), 3);
     }
 
     #[tokio::test(start_paused = true)]

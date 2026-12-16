@@ -122,6 +122,7 @@ pub use card_widgets::{
     LabelPosition, RingSize,
 };
 pub use card_width::{TargetWidth, WidthClass};
+pub use chat_send::{files_property, image_file_name, with_ams_images};
 pub use chat_settings_sync::{store_chat_settings, stored_chat_settings};
 pub use chatsvc::compose_copilot::{Adjustment as ComposeAdjustment, ComposeAction};
 pub use chatsvc::substrate_search;
@@ -197,9 +198,9 @@ pub use preview::{
     preview_text,
 };
 pub use profile::{OrgPerson, PersonProfile};
-pub use receipts::{ReceiptReader, ReceiptState};
+pub use receipts::{ReceiptReader, ReceiptState, message_receipts};
 pub use remote::{ChatsPage, DeltaPage, Remote, RemotePage};
-pub use scheduled::NOTES_CHAT_ID;
+pub use scheduled::{NOTES_CHAT_ID, scheduled_thread_id};
 pub use skin_tone::{skin_tone, store_account_skin_tone};
 pub use spans::{Align, CODE_BLOCK_ITEMTYPE, FontSize, Span, html_to_spans};
 pub use store::{ConversationHit, HIGHLIGHT_END, HIGHLIGHT_START, SearchHit};
@@ -213,6 +214,7 @@ pub use stored::{
 };
 pub use table::{Cell, PICKER_COLUMNS, PICKER_ROWS, TABLE_MARK, Table, TableEdit};
 pub use team_admin::{MAX_CHANNEL_DESCRIPTION_LENGTH, MAX_CHANNEL_NAME_LENGTH};
+pub use teams_quote::{chatsvc_mention_html, mention_entries, message_properties, teams_quote};
 pub use time_zone::local_time;
 pub use translation::{
     FALLBACK_TARGET, LanguageStamp, confident_language, default_target, language_name, min_chars,

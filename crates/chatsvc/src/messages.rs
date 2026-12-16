@@ -85,11 +85,15 @@ impl SessionMessageTransport {
             scope: messages_scope(),
         }
     }
+
+    pub(crate) async fn batch(&self, requests: &[Request]) -> Result<Vec<ApiResponse>> {
+        Ok(self.session.batch(requests, &self.scope).await?)
+    }
 }
 
 impl MessageTransport for SessionMessageTransport {
     async fn send(&self, request: Request) -> Result<ApiResponse> {
-        let mut answers = self.session.batch(&[request], &self.scope).await?;
+        let mut answers = self.batch(&[request]).await?;
         Ok(answers.remove(0))
     }
 }
@@ -283,12 +287,31 @@ impl<T: MessageTransport> Messages<T> {
         display_name: &str,
         properties: &Value,
     ) -> Result<String> {
+        self.post_message_with_id(
+            conversation,
+            html,
+            display_name,
+            properties,
+            &new_client_message_id(),
+        )
+        .await
+    }
+
+    /// The caller can persist the client ID before dispatch for read-only reconciliation.
+    pub async fn post_message_with_id(
+        &self,
+        conversation: &ConversationRef,
+        html: &str,
+        display_name: &str,
+        properties: &Value,
+        client_id: &str,
+    ) -> Result<String> {
         let url = format!(
             "{}/{}/messages",
             self.base_url,
             encode(&conversation.conversation_id())
         );
-        let body = rich_text_body(html, display_name, properties);
+        let body = rich_text_body(html, display_name, properties, client_id);
         let answer = self
             .transport
             .send(Request::with_body(Method::Post, &url, body))
@@ -351,9 +374,9 @@ fn edit_body(message_id: &str, html: &str) -> Value {
     })
 }
 
-fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
+fn rich_text_body(html: &str, display_name: &str, properties: &Value, client_id: &str) -> Value {
     json!({
-        "clientmessageid": new_client_message_id(),
+        "clientmessageid": client_id,
         "content": html,
         "messagetype": "RichText/Html",
         "contenttype": "text",
@@ -366,7 +389,7 @@ fn rich_text_body(html: &str, display_name: &str, properties: &Value) -> Value {
 const CLIENT_MESSAGE_ID_LENGTH: usize = 19;
 
 /// Teams web: two random `uint32` as decimal strings, joined and cut to 19 characters.
-pub(crate) fn new_client_message_id() -> String {
+pub fn new_client_message_id() -> String {
     let random = uuid::Uuid::new_v4().as_u128();
     let first = (random >> 96) as u32;
     let second = (random >> 64) as u32;
