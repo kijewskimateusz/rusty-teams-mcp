@@ -1,6 +1,6 @@
 """Opt-in, read-only Teams Web checks. Never run this script in CI.
 
-Use an approved test account. The disposable profile allows all chats and
+Use an approved test account. The disposable session allows all chats and
 channels. By default the query goes to Microsoft and events are scoped to
 self notes. Use --collections for saved messages, pins and follow states only.
 Only fixed labels, elapsed times and gap codes may reach the console.
@@ -168,16 +168,15 @@ def check_collections(client):
 
 def run(binary, browser, home, collections=False):
     env = {**os.environ, "TEAMS_MCP_HOME": str(home)}
-    profile = ["--profile", "probe"]
 
     def owner(action, *args):
-        reply = subprocess.run([binary, action, *profile, *args], env=env, capture_output=True,
+        reply = subprocess.run([binary, action, *args], env=env, capture_output=True,
                                timeout=350 if action == "login" else 60)
         if reply.returncode:
             code = reply.stderr.decode(errors="ignore").strip().removeprefix("teams-mcp: ")
             raise CheckFailed(action + " failed " + (code if code in ERRORS else "unknown"))
 
-    with subprocess.Popen([binary, "stdio", *profile], env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen([binary, "stdio"], env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           encoding="utf-8") as process:
         client = Client(process)
@@ -187,7 +186,7 @@ def run(binary, browser, home, collections=False):
                 "clientInfo": {"name": "read-check", "version": "1"},
             })
             client.rpc("notifications/initialized", {}, notify=True)
-            require(client.call("session_status")["state"] == "login_required", "Expected empty profile")
+            require(client.call("session_status")["state"] == "login_required", "Expected empty session")
             print("Sign in to the test account in the Microsoft window.", flush=True)
             owner("login", "--allow-all-chats", "--allow-all-channels",
                   *(["--allow-saved"] if collections else []),
@@ -209,8 +208,8 @@ def run(binary, browser, home, collections=False):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-            require(all(p.name == "p-probe.lock" for p in home.iterdir()), "Profile data remained")
-            print("Local profile removed", flush=True)
+            require(all(p.name == "p-work.lock" for p in home.iterdir()), "Session data remained")
+            print("Local session removed", flush=True)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@ pub type Result<T> = std::result::Result<T, Failure>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
-    InvalidProfile,
     ProfileInUse,
     ProfileUnavailable,
     OwnerUnavailable,

@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Failure, Result};
 use crate::manager::{Manager, Phase, SessionStatus};
-use crate::profile::{OwnerCommand, Profile, ProfileKey};
+use crate::profile::{DirectoryKey, OwnerCommand, Profile};
 use crate::requests::Read;
 
 mod platform {
@@ -168,12 +168,12 @@ async fn request(
 }
 
 async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Option<StopReply> {
-    let (key, command): (ProfileKey, OwnerCommand) =
+    let (key, command): (DirectoryKey, OwnerCommand) =
         timeout(Duration::from_secs(3), receive(&mut stream))
             .await
             .ok()?
             .ok()?;
-    // A socket renamed onto another profile must never authorize its commands.
+    // A redirected socket must never authorize commands for another data directory.
     if key != manager.profile.key().ok()? {
         return None;
     }
@@ -234,13 +234,6 @@ pub(crate) enum ServerStatus {
     Unavailable,
 }
 
-#[derive(Serialize)]
-pub struct ProfileStatus {
-    profile: String,
-    #[serde(flatten)]
-    server: ServerStatus,
-}
-
 pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
     let Some(mut stream) = platform::try_connect(profile).await? else {
         profile.ensure_idle()?;
@@ -252,32 +245,22 @@ pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
     Ok(ServerStatus::Active(receive(&mut stream).await?))
 }
 
-pub async fn status(name: Option<&str>) -> Result<Vec<ProfileStatus>> {
-    use futures_util::{StreamExt, stream};
-
-    let profiles = Profile::existing(name)?;
-    let mut results = stream::iter(profiles)
-        .map(|profile| async move {
-            let server = timeout(Duration::from_secs(2), probe(&profile))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(ServerStatus::Unavailable);
-            ProfileStatus {
-                profile: profile.name,
-                server,
-            }
-        })
-        .buffered(8);
-    let mut statuses = Vec::new();
-    while let Some(status) = results.next().await {
-        statuses.push(status);
-    }
-    Ok(statuses)
+pub async fn status() -> Result<impl Serialize> {
+    let Some(profile) = Profile::existing()? else {
+        return Ok(ServerStatus::Inactive {
+            state: Phase::LoginRequired,
+        });
+    };
+    Ok(
+        match timeout(Duration::from_secs(2), probe(&profile)).await {
+            Ok(Ok(status)) => status,
+            _ => ServerStatus::Unavailable,
+        },
+    )
 }
 
-pub async fn stop(name: &str) -> Result<()> {
-    let Some(profile) = Profile::existing(Some(name))?.pop() else {
+pub async fn stop() -> Result<()> {
+    let Some(profile) = Profile::existing()? else {
         return Ok(());
     };
     timeout(Duration::from_secs(15), async {
@@ -359,13 +342,13 @@ fn terminal_image(image: &mut serde_json::Value) -> Result<String> {
     Ok(output)
 }
 
-pub async fn review(name: String) -> Result<()> {
+pub async fn review() -> Result<()> {
     use serde_json::Value;
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Err(Failure::TerminalRequired);
     }
-    let profile = Profile::open(name)?;
+    let profile = Profile::open()?;
     let pending: Option<Value> = proposal_request(&profile, &OwnerCommand::Review).await?;
     let Some(mut pending) = pending else {
         eprintln!("There are no pending requests.");
@@ -406,10 +389,7 @@ pub async fn review(name: String) -> Result<()> {
             }
         })
         .collect();
-    eprintln!(
-        "Review for profile {}. Treat the following data as untrusted.\n{safe}",
-        profile.name
-    );
+    eprintln!("Review this request. Treat the following data as untrusted.\n{safe}");
     for (index, image) in previews.iter().enumerate() {
         eprintln!("Image {} (first frame only)\n{image}", index + 1);
     }

@@ -59,8 +59,9 @@ def check_menu(folder, home):
         [folder / HELPER, "status"], text=True, capture_output=True, timeout=10, check=True,
         env={**os.environ, "TEAMS_MCP_HOME": str(home)},
     )
-    if snapshot.stderr or json.loads(snapshot.stdout) != [] or home.exists():
-        raise RuntimeError("Menu discovery must leave an empty profile directory untouched")
+    expected = {"server": "inactive", "state": "login_required"}
+    if snapshot.stderr or json.loads(snapshot.stdout) != expected or home.exists():
+        raise RuntimeError("Menu status must leave an empty installation untouched")
 
 
 def stage(destination):
@@ -108,7 +109,7 @@ def smoke(binary, home, args, expected):
     names = {tool["name"] for tool in replies[2]["tools"]}
     if info["name"] != "teams-mcp" or info["version"] != VERSION or names != expected:
         raise RuntimeError("Unexpected server identity or tool list")
-    if result.stderr or (home / "p-smoke.browser").exists():
+    if result.stderr or any(home.glob("*.browser")):
         raise RuntimeError("Unexpected diagnostic or browser launch during local discovery")
 
 
@@ -187,12 +188,14 @@ def package(output, expected_version=None):
         check_binary(binary)
         check_menu(binary.parent, work / "empty")
         check_cli(binary)
-        home = work / "profile"
+        home = work / "data"
         smoke(binary, home, ["--demo"], {
             "list_chats", "list_channels", "read_messages", "recent_messages",
             "search_messages", "get_image",
         })
-        smoke(binary, home, ["--profile", "smoke"], {"session_status", "get_me"})
+        if home.exists():
+            raise RuntimeError("Demo mode must not create session data")
+        smoke(binary, home, [], {"session_status", "get_me"})
         digest = sha256(archive)
         shutil.copyfile(archive, output / archive.name)
         (output / (archive.name + ".sha256")).write_text(

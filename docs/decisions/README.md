@@ -77,5 +77,6 @@ implements the manual release process for the Apple Silicon package.
 | [0056](0056-apple-silicon-only.md) | Proposed for this fork — Support only macOS on Apple Silicon |
 | [0057](0057-release-draft-verification.md) | Proposed for this fork — Verify the tested archive before handing over a release draft |
 | [0058](0058-menu-bar.md) | Proposed for this fork — Manage a local profile from the macOS menu bar |
+| [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

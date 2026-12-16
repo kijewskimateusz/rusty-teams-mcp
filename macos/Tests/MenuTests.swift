@@ -4,25 +4,29 @@ import SwiftUI
 @main
 enum MenuTests {
     @MainActor static func main() async throws {
-        let active = Data(#"[{"profile":"home","server":"inactive","state":"unverified"},{"profile":"work","server":"active","state":"ready","last_verified_at":1797424200}]"#.utf8)
-        let first = Data(#"[{"profile":"work","server":"active","state":"login_required","last_verified_at":null}]"#.utf8)
-        var calls: [[String]] = []
-        var reply: Data = active
+        let active = Data(#"{"server":"active","state":"ready","last_verified_at":1797424200}"#.utf8)
+        let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)
+        let inactive = Data(#"{"server":"inactive","state":"login_required"}"#.utf8)
+        let unverified = Data(#"{"server":"inactive","state":"unverified"}"#.utf8)
+        var calls: [String] = []
+        var reply = active
         var fail = false
-        let model = MenuModel { arguments in
-            calls.append(arguments)
-            if fail && arguments != ["status"] { throw CocoaError(.executableLoad) }
+        let model = MenuModel { command in
+            calls.append(command)
+            if fail && command != "status" { throw CocoaError(.executableLoad) }
             return reply
         }
         await model.refresh()
-        precondition(model.current?.profile == "work" && model.current?.action == .verify)
+        precondition(model.current?.server == .active && model.current?.action == .verify)
         precondition(model.current?.lastVerifiedAt?.timeIntervalSince1970 == 1797424200)
-        model.select("home")
-        await model.refresh()
-        try await model.stopSelected()
-        precondition(calls == [["status"], ["status"], ["stop", "--profile", "home"]])
+        await model.performAction(.login)
         await model.performAction(.verify)
-        precondition(calls.suffix(2) == [["verify", "--profile", "home"], ["status"]])
+        try await model.stopServer()
+        precondition(calls == ["status", "verify", "status", "stop"])
+        precondition(model.standaloneCheck == nil)
+        reply = unverified
+        await model.refresh()
+        await model.performAction(.verify)
         precondition(model.standaloneCheck != nil)
         fail = true
         await model.performAction(.verify)
@@ -30,35 +34,37 @@ enum MenuTests {
         precondition(model.standaloneCheck == nil && model.offerSignIn)
         precondition(model.current?.action == .verify && model.failedAction == .verify)
         do {
-            try await model.stopSelected()
+            try await model.stopServer()
             preconditionFailure("An unconfirmed shutdown must reach the menu")
         } catch {
             precondition(!model.stopping)
         }
         fail = false
-        await model.performAction(.verify)
+        await model.performAction(.login)
+        precondition(calls.suffix(2) == ["login", "status"])
         precondition(model.standaloneCheck != nil && !model.offerSignIn)
-        model.select("work")
-        await model.performAction(.verify)
-        precondition(calls.suffix(2) == [["verify", "--profile", "work"], ["status"]])
         reply = first
         await model.refresh()
-        precondition(model.current?.action == .login)
+        precondition(model.current?.action == .login && model.standaloneCheck == nil)
         await model.performAction(.login)
-        precondition(calls.suffix(2) == [["login", "--profile", "work"], ["status"]])
-        reply = Data("[]".utf8)
+        precondition(calls.suffix(2) == ["login", "status"])
+        reply = inactive
         await model.refresh()
-        precondition(model.current == .empty)
-        try await model.stopSelected()
-        precondition(calls.last == ["stop", "--profile", "work"])
-        reply = Data("malformed".utf8)
-        await model.refresh()
-        precondition(model.current?.server == .unavailable && model.current?.action == nil)
-        let failedDiscovery = MenuModel { _ in throw CocoaError(.fileReadUnknown) }
-        await failedDiscovery.refresh()
-        precondition(failedDiscovery.selection == nil && failedDiscovery.current?.server == .unavailable)
+        precondition(model.current?.server == .inactive && model.current?.action == .login)
+        try await model.stopServer()
+        precondition(calls.last == "stop")
+        for invalid in ["[]", "malformed"] {
+            reply = active
+            await model.refresh()
+            reply = Data(invalid.utf8)
+            await model.refresh()
+            precondition(model.current == .unavailable && model.current?.action == nil)
+        }
+        let failedProbe = MenuModel { _ in throw CocoaError(.fileReadUnknown) }
+        await failedProbe.refresh()
+        precondition(failedProbe.current == .unavailable)
         for state in [Session.identityMismatch, .authenticating] {
-            let item = Profile(profile: "work", server: .active, state: state, lastVerifiedAt: nil)
+            let item = SessionStatus(server: .active, state: state, lastVerifiedAt: nil)
             precondition(item.action == nil)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--demo" {
@@ -66,10 +72,9 @@ enum MenuTests {
             _ = NSApplication.shared
             NSApp.setActivationPolicy(.accessory)
             for (name, data) in [
-                ("login", first), ("profiles", active), ("inactive", Data("[]".utf8)),
-                ("unverified", Data(#"[{"profile":"work","server":"inactive","state":"unverified"}]"#.utf8)),
-                ("mismatch", Data(#"[{"profile":"work","server":"active","state":"identity_mismatch"}]"#.utf8)),
-                ("active", Data(#"[{"profile":"work","server":"active","state":"ready","last_verified_at":1797424200}]"#.utf8))
+                ("login", first), ("inactive", inactive), ("unverified", unverified),
+                ("mismatch", Data(#"{"server":"active","state":"identity_mismatch"}"#.utf8)),
+                ("active", active)
             ] {
                 reply = data
                 await model.refresh()
@@ -80,7 +85,7 @@ enum MenuTests {
         print("Menu bar tests passed")
     }
 
-    /// Render only the native panel with synthetic states, never the desktop or a real profile.
+    /// Render only the native panel with synthetic states, never the desktop or a real account.
     @MainActor static func save(_ model: MenuModel, at url: URL, appearance: NSAppearance.Name) throws {
         let style: ColorScheme = appearance == .darkAqua ? .dark : .light
         let view = NSHostingView(rootView: Panel(model: model, quit: {})

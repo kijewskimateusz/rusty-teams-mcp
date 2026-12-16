@@ -16,23 +16,27 @@ shasum -a 256 -c {archive}.sha256 &&
 ```
 
 For a new installation, put the executable on your PATH and configure your MCP
-client to run it with `stdio --profile work`. To authorize only your own notes,
-run `teams-mcp login --profile work --allow-chat 48:notes` in a terminal.
-Complete sign-in and MFA in the browser. Profiles start without conversation
-access. Writes require separate grants and owner review by default.
+client to run it with `stdio`. To authorize only your own notes,
+run `teams-mcp login --allow-chat 48:notes` in a terminal.
+Complete sign-in and MFA in the browser. Conversation access starts
+disabled. Writes require separate grants and owner review by default.
 
 On macOS 14 or later, optionally move `Teams MCP.app` to Applications and open it.
 Use the menu bar icon to check server status, verify your Teams session or
-sign in. Quitting the menu stops the selected server without logging out.
+sign in. Quitting the menu stops the server without logging out.
 
 To update, stop the client connection, quit the menu and back up your installation.
 Replace the whole app and any separately installed executable with the new
-versions. Reconnect and check `session_status`.
-Keep your profile. Logging out removes the profile and its permissions.
+versions. The server now uses one session and allows one live connection at
+a time. If you used named profiles, it retains only the previous `work` session
+and grants. Other accounts' files stay untouched. Before reconnecting, check
+that this is the intended account and remove `--profile` and its value from
+your client and scripts. Check `session_status`. Logging out removes the
+current session, grants and operation journal.
 
 ## Verification and limitations
 
-Offline tests include MCP discovery with demo data and an empty profile.
+Offline tests include MCP discovery with demo data and an empty session.
 Release checks do not sign in to a Teams account. Tenant policies apply.
 Scheduled delivery still needs verification in a single-member test channel.
 The checksum verifies file integrity. This build has no Apple notarization.

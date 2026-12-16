@@ -15,19 +15,18 @@ enum Action: String {
     case login, verify
 }
 
-struct Profile: Decodable, Equatable {
-    let profile: String
+struct SessionStatus: Decodable, Equatable {
     let server: Server
     let state: Session?
     let lastVerifiedAt: Date?
 
-    static let empty = Profile(profile: "work", server: .inactive, state: .loginRequired, lastVerifiedAt: nil)
+    static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
-    static func decode(_ data: Data) throws -> [Profile] {
+    static func decode(_ data: Data) throws -> Self {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .secondsSince1970
-        return try decoder.decode([Profile].self, from: data)
+        return try decoder.decode(Self.self, from: data)
     }
 
     var action: Action? {
@@ -50,17 +49,17 @@ final class Helper {
         self.executable = executable
     }
 
-    func run(_ arguments: [String]) async throws -> Data {
+    func run(_ command: String) async throws -> Data {
         // A standalone verification or login may own the lock. Let our helper
         // release it before the stop command checks for the stdio owner.
-        if arguments.first == "stop", let running {
+        if command == "stop", let running {
             cancelHelper()
             _ = try? await running.task.value
         }
         let process = Process()
         let pipe = Pipe()
         process.executableURL = executable
-        process.arguments = arguments
+        process.arguments = [command]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -84,85 +83,60 @@ final class Helper {
 
 @MainActor
 final class MenuModel: ObservableObject {
-    @Published private(set) var profiles: [Profile] = []
-    @Published private(set) var selection: String?
+    @Published private(set) var current: SessionStatus?
     @Published private(set) var busy: Action?
     @Published private(set) var refreshing = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var standaloneCheck: Date?
     @Published private(set) var stopping = false
-    private let request: ([String]) async throws -> Data
+    private let request: (String) async throws -> Data
 
-    init(request: @escaping ([String]) async throws -> Data) {
+    init(request: @escaping (String) async throws -> Data) {
         self.request = request
-    }
-
-    var current: Profile? {
-        profiles.first { $0.profile == selection }
-            ?? profiles.first { $0.server == .active }
-            ?? profiles.first
     }
 
     var offerSignIn: Bool {
         failedAction != nil && current?.server == .inactive && current?.state == .unverified
     }
 
-    func select(_ name: String) {
-        guard busy == nil, !stopping else { return }
-        selection = name
-        failedAction = nil
-        standaloneCheck = nil
-    }
-
     func refresh() async {
         guard !refreshing, busy == nil, !stopping else { return }
         refreshing = true
         defer { refreshing = false }
-        do {
-            let values = try Profile.decode(await request(["status"]))
-            guard !stopping else { return }
-            let previous = current
-            profiles = values.isEmpty ? [.empty] : values
-            // Once shown, keep the target stable even if a different server starts.
-            selection = current?.profile
-            if previous != current {
-                failedAction = nil
-                standaloneCheck = nil
-            }
-        } catch {
-            // A failed probe must not leave a previously green status on screen.
-            guard !stopping else { return }
-            standaloneCheck = nil
-            profiles = [Profile(profile: selection ?? "—", server: .unavailable,
-                                state: nil, lastVerifiedAt: nil)]
-        }
+        // A failed probe must not leave a previously green status on screen.
+        let snapshot = (try? SessionStatus.decode(await request("status"))) ?? .unavailable
+        guard !stopping, snapshot != current else { return }
+        failedAction = nil
+        standaloneCheck = nil
+        current = snapshot
     }
 
     func performAction(_ action: Action) async {
-        guard let profile = current, profile.action == action || (action == .login && offerSignIn),
+        guard current?.action == action || (action == .login && offerSignIn),
               !refreshing, busy == nil, !stopping else { return }
-        select(profile.profile)
+        failedAction = nil
+        standaloneCheck = nil
         busy = action
         let succeeded: Bool
         do {
-            _ = try await request([action.rawValue, "--profile", profile.profile])
+            _ = try await request(action.rawValue)
             succeeded = true
         } catch {
             succeeded = false
         }
         busy = nil
         await refresh()
-        guard current?.profile == profile.profile else { return }
+        guard !stopping else { return }
         failedAction = succeeded ? nil : action
         if succeeded, current?.server == .inactive, current?.state == .unverified {
             standaloneCheck = Date()
         }
     }
 
-    func stopSelected() async throws {
-        guard let selection, !stopping else { throw CocoaError(.fileReadUnknown) }
+    func stopServer() async throws {
+        guard !stopping else { throw CocoaError(.fileReadUnknown) }
         stopping = true
         defer { stopping = false }
-        _ = try await request(["stop", "--profile", selection])
+        _ = try await request("stop")
     }
 }

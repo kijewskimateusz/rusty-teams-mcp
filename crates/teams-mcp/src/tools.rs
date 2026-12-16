@@ -49,10 +49,7 @@ impl LiveTools {
     fn failure(&self, code: Failure) -> CallToolResult {
         let mut data = json!({"code": code});
         if code == Failure::LoginRequired {
-            data["login_command"] = json!(format!(
-                "teams-mcp login --profile {}",
-                self.manager.profile.name
-            ));
+            data["login_command"] = json!("teams-mcp login");
         }
         if matches!(code, Failure::CursorExpired | Failure::ResyncRequired) {
             data["retry"] = json!("Repeat the original request without a cursor.");
@@ -81,7 +78,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Read local profile state, access and the time of the last verification. Does not launch a browser or contact Microsoft."
+        description = "Read local session state, access and the time of the last verification. Does not launch a browser or contact Microsoft."
     )]
     async fn session_status(&self) -> CallToolResult {
         CallToolResult::structured(self.manager.status())
@@ -1015,8 +1012,9 @@ fn result_schema(name: &str) -> Value {
                 "partial":{"type":"boolean"}}});
     }
     if name == "session_status" {
-        return json!({"type":"object","required":["profile","state","chat_access","channel_access","activity_access","saved_access","listening","write"],
-            "properties":{"profile":{"type":"string"},"state":{"type":"string"},
+        return json!({"type":"object","required":["state","chat_access","channel_access","activity_access","saved_access","listening","write"],
+            "properties":{"state":{"type":"string"},"login_command":{"type":"string"},
+                "last_verified_at":{"type":["string","null"],"format":"date-time"},
                 "saved_access":{"type":"boolean"},"activity_access":{"enum":["none","scoped","including_general"]},"chat_access":{"enum":["none","selected","all"]},"channel_access":{"enum":["none","selected","all"]},
                 "listening":{"type":"boolean"},"write":{"type":"boolean"},"grants":{"type":"array","items":{"type":"object"}}}});
     }

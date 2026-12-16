@@ -100,86 +100,59 @@ impl Permissions {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print local server and sign-in states as JSON. Does not contact Microsoft.
-    Status {
-        /// Limit the result to one profile.
-        #[arg(long)]
-        profile: Option<String>,
-    },
-    /// Verify a Teams session online without returning account data.
-    Verify {
-        #[arg(long)]
-        profile: String,
-    },
-    /// Stop the selected stdio server without logging out or deleting the profile.
-    Stop {
-        #[arg(long)]
-        profile: String,
-    },
+    /// Print local server and sign-in status as JSON without contacting Microsoft.
+    Status,
+    /// Verify the Teams session online without returning account data.
+    Verify,
+    /// Stop the stdio server without signing out.
+    Stop,
     /// Serve MCP requests over stdin and stdout.
     Stdio {
         /// Use synthetic, read-only data without signing in.
-        #[arg(long, required_unless_present = "profile", conflicts_with = "profile")]
+        #[arg(long)]
         demo: bool,
-        /// Use an isolated Teams Web profile.
-        #[arg(long, required_unless_present = "demo")]
-        profile: Option<String>,
     },
     /// Sign in interactively. Conversation access starts disabled and is retained on reauthentication.
     Login {
-        #[arg(long)]
-        profile: String,
-        /// Browser for a new profile. Defaults to Google Chrome.
+        /// Browser for the first sign-in. Defaults to Google Chrome.
         #[arg(long)]
         browser: Option<BrowserChoice>,
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Replace chat, channel, saved list or Activity access for a signed-in profile, without contacting Microsoft.
+    /// Update chat, channel, saved list or Activity access without contacting Microsoft.
     Access {
-        #[arg(long)]
-        profile: String,
         #[command(flatten)]
         permissions: Permissions,
     },
     /// Change write or directory grants. Writes require terminal review by default.
     Policy {
-        #[arg(long)]
-        profile: String,
         #[command(flatten)]
         change: teams_mcp::PolicyChange,
     },
     /// Inspect and approve or reject a single proposal in this terminal.
-    Review {
-        #[arg(long)]
-        profile: String,
-    },
+    Review,
     /// Close this session and remove its local browser data and permissions.
     Logout {
-        #[arg(long)]
-        profile: String,
         #[arg(long, required = true)]
         confirm: bool,
     },
 }
 
 async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (profile, command, success) = match command {
-        Command::Status { profile } => {
-            let profiles = teams_mcp::status(profile.as_deref()).await?;
-            println!("{}", serde_json::to_string(&profiles)?);
+    let (command, success) = match command {
+        Command::Status => {
+            println!("{}", serde_json::to_string(&teams_mcp::status().await?)?);
             return Ok(());
         }
-        Command::Verify { profile } => (
-            profile,
+        Command::Verify => (
             Some(OwnerCommand::Verify),
             Some("Teams Web sign-in verified."),
         ),
-        Command::Stop { profile } => return Ok(teams_mcp::stop(&profile).await?),
-        Command::Stdio { demo: true, .. } => return teams_mcp::serve_demo().await,
-        Command::Stdio { profile, .. } => (profile.ok_or(Failure::InvalidProfile)?, None, None),
+        Command::Stop => return Ok(teams_mcp::stop().await?),
+        Command::Stdio { demo: true } => return teams_mcp::serve_demo().await,
+        Command::Stdio { demo: false } => (None, None),
         Command::Login {
-            profile,
             browser,
             permissions,
         } => {
@@ -190,7 +163,6 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 saved,
             } = permissions.access()?;
             (
-                profile,
                 Some(OwnerCommand::Login {
                     browser,
                     chats,
@@ -201,10 +173,7 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 Some("Teams Web sign-in verified."),
             )
         }
-        Command::Access {
-            profile,
-            permissions,
-        } => {
+        Command::Access { permissions } => {
             let AccessChange {
                 chats,
                 channels,
@@ -215,7 +184,6 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 return Err(Failure::InvalidRequest.into());
             }
             (
-                profile,
                 Some(OwnerCommand::Access {
                     chats,
                     channels,
@@ -225,19 +193,11 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 Some("Permissions updated."),
             )
         }
-        Command::Policy { profile, change } => (
-            profile,
-            Some(OwnerCommand::Policy(change)),
-            Some("Policy updated."),
-        ),
-        Command::Review { profile } => return Ok(teams_mcp::review(profile).await?),
-        Command::Logout { profile, .. } => (
-            profile,
-            Some(OwnerCommand::Logout),
-            Some("Local profile removed."),
-        ),
+        Command::Policy { change } => (Some(OwnerCommand::Policy(change)), Some("Policy updated.")),
+        Command::Review => return Ok(teams_mcp::review().await?),
+        Command::Logout { .. } => (Some(OwnerCommand::Logout), Some("Local session removed.")),
     };
-    teams_mcp::run(profile, command).await?;
+    teams_mcp::run(command).await?;
     if let Some(message) = success {
         eprintln!("{message}");
     }

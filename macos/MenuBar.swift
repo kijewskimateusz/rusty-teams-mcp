@@ -68,7 +68,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard !model.stopping else { return }
         Task {
             do {
-                try await model.stopSelected()
+                try await model.stopServer()
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Couldn’t confirm server shutdown"

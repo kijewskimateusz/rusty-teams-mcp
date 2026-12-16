@@ -13,8 +13,8 @@ reacting, editing, soft deletion, recovery, read-state changes, saving, pinning
 and thread following. [Scheduled messages and channel notifications](crates/teams-mcp/README.md#scheduled-messages-and-channel-notifications)
 have separate controls. Teams holds accepted drafts after the server exits.
 [Forwarding and file transfers](crates/teams-mcp/README.md#forward-messages-and-transfer-files)
-have their own permissions per conversation. A new profile has no conversation access. The owner
-reviews each write by default.
+have their own permissions per conversation. Conversation access starts disabled.
+The owner reviews each write by default.
 
 ## Install
 
@@ -46,7 +46,7 @@ teams-mcp --version
 
 For Teams Web, install Chrome, Chromium, Edge or Brave in `/Applications` or
 `~/Applications`. Only sign in where your organization permits the integration.
-Teams Web handles Microsoft sign-in and MFA in a separate profile. No separate
+Teams Web handles Microsoft sign-in and MFA in an isolated browser profile. No separate
 Entra app registration is required. Organizational access policies still apply.
 
 ## Connect a client
@@ -58,11 +58,20 @@ Replace the executable path with the absolute path from `command -v teams-mcp`.
   "mcpServers": {
     "teams": {
       "command": "/absolute/path/to/teams-mcp",
-      "args": ["stdio", "--profile", "work"]
+      "args": ["stdio"]
     }
   }
 }
 ```
+
+Each installation uses one Teams account and one live stdio connection.
+Disconnect the current client before connecting another. Separate Macs can
+use the same configuration. Each signs in and stores its own permissions.
+
+**Upgrading from named profiles** — Stop the old server and remove `--profile`
+and its value from your client and scripts. The server keeps the previous
+`work` session and its grants. It ignores other accounts and leaves their
+files untouched. [Check which account you intend to use before reconnecting](crates/teams-mcp/README.md#upgrading-from-named-profiles).
 
 Start the client and call `session_status`. It should report `login_required`
 on first use. To try the protocol without an account, change the arguments to
@@ -73,12 +82,12 @@ on first use. To try the protocol without an account, change the arguments to
 In a terminal under the same OS user, grant access only to your personal notes.
 
 ```sh
-teams-mcp login --profile work --allow-chat 48:notes
+teams-mcp login --allow-chat 48:notes
 ```
 
 The first login uses Chrome by default. To choose another browser, add
 `--browser chromium`, `--browser edge` or `--browser brave` to that command.
-The profile remembers your choice.
+The server remembers your choice.
 
 Complete sign-in in the Microsoft window. Leave it open until the command
 succeeds. Refresh the client's tool list and call `read_messages` with
@@ -94,13 +103,11 @@ If `wait_for_event` reports `resync_required`, refresh the indicated data even w
 an event arrived. Remote search can take longer than local search.
 
 Keep the browser profile private. Anyone able to run owner commands as your OS
-user can change the grants. Use `work` for one connection. Clients on separate
-Macs can use that same name. Two clients running at the same time under the
-same macOS account need separate profiles.
-To remove this profile, including its local session and operation journal, run
+user can change the grants. To remove the local session, its permissions
+and the operation journal, run
 
 ```sh
-teams-mcp logout --profile work --confirm
+teams-mcp logout --confirm
 ```
 
 ## Build and test from source
@@ -120,9 +127,9 @@ python3 scripts/package-teams-mcp.py
 Packaging produces a `.tar.gz` archive and a SHA-256 checksum under `dist/`.
 The script requires a Mach-O executable containing only the `arm64` architecture
 and checks the executable, the Swift menu app and their linked libraries.
-It verifies the extracted bundle signature and local profile discovery,
+It verifies the extracted bundle signature and local session status,
 then starts the extracted binary in demo mode
-and with an empty profile, checks MCP discovery and verifies clean shutdown
+and with an empty session, checks MCP discovery and verifies clean shutdown
 without a login. See the [roadmap](ROADMAP.md) and [implementation plan](MCP-PLAN.md)
 for current limitations.
 

@@ -20,6 +20,11 @@ The server uses Teams Web in a dedicated browser profile. It needs no separate
 Entra application registration. The organization can still restrict sign-in,
 session lifetime or individual operations.
 
+Each installation supports one Teams account and one live stdio connection.
+Different Macs can use the same commands and keep their own sign-in and grants.
+On one Mac, clients running under the same macOS user share the same session
+and grants. Disconnect one client before connecting another.
+
 1. Configure your MCP client to start the server. In clients supporting
    `mcpServers`, replace the command below with the absolute path to the binary.
 
@@ -28,7 +33,7 @@ session lifetime or individual operations.
      "mcpServers": {
        "teams": {
          "command": "/absolute/path/to/teams-mcp",
-         "args": ["stdio", "--profile", "work"]
+         "args": ["stdio"]
        }
      }
    }
@@ -39,13 +44,13 @@ session lifetime or individual operations.
    command to grant access to your own notes only.
 
    ```sh
-   teams-mcp login --profile work --allow-chat 48:notes
+   teams-mcp login --allow-chat 48:notes
    ```
 
    The first login defaults to Chrome. For Chromium, Edge or Brave, add
    `--browser chromium`, `--browser edge` or `--browser brave` to this command.
    The server looks for the selected app in `/Applications` and then
-   `~/Applications`. The profile remembers the browser.
+   `~/Applications`. The server remembers the browser.
 
    Complete sign-in and any MFA in the browser within five minutes. Keep the
    window open until the command reports success. Never provide a password,
@@ -62,43 +67,52 @@ before connecting the client. That closes the browser after verification.
 If the session survives closing, the first permitted online request resumes it
 silently. Otherwise run `login` again with the client connected.
 
+## Upgrading from named profiles
+
+Stop the old connections and quit the old menu before upgrading both the app
+and CLI. The only session the server uses is the previous `work` session. Its
+browser data, settings, grants and operation journal stay in place. If you
+never used `work`, the server starts signed out. Files for other names stay
+on disk. The server never scans, combines, migrates or deletes them.
+
+Remove `--profile` and its value from client arguments and owner commands.
+Old commands fail before taking any action. Only reconnect clients that should
+have access to this account and its existing grants. To switch accounts, first
+finish any pending writes, then [log out locally](#change-access-or-log-out)
+and sign in again. Local logout deletes the current session and its journal.
+
+`teams-mcp status` now returns a single JSON object, for example
+`{"server":"inactive","state":"login_required"}`. The MCP tool
+`session_status` no longer includes a `profile` field.
+
 ## Menu bar
 
 On macOS 14 or later, move `Teams MCP.app` to Applications and open it.
 Click the speech bubbles in the menu bar. The panel uses English.
 Microsoft controls the language of its sign-in page. The app has no Dock window or chat
-history. The MCP client still starts `teams-mcp stdio --profile work`.
+history. The MCP client still starts `teams-mcp stdio`.
 You can point it at `/Applications/Teams MCP.app/Contents/MacOS/teams-mcp`.
 Update the app and any separately installed server together.
 
-Choose a profile in the header when several exist. The app suggests `work`
-before the first connection. The demo has no profile and does not appear here.
+The menu monitors the live server. The offline demo runs independently.
 
 | Control | Effect |
 |---|---|
-| MCP Server | An active server answered on the selected profile's private owner socket. A saved profile or a stale socket alone cannot set this flag. |
-| Microsoft Teams | Shows the last known session state and verification time when available. A saved profile starts unverified. |
+| MCP Server | Active means the server answered on its private local socket. It can be active before a client completes the MCP handshake. |
+| Microsoft Teams | Shows the last known session state and verification time when available. A saved session starts unverified. |
 | Refresh | Read local status only. The panel also refreshes on opening and every five seconds while visible. |
-| Check Session | Verify the account and organization with Microsoft on demand. An idle profile briefly opens its isolated browser in headless mode. |
-| Sign In… | Open the Microsoft sign-in flow in the profile's browser. New profiles use Chrome and start with no chat or channel grants. Reauthentication keeps existing grants. |
-| Quit Teams MCP | Stop only the selected server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
+| Check Session | Verify the account and organization with Microsoft on demand. When the server is inactive, the check briefly runs the isolated browser in headless mode. |
+| Sign In… | Open Microsoft sign-in in the browser. The first sign-in uses Chrome by default and grants no conversation access. Reauthentication keeps existing grants. |
+| Quit Teams MCP | Stop the server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
 
-Stopping preserves local profile data, stored grants and the operation journal.
+Stopping preserves the saved session, stored grants and the operation journal.
 Temporary grants and pending reviews end with the process. Microsoft may
 require another sign-in after the browser closes. Let writes finish before
 quitting. After an interrupted write, check its operation status before retrying.
 
-The terminal equivalents are `teams-mcp status` (local JSON, optionally filtered
-by `--profile work`), `teams-mcp verify --profile work`, `teams-mcp login --profile work`
-and `teams-mcp stop --profile work`. These commands run outside the MCP tool list.
-The panel never displays account identifiers, grants, proposals or messages.
-
-For a custom profile directory, start the menu with the same `TEAMS_MCP_HOME`
-as the client. A Finder launch does not inherit your shell configuration.
-
-```sh
-TEAMS_MCP_HOME="/absolute/private/directory" "/Applications/Teams MCP.app/Contents/MacOS/TeamsMCPMenu"
-```
+The terminal equivalents are `teams-mcp status` (local JSON), `teams-mcp verify`,
+`teams-mcp login` and `teams-mcp stop`. These commands run outside the MCP tool
+list. The panel never displays account identifiers, grants, proposals or messages.
 
 ## Live tools
 
@@ -149,7 +163,7 @@ channel. Use `schedule` to allow both reading and managing that conversation's
 scheduled messages. Every change goes through normal review by default.
 
 ```sh
-teams-mcp policy --profile work --conversation '19:example@thread.tacv2' --allow schedule
+teams-mcp policy --conversation '19:example@thread.tacv2' --allow schedule
 ```
 
 Call `schedule_message` with a future RFC 3339 instant, including the UTC
@@ -232,7 +246,7 @@ First allow the conversation. Grant only the operations you need, for example
 with your own notes as the destination.
 
 ```sh
-teams-mcp policy --profile work --conversation 48:notes --allow forward,upload,download
+teams-mcp policy --conversation 48:notes --allow forward,upload,download
 ```
 
 `forward_messages` requires read access to the source and `forward` on
@@ -291,12 +305,12 @@ journal omits file contents and signed transfer URLs.
 
 ### Saved messages, pins and thread following
 
-Enable the private saved list separately. It starts disabled even for profiles
-with access to all conversations. The command keeps your existing chat and
+Enable the private saved list separately. It starts disabled even when
+all conversations are allowed. The command keeps your existing chat and
 channel selection.
 
 ```sh
-teams-mcp access --profile work --allow-saved
+teams-mcp access --allow-saved
 ```
 
 Check `session_status.saved_access`. Use `--deny-saved` to revoke this read
@@ -321,12 +335,12 @@ from Teams. A follow request sets an explicit preference.
 
 ### Activity and notification targets
 
-Activity is off by default, including for profiles from earlier versions.
+Activity is off by default.
 After granting access to the relevant chats or channels, enable Activity for
 that scope with the following command.
 
 ```sh
-teams-mcp access --profile work --allow-activity
+teams-mcp access --allow-activity
 ```
 
 Use `--allow-general-activity` instead to also allow unlinked app, team and
@@ -408,7 +422,7 @@ alone does not establish that a message in the selected conversation was lost.
   Limits range from 1 to 50. The defaults are 50 for directories, 30 for
   history and 25 for recent messages, Activity and search. `before_message_id` sets
   an exclusive starting point for history.
-- Cursors are opaque and local to the current process, profile and grants.
+- Cursors are opaque and local to the current process, session and grants.
   They expire after 15 minutes or earlier on eviction, a change of access or
   session, or invalidation of buffered content. The server keeps up to 48
   cursors with a combined estimated budget of 16 MiB. On `cursor_expired`,
@@ -459,11 +473,11 @@ Sign in with the read grant for your own notes as above. From the same OS
 account, enable sending to those notes. No other write is enabled by this command.
 
 ```sh
-teams-mcp policy --profile work --conversation 48:notes --allow send
+teams-mcp policy --conversation 48:notes --allow send
 ```
 
 With the client connected, ask it to call `write_message`. This sample request
-will send a real note if you approve it on a live profile.
+will send a real note if you approve it on a live account.
 
 ```json
 {
@@ -477,7 +491,7 @@ The result contains `pending_review`, an `operation_id` and a deadline. Keep
 the MCP process running. In your own interactive terminal, run the next command.
 
 ```sh
-teams-mcp review --profile work
+teams-mcp review
 ```
 
 Check the account, recipients, conversation, thread, proposed text and files.
@@ -507,15 +521,15 @@ Proposals live in memory with a combined 48 MiB budget and a limit of 16.
 Temporary review exceptions end on disconnect, loss of the verified browser
 session or an access change. Unsent proposals expire without replay. The
 server keeps acknowledged writes and marks interrupted deliveries `unknown`.
-The profile-local SQLite ledger stores target and receipt IDs, times, states
+The local SQLite ledger stores target and receipt IDs, times, states
 and hashes of keys and parameters. It excludes text, file contents, images
 and credentials. Deduplication is
-scoped to the profile, account and organization for seven days, ending at
+scoped to this installation, account and organization for seven days, ending at
 `deduplicated_until` or earlier on logout. Old records are pruned on use.
 
 ### Choose permissions
 
-For conversation grants, use `policy --profile work --conversation ID --allow NAME`.
+For conversation grants, use `policy --conversation ID --allow NAME`.
 The owner must first grant read access to that exact chat or channel or its
 category. A comma-separated list enables several operations together. Each
 conversation requires its own write grants. Removing read access also revokes
@@ -547,7 +561,7 @@ top level. Use `conversation_id` and `message_id`. For channels also include
 `thread_root_id`, equal to `message_id` when targeting the root itself.
 An unavailable quote fails the request. A reply never becomes a new post.
 
-To save a personal note, first grant `teams-mcp policy --profile work
+To save a personal note, first grant `teams-mcp policy
 --conversation 48:notes --allow save`. Call `save_message` with the actual
 message ID and a fresh key. Use a new key with `unsave_message` for removal.
 The original message stays in Teams.
@@ -597,7 +611,7 @@ in the current process, specify 1 to 480 minutes. The next command would
 let any connected client send to your notes for 15 minutes without prompting.
 
 ```sh
-teams-mcp policy --profile work --conversation 48:notes --allow send --without-review --minutes 15
+teams-mcp policy --conversation 48:notes --allow send --without-review --minutes 15
 ```
 
 A new window replaces the earlier one. `--without-review --permanent` saves
@@ -605,77 +619,77 @@ the exception across restarts. Reissue `--allow send` without that flag to
 restore mandatory review. To remove permissions, use one of the commands below.
 
 ```sh
-teams-mcp policy --profile work --conversation 48:notes --deny send
-teams-mcp policy --profile work --deny-all
+teams-mcp policy --conversation 48:notes --deny send
+teams-mcp policy --deny-all
 ```
 
 `session_status` exposes grants and temporary exceptions. Owner commands are
 outside MCP. A client with the owner's shell or filesystem access shares that
-OS account's authority. Separate the client from the owner channel and profile
+OS account's authority. Separate the client from the owner channel and local session data
 if you rely on independent approval. Client-supplied names, session IDs and
 requests for an exception have no effect on authorization.
 
 ### Change access or log out
 
-New profiles have no grants. Existing profiles keep their previous grants.
+An initial sign-in grants no access unless you specify permissions.
 Each command replaces only the specified categories. Repeating `login` without
 grant options preserves all of them.
 For a selection, repeat `--allow-chat ID` or `--allow-channel ID` up to 100
 times per category. Replace the sample channel ID below with a real one.
 
 ```sh
-teams-mcp access --profile work --allow-chat 48:notes
-teams-mcp access --profile work --allow-channel '19:example@thread.tacv2'
-teams-mcp access --profile work --deny-channels
-teams-mcp access --profile work --deny-chats
+teams-mcp access --allow-chat 48:notes
+teams-mcp access --allow-channel '19:example@thread.tacv2'
+teams-mcp access --deny-channels
+teams-mcp access --deny-chats
 ```
 
 `--allow-all-chats` covers supported private, group and meeting chats.
 `--allow-all-channels` grants all supported channels visible to the account.
 Use these options only if the MCP client should see that full scope.
-Sign-in, changes of access and logout are terminal commands only. Other
-programs running as your OS user share that trust boundary.
+Use the terminal to change access or log out. You can also sign in from the
+menu. Other programs running as your OS user share that trust boundary.
 
 ```sh
-teams-mcp logout --profile work --confirm
+teams-mcp logout --confirm
 ```
 
-Logout revokes the grant, stops the browser and removes the selected profile's
-local settings, operation ledger and browser data. It leaves an empty lock file. Other profiles
-and Microsoft sessions in other apps are unaffected. If cleanup is interrupted,
-the next start retries it before allowing access.
+Logout revokes permissions, stops the browser and removes the local settings,
+operation ledger and browser data. It leaves an empty lock file. Microsoft
+sessions in other apps are unaffected. If cleanup is interrupted, the next
+start retries it before allowing access.
 
-### Profiles and troubleshooting
+### Session and troubleshooting
 
-- Choose a name of 1–32 lowercase ASCII letters, digits, underscores or hyphens,
-  starting with a letter. Each MCP client starts its own server process.
-  You can reuse `work` after the previous process exits. A second simultaneous
-  connection to the same profile gets `profile_in_use`. Use another profile
-  for concurrent clients. Each profile has its own sign-in and grants.
+- Each MCP client starts its own process. A second live process gets
+  `profile_in_use`. Disconnect the first client and wait for its process to
+  exit. If your client reconnects automatically, disable its connection first.
+  You can then use `teams-mcp stop` without signing out.
 - Chrome is the default. Select an installed browser at first login with
-  `--browser chrome`, `chromium`, `edge` or `brave`. Browser choice stays with
-  the profile. There is no automatic switch to another browser, account or
+  `--browser chrome`, `chromium`, `edge` or `brave`. The server remembers
+  your choice. There is no automatic switch to another browser, account or
   API. Firefox and guest organizations are outside this stage.
 - The default directory is `~/Library/Application Support/RustyTeamsMcp`.
-  To override it, set `TEAMS_MCP_HOME` to the same absolute, private directory
-  for the client, menu and terminal. Only the owner may access it. Treat it as
-  sensitive. The browser can store session and Teams Web data, and local
-  settings include account, organization and allowed chat and channel IDs.
+  If your installation overrides `TEAMS_MCP_HOME`, use the same private,
+  absolute data directory for the client, menu and terminal. Finder does not
+  inherit shell settings. Only the owner may access this directory. The browser
+  can store session and Teams Web data. Local settings include account,
+  organization and allowed chat and channel IDs.
 - Startup, tool discovery and `session_status` stay local. The server fetches
   pages on demand with no scheduled synchronization or persistent message
   database. The Teams Web page can still generate its own network traffic.
   The MCP client receives tool results and may retain them.
-- `unverified` means a saved profile awaits its first online check.
+- `unverified` means a saved session awaits its first online check.
   `browser_closed` indicates a lost browser connection. `browser_tab_unavailable`
   means the server could not find the Teams tab. Keep the sign-in window open
   through MFA and wait for confirmation in the terminal.
   For `login_required`, run the suggested command. If Teams may have received
-  a write, sign back in to the same profile and call `get_operation` with its
+  a write, sign back in to the same account and call `get_operation` with its
   `operation_id`. If the ID was lost, repeat the exact request with its
   original `idempotency_key` during the deduplication period. Logging out
   deletes the ledger, so check the destination before sending anything again
   if you have already logged out. A changed identity
-  (`identity_mismatch`) revokes conversation access and blocks the profile until local
+  (`identity_mismatch`) revokes conversation access and blocks the session until local
   logout. `identity_unverified` means the home account could not be established.
   For `access_denied`, check the local grant and the organization's permissions.
   `capability_unavailable` means the operation could not be completed through

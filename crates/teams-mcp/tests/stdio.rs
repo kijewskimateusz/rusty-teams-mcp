@@ -298,20 +298,19 @@ async fn raw_session() {
 
 #[tokio::test]
 async fn empty_input_is_a_clean_shutdown_and_demo_is_explicit() {
-    let output = timeout(TIMEOUT, server().wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    let missing_demo = Command::new(env!("CARGO_BIN_EXE_teams-mcp"))
-        .arg("stdio")
-        .output()
-        .await
-        .unwrap();
-    assert!(!missing_demo.status.success());
-    assert!(missing_demo.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&missing_demo.stderr).contains("--demo"));
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    for demo in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_teams-mcp"));
+        command.arg("stdio").env("TEAMS_MCP_HOME", &root);
+        if demo {
+            command.arg("--demo");
+        }
+        let output = timeout(TIMEOUT, command.output()).await.unwrap().unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        assert_eq!(root.exists(), !demo);
+    }
 }
 
 #[tokio::test]

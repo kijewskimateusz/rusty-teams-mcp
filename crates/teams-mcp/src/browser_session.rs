@@ -196,7 +196,7 @@ struct Fake(Arc<Mutex<Script>>);
 
 impl Fake {
     fn manager(&self, dir: &tempfile::TempDir) -> Arc<Manager> {
-        let profile = Profile::at(dir.path().join("profiles"), "work".into()).unwrap();
+        let profile = Profile::at(dir.path().join("data")).unwrap();
         let fake = self.clone();
         Manager::new(
             profile,

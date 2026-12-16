@@ -43,14 +43,12 @@ async fn interrupted() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-pub async fn run(name: String, command: Option<OwnerCommand>) -> error::Result<()> {
+pub async fn run(command: Option<OwnerCommand>) -> error::Result<()> {
     let checking = matches!(command, Some(OwnerCommand::Verify));
     let profile = if checking {
-        Profile::existing(Some(&name))?
-            .pop()
-            .ok_or(Failure::LoginRequired)?
+        Profile::existing()?.ok_or(Failure::LoginRequired)?
     } else {
-        Profile::open(name)?
+        Profile::open()?
     };
     let Some(lock) = profile.try_lock()? else {
         return match command {

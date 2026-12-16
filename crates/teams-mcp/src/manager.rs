@@ -219,7 +219,6 @@ impl Manager {
             Access::All => "all",
         };
         json!({
-            "profile": self.profile.name,
             "state": local.phase,
             "last_verified_at": local.last_verified,
             "browser": local.settings.browser,
@@ -233,7 +232,7 @@ impl Manager {
             "automatic_grants":automatic.map(|w|&w.grants),
             "listening":local.window.as_ref().is_some_and(|w|!w.stop.is_cancelled()),
             "last_error": local.failure,
-            "login_command": format!("teams-mcp login --profile {}", self.profile.name),
+            "login_command": "teams-mcp login",
         })
     }
 

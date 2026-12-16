@@ -127,13 +127,12 @@ pub fn validate_access(chats: &Access, channels: &Access) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Profile {
-    pub name: String,
     root: PathBuf,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct ProfileKey {
-    name: String,
+#[serde(deny_unknown_fields)]
+pub(crate) struct DirectoryKey {
     device: u64,
     directory: u64,
 }
@@ -199,71 +198,45 @@ impl Profile {
             .map(PathBuf::from)
             .unwrap_or_else(|| base.data_local_dir().join("RustyTeamsMcp"));
         if !root.is_absolute() {
-            return Err(Failure::InvalidProfile);
+            return Err(Failure::ProfileUnavailable);
         }
         Ok(root)
     }
 
-    pub fn open(name: String) -> Result<Self> {
-        Self::at(Self::root()?, name)
+    pub fn open() -> Result<Self> {
+        Self::at(Self::root()?)
     }
 
-    fn valid_name(name: &str) -> bool {
-        !name.is_empty()
-            && name.len() <= 32
-            && name.as_bytes()[0].is_ascii_lowercase()
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-    }
-
-    /// Discovery must never create a profile, take its lock or resume a logout.
-    pub fn existing(filter: Option<&str>) -> Result<Vec<Self>> {
-        if filter.is_some_and(|name| !Self::valid_name(name)) {
-            return Err(Failure::InvalidProfile);
-        }
+    /// Check only the installation's fixed lock. A status query must never
+    /// create files, enumerate previous accounts or finish an interrupted logout.
+    pub fn existing() -> Result<Option<Self>> {
         let root = Self::root()?;
-        let mut profiles = Vec::new();
         if !existing_private_dir(&root)? {
-            return Ok(profiles);
+            return Ok(None);
         }
-        let root = root.canonicalize()?;
-        for entry in fs::read_dir(&root)? {
-            let entry = entry?;
-            let file = entry.file_name();
-            if let Some(name) = file
-                .to_str()
-                .and_then(|s| s.strip_prefix("p-"))
-                .and_then(|s| s.strip_suffix(".lock"))
-                && Self::valid_name(name)
-                && filter.is_none_or(|wanted| wanted == name)
-                && entry.file_type()?.is_file()
-            {
-                profiles.push(Self {
-                    root: root.clone(),
-                    name: name.to_owned(),
-                });
-            }
+        let profile = Self {
+            root: root.canonicalize()?,
+        };
+        match profile.file("lock").symlink_metadata() {
+            Ok(meta) if meta.is_file() => Ok(Some(profile)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(Failure::ProfileUnavailable),
         }
-        profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(profiles)
     }
 
-    pub fn at(root: PathBuf, name: String) -> Result<Self> {
-        if !root.is_absolute() || !Self::valid_name(&name) {
-            return Err(Failure::InvalidProfile);
+    pub fn at(root: PathBuf) -> Result<Self> {
+        if !root.is_absolute() {
+            return Err(Failure::ProfileUnavailable);
         }
         private_dir(&root)?;
         Ok(Self {
-            name,
             root: root.canonicalize()?,
         })
     }
 
-    pub fn key(&self) -> Result<ProfileKey> {
+    pub fn key(&self) -> Result<DirectoryKey> {
         let meta = self.root.symlink_metadata()?;
-        Ok(ProfileKey {
-            name: self.name.clone(),
+        Ok(DirectoryKey {
             device: meta.dev(),
             directory: meta.ino(),
         })
@@ -297,7 +270,9 @@ impl Profile {
     }
 
     pub fn file(&self, extension: &str) -> PathBuf {
-        self.root.join(format!("p-{}.{}", self.name, extension))
+        // Keep the previous default files in place, including the Chromium
+        // directory, operation journal and stable lock inode.
+        self.root.join(format!("p-work.{extension}"))
     }
 
     /// Keep a stable lock inode outside the data removed by logout.

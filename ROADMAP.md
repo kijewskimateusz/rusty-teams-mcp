@@ -8,11 +8,12 @@ access limits and the behavior of each tool.
 
 ## First release
 
-- The workspace builds one server and supports an offline demo. The owner
-  manages access, review and logout through local commands.
+- Each installation uses [one Teams session](docs/decisions/0059-single-session.md)
+  and accepts one live stdio connection at a time. The owner manages access,
+  review and logout through local commands. The offline demo is independent.
 - The optional [macOS menu](crates/teams-mcp/README.md#menu-bar) shows local
   server and session status, offers explicit verification and sign-in, and
-  stops the selected server on quit. It has no conversation view.
+  stops the server on quit. It has no conversation view.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
 - Writes have separate grants, version checks where applicable, a review
@@ -62,7 +63,7 @@ A merge to `main` runs tests only.
 
 ## Later work
 
-Stage 12 is on hold. It covers guest organization profiles and Teams Free.
+Stage 12 is on hold. Guest organizations and Teams Free remain outside the pilot.
 
 ## Out of scope
 

@@ -1,4 +1,4 @@
-//! One SQLite ledger per locked profile. Only hashes, addresses, timestamps and
+//! One SQLite ledger for the local session. Only hashes, addresses, timestamps and
 //! receipts cross a restart. Text and image bytes live in the pending queue.
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -429,7 +429,7 @@ mod tests {
 
     fn fixture() -> (tempfile::TempDir, Profile, Settings, Queue) {
         let temp = tempfile::tempdir().unwrap();
-        let profile = Profile::at(temp.path().join("profiles"), "work".into()).unwrap();
+        let profile = Profile::at(temp.path().join("data")).unwrap();
         let settings = Settings {
             identity: Some(Identity {
                 user_id: "user".into(),
@@ -556,11 +556,11 @@ mod tests {
     }
 
     #[test]
-    fn bounded_queue_honours_retention_and_does_not_mix_profiles() {
+    fn bounded_queue_honours_retention_and_keeps_installations_isolated() {
         let (temp, _profile, settings, mut queue) = fixture();
-        let other_profile = Profile::at(temp.path().join("profiles"), "other".into()).unwrap();
+        let other_install = Profile::at(temp.path().join("other-install")).unwrap();
         let mut other = Queue::default();
-        other.open(&other_profile).unwrap();
+        other.open(&other_install).unwrap();
         let item = reserve(&mut queue, &settings, "first");
         assert!(matches!(
             other.get(&settings, &item.operation_id),

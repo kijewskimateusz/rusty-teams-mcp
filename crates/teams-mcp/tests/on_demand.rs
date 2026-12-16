@@ -22,14 +22,21 @@ async fn tools(server: &Server) -> Vec<String> {
 async fn initialize_discovery_and_status_do_not_open_a_browser() {
     timeout(Duration::from_secs(20), async {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("profiles");
+        let root = temp.path().join("data");
         let server = Server::start(&root).await;
         assert_eq!(tools(&server).await, ["get_me", "session_status"]);
         let status = server.call("session_status", json!({}), false).await;
         assert_eq!(status["state"], "login_required");
         assert!(status["last_verified_at"].is_null());
+        let tools = server.client.list_all_tools().await.unwrap();
+        let tool = tools.iter().find(|t| t.name == "session_status").unwrap();
+        let schema = tool.output_schema.as_ref().unwrap();
+        assert!(schema["properties"].get("profile").is_none());
+        for key in schema["required"].as_array().unwrap() {
+            assert!(status.get(key.as_str().unwrap()).is_some(), "{key}");
+        }
         let error = server.call("get_me", json!({}), true).await;
-        assert_eq!(error["login_command"], "teams-mcp login --profile work");
+        assert_eq!(error["login_command"], "teams-mcp login");
         for name in ["login", "logout", "access", "policy", "review", "approve"] {
             assert!(
                 server
@@ -51,7 +58,7 @@ async fn initialize_discovery_and_status_do_not_open_a_browser() {
 async fn changing_permissions_while_stdio_runs_is_local_and_changes_discovery() {
     timeout(Duration::from_secs(25), async {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("profiles");
+        let root = temp.path().join("data");
         Server::start(&root).await.close().await;
         let settings = json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
             "browser":"chrome","chats":"none","mismatch":false});
@@ -62,7 +69,7 @@ async fn changing_permissions_while_stdio_runs_is_local_and_changes_discovery() 
             "unverified"
         );
         let grant = cli(&root)
-            .args(["access", "--profile", "work", "--allow-chat", "48:notes"])
+            .args(["access", "--allow-chat", "48:notes"])
             .output()
             .await
             .unwrap();
@@ -103,7 +110,7 @@ async fn changing_permissions_while_stdio_runs_is_local_and_changes_discovery() 
             .await;
         assert_eq!(invalid["code"], "invalid_request");
         let revoke = cli(&root)
-            .args(["access", "--profile", "work", "--deny-chats"])
+            .args(["access", "--deny-chats"])
             .output()
             .await
             .unwrap();
@@ -129,7 +136,7 @@ async fn channel_grants_discovery_and_invalid_requests_are_entirely_local() {
 
 async fn check_channel_grants() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("profiles");
+    let root = temp.path().join("data");
     Server::start(&root).await.close().await;
     // An existing profile from before the channel grant must stay closed.
     let settings = json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
@@ -148,7 +155,7 @@ async fn check_channel_grants() {
     ] {
         assert!(
             !cli(&root)
-                .args(["access", "--profile", "work"])
+                .arg("access")
                 .args(flags)
                 .output()
                 .await
@@ -159,7 +166,7 @@ async fn check_channel_grants() {
     }
     let change = |args: Vec<&'static str>| {
         let mut command = cli(&root);
-        command.args(["access", "--profile", "work"]).args(args);
+        command.arg("access").args(args);
         async move { assert!(command.output().await.unwrap().status.success()) }
     };
     change(vec!["--allow-channel", channel, "--allow-chat", "48:notes"]).await;
@@ -387,7 +394,7 @@ async fn check_channel_grants() {
 async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface() {
     timeout(Duration::from_secs(30),async {
         let temp=tempfile::tempdir().unwrap();
-        let root=temp.path().join("profiles");
+        let root=temp.path().join("data");
         Server::start(&root).await.close().await;
         // A pre-write profile must never grant writes implicitly.
         let settings=json!({"identity":{"user_id":"example-a","tenant_id":"org-a"},
@@ -399,7 +406,7 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         assert_eq!(server.call("write_message",write("48:notes"),true).await["code"],"access_denied");
         let run=|cmd:&str,flags:Vec<&'static str>,success:bool|{
             let mut command=cli(&root);
-            command.args([cmd,"--profile","work"]).args(flags).stdin(std::process::Stdio::null());
+            command.arg(cmd).args(flags).stdin(std::process::Stdio::null());
             async move {
                 let out=command.output().await.unwrap();
                 assert_eq!(out.status.success(),success,"{out:?}");
