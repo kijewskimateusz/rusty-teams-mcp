@@ -1,7 +1,7 @@
 """Stage server sources or verify an Apple Silicon release (Python 3.11+)."""
 
 import argparse
-import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -9,14 +9,12 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
-import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
+from release_checks import ROOT, TARGET, VERSION, WORKSPACE, archive_name, check_cargo, sha256, verify_assets
+
 BINARY = "teams-mcp"
-TARGET = "aarch64-apple-darwin"
-WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
-VERSION = WORKSPACE["package"]["version"]
 
 
 def stage(destination):
@@ -88,11 +86,35 @@ def check_binary(binary):
             raise RuntimeError(f"Unbundled macOS dependency: {library}")
 
 
-def package(output):
+def create_archive(work, staging, version):
+    # A retry with the same files must produce the same bytes across runner users and clocks.
+    archive = work / archive_name(version)
+    with archive.open("wb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as tar:
+            for name in (BINARY, "LICENSE", "README.md"):
+                source = staging / name
+                entry = tarfile.TarInfo(f"{staging.name}/{name}")
+                entry.mode = 0o755 if name == BINARY else 0o644
+                entry.size = source.stat().st_size
+                with source.open("rb") as data:
+                    tar.addfile(entry, data)
+    return archive
+
+
+def check_cli(binary):
+    version = subprocess.check_output([binary, "--version"], text=True, timeout=30)
+    if version.strip() != f"{BINARY} {VERSION}":
+        raise RuntimeError("Unexpected teams-mcp --version in the archive")
+
+
+def package(output, expected_version=None):
     """Package the host build only. Smoke-test the extracted copy before publishing."""
     check_host()
-    name = f"teams-mcp-{VERSION}-{TARGET}"
+    check_cargo(VERSION if expected_version is None else expected_version)
+    name = archive_name(VERSION).removesuffix(".tar.gz")
     output.mkdir(parents=True, exist_ok=True)
+    if expected_version is not None and (output.is_symlink() or any(output.iterdir())):
+        raise ValueError("Release packaging requires a fresh output directory")
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         staging = work / name
@@ -104,23 +126,25 @@ def package(output):
         # Keep the installed guide self-contained, without source-tree links.
         guide, _, _ = guide.partition("\n## Test locally\n")
         (staging / "README.md").write_text(guide, encoding="utf-8")
-        archive = Path(shutil.make_archive(str(work / name), "gztar", work, name))
+        archive = create_archive(work, staging, VERSION)
         unpacked = work / "unpacked"
         shutil.unpack_archive(archive, unpacked)
         binary = unpacked / name / BINARY
         check_binary(binary)
+        check_cli(binary)
         home = work / "profile"
         smoke(binary, home, ["--demo"], {
             "list_chats", "list_channels", "read_messages", "recent_messages",
             "search_messages", "get_image",
         })
         smoke(binary, home, ["--profile", "smoke"], {"session_status", "get_me"})
-        with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = sha256(archive)
         shutil.copyfile(archive, output / archive.name)
         (output / (archive.name + ".sha256")).write_text(
             f"{digest}  {archive.name}\n", encoding="ascii", newline="\n",
         )
+        if expected_version is not None:
+            verify_assets(output, expected_version, digest)
         print(f"Verified {output / archive.name}")
 
 
@@ -128,8 +152,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, help="copy only server sources to a new directory")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    parser.add_argument("--expected-version", help="confirm the release version and require a clean output directory")
     options = parser.parse_args()
     if options.stage:
         stage(options.stage)
     else:
-        package(options.output)
+        package(options.output, options.expected_version)

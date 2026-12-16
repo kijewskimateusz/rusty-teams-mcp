@@ -52,9 +52,10 @@ access limits and the behavior of each tool.
 
 Each release packages the `aarch64-apple-darwin` executable, guide and license
 in one `.tar.gz` archive with a separate `.sha256` file. The
-[release plan](RELEASE-PLAN.md) proposes selecting a version and commit,
-reviewing generated notes and both files in a draft, then publishing on demand.
-A merge to `main` continues to run tests only.
+[manual workflow](.github/workflows/build.yml) tests the selected commit and
+previews release notes by default. A maintainer can prepare a verified draft,
+review the notes and both files, then [publish on demand](RELEASE-PLAN.md).
+A merge to `main` runs tests only.
 
 ## Later work
 

@@ -1,0 +1,11 @@
+{
+  "changelog": {
+    "categories": [
+      { "title": "Breaking changes", "labels": ["breaking", "breaking change", "breaking-change"] },
+      { "title": "New features", "labels": ["feature", "enhancement", "feat"] },
+      { "title": "Fixes", "labels": ["bug", "fix"] },
+      { "title": "Documentation", "labels": ["documentation", "docs"] },
+      { "title": "Other changes", "labels": ["*"] }
+    ]
+  }
+}

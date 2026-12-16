@@ -15,6 +15,7 @@ teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio and an i
 | Format | `cargo fmt -p <package>`, never `cargo fmt --all` |
 | Test a changed module | `cargo test --locked -p <package> <module>`. Use the name from the crate manifest. The package for `crates/core` is `teams-core`. |
 | Workspace and packaging checks | `scripts/test-teams-mcp.sh` with cached dependencies |
+| Test release automation offline | `python3 -B -m unittest discover -s scripts` |
 | Validate a native package | `cargo build --locked --release -p teams-mcp` followed by `python3 scripts/package-teams-mcp.py` |
 
 The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). Server CI runs on `macos-15`.
@@ -36,7 +37,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 | Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |
 | Microsoft APIs | `crates/graph/src/`, `crates/chatsvc/src/` and `docs/research/internal-endpoints.md` |
 | Shared models, message processing and storage | `crates/core/src/` and `crates/store/src/` |
-| Packaging | `scripts/package-teams-mcp.py`, `.github/workflows/build.yml` and `RELEASE-PLAN.md` |
+| Packaging and release drafts | `scripts/package-teams-mcp.py`, `scripts/prepare_release.py`, `.github/workflows/build.yml` and `RELEASE-PLAN.md` |
 
 ## Before the PR leaves draft
 

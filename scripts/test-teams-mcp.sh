@@ -7,7 +7,7 @@ if [[ "$(uname -sm)" != "Darwin arm64" || "$rust_host" != "aarch64-apple-darwin"
     echo "Server tests require macOS on Apple Silicon and native aarch64-apple-darwin Rust." >&2
     exit 1
 fi
-python3 -B "$root/scripts/test_package_teams_mcp.py"
+python3 -B -m unittest discover -s "$root/scripts" -p 'test_*.py'
 cd "${1:-$root}"
 export CARGO_NET_OFFLINE=true
 

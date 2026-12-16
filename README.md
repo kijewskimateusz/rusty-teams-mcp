@@ -118,11 +118,16 @@ It runs separately from the offline suite.
 
 ## Releases
 
-A merge into `main` runs [server tests](.github/workflows/test.yml) on `macos-15`.
-The [packaging workflow](.github/workflows/build.yml) publishes a GitHub Release
-when a `v*` tag is pushed. A manual run builds the archive and checksum for
-inspection. The [release plan](RELEASE-PLAN.md) proposes preparing a draft
-with release notes and both files for review before publication.
+Merges run [tests](.github/workflows/test.yml). To prepare a release, select
+[Prepare release](.github/workflows/build.yml) in Actions on protected `main`
+and enter the Cargo version without a `v` prefix. Leave `dry_run` checked
+to preview the notes and download the tested archive and checksum from Actions.
+
+Run it again with `dry_run` unchecked to create a draft at that run's commit.
+Check the revision, notes and both assets. After the summary says
+`Ready for manual review`, choose **Publish release** in GitHub Releases
+when you want to ship. Pushing a tag does not trigger a release.
+The [release guide](RELEASE-PLAN.md) covers retries and rollback.
 
 Based on [Rusty Teams](https://github.com/danieldaeschle/rusty-teams).
 Distributed under the [MIT license](LICENSE).

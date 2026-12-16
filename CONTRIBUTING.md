@@ -27,7 +27,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 - Fill in the template. The PR gate below checks it.
 - CI stages the server workspace and runs tests on macOS on Apple Silicon for every pull request.
 - Commit and PR title format: `type(scope): message`, with `type` one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`, `build`, a lowercase scope and no emoji.
-- GitHub uses PR titles in generated release notes. Describe the change from the user’s point of view, e.g. `fix(chat): keep replies in the selected thread`. See the [release plan](RELEASE-PLAN.md).
+- GitHub uses PR titles in generated release notes. Describe the change from the user’s point of view, e.g. `fix(chat): keep replies in the selected thread`. See the [release guide](RELEASE-PLAN.md).
 - Rebase on `main` instead of merging it in. Answer actionable review comments or say that you will not.
 
 ## When a PR is ready for review

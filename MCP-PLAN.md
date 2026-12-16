@@ -8,7 +8,7 @@ Plan dla forka `rusty-teams-mcp` z 15 grudnia 2026 r. Analiza wyjściowa dotyczy
 
 [Podłączenie klienta](#transport-i-podłączenie-klienta) · [Logowanie Microsoft](#logowanie-i-dane-profilu) · [Katalog narzędzi](#kontrakt-narzędzi-mcp) · [Zgody na zapisy](#zapisy-bez-panelu-aplikacji) · [Etapy wdrożenia](#kolejność-wdrożenia-i-warunki-odbioru)
 
-[Plan wydawania wersji](RELEASE-PLAN.md) opisuje proponowane ręczne przygotowanie i publikację wydania. Etap 12 pozostaje wstrzymany. Odsyłacze do usuniętych modułów aplikacji prowadzą do rewizji źródłowej Rusty Teams.
+[Instrukcja wydawania wersji](RELEASE-PLAN.md) opisuje ręczne uruchamianie [Prepare release](.github/workflows/build.yml), podgląd opisu, weryfikację szkicu i osobną publikację w GitHub Releases. Etap 12 pozostaje wstrzymany. Odsyłacze do usuniętych modułów aplikacji prowadzą do rewizji źródłowej Rusty Teams.
 
 ## Rekomendacja
 
