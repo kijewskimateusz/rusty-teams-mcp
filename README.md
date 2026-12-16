@@ -59,6 +59,10 @@ In a terminal under the same OS user, grant access only to your personal notes.
 teams-mcp login --profile work --allow-chat 48:notes
 ```
 
+On macOS and Linux, the first login uses Chrome by default. To choose another
+browser, add `--browser chromium`, `--browser edge` or `--browser brave` to that
+command. The profile remembers your choice. Windows uses WebView2.
+
 Complete sign-in in the Microsoft window. Leave it open until the command
 succeeds. Refresh the client's tool list and call `read_messages` with
 `{"conversation_id":"48:notes","limit":5}`. Ordinary reads leave read state alone.

@@ -42,6 +42,10 @@ session lifetime or individual operations.
    teams-mcp login --profile work --allow-chat 48:notes
    ```
 
+   On macOS and Linux, the first login defaults to Chrome. For Chromium, Edge
+   or Brave, add `--browser chromium`, `--browser edge` or `--browser brave`
+   to this command. The profile remembers the browser. Windows uses WebView2.
+
    Complete sign-in and any MFA in the browser within five minutes. Keep the
    window open until the command reports success. Never provide a password,
    authentication code, cookie or token to the MCP client.
