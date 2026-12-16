@@ -31,6 +31,8 @@ def build_menu(staging, version):
         *sources, "-o", executable,
     ], check=True)
     info = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": ["en"],
         "CFBundleIdentifier": "com.github.kijewskimateusz.teams-mcp",
         "CFBundleName": "Teams MCP",
         "CFBundleExecutable": MENU.name,

@@ -71,10 +71,10 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 try await model.stopSelected()
             } catch {
                 let alert = NSAlert()
-                alert.messageText = "Nie udało się potwierdzić zatrzymania serwera"
-                alert.informativeText = "Serwer tego profilu może nadal działać. Możesz zamknąć połączenie w kliencie MCP."
-                alert.addButton(withTitle: "Wróć")
-                alert.addButton(withTitle: "Zamknij tylko panel")
+                alert.messageText = "Couldn’t confirm server shutdown"
+                alert.informativeText = "The server may still be running. You can disconnect it from your MCP client."
+                alert.addButton(withTitle: "Go Back")
+                alert.addButton(withTitle: "Quit Menu Only")
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
             }
             NSApp.terminate(nil)

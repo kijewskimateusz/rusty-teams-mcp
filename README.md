@@ -94,7 +94,9 @@ If `wait_for_event` reports `resync_required`, refresh the indicated data even w
 an event arrived. Remote search can take longer than local search.
 
 Keep the browser profile private. Anyone able to run owner commands as your OS
-user can change the grants. Give separate clients different profile names.
+user can change the grants. Use `work` for one connection. Clients on separate
+Macs can use that same name. Two clients running at the same time under the
+same macOS account need separate profiles.
 To remove this profile, including its local session and operation journal, run
 
 ```sh

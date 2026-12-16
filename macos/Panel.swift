@@ -15,16 +15,16 @@ struct Panel: View {
                 Button {
                     Task { await model.refresh() }
                 } label: {
-                    Label("Odśwież", systemImage: "arrow.clockwise")
+                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("Odczytaj lokalny stan bez łączenia się z Microsoftem")
+                .help("Refresh local status without contacting Microsoft")
                 .keyboardShortcut("r")
                 .disabled(model.refreshing || model.busy != nil)
                 Spacer()
-                Button(model.stopping ? "Zatrzymuję…" : "Zakończ Teams MCP", action: quit)
-                    .help("Zatrzymaj serwer wybranego profilu i zamknij panel bez wylogowania")
+                Button(model.stopping ? "Stopping…" : "Quit Teams MCP", action: quit)
+                    .help("Stop the server for this profile and quit without signing out")
                     .keyboardShortcut("q")
                     .disabled(profile == nil)
             }
@@ -64,14 +64,14 @@ struct Panel: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 130, alignment: .trailing)
                 .disabled(model.busy != nil)
-                .accessibilityLabel("Wybierz profil")
+                .accessibilityLabel("Choose a profile")
             } else if let profile {
                 Label(profile.profile, systemImage: "person.crop.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help("Profil MCP · \(profile.profile)")
+                    .help("MCP profile · \(profile.profile)")
             }
         }
         .padding(.horizontal, 4)
@@ -80,13 +80,13 @@ struct Panel: View {
 
     private var serverCard: some View {
         let status: (String, Color, String) = switch profile?.server {
-        case .active: ("Aktywny", .green, "Lokalne połączenie przez stdio.")
-        case .inactive: ("Nieaktywny", .secondary, "Uruchom serwer w swoim kliencie MCP.")
-        case .unavailable: ("Brak odpowiedzi", .orange, "Nie udało się odczytać stanu profilu.")
-        case nil: ("Sprawdzam…", .secondary, "Odczytuję lokalny stan serwera.")
+        case .active: ("Active", .green, "Connected locally over stdio.")
+        case .inactive: ("Inactive", .secondary, "Start the server from your MCP client.")
+        case .unavailable: ("Unavailable", .orange, "Couldn’t read the local server status.")
+        case nil: ("Checking…", .secondary, "Reading local server status.")
         }
         return card {
-            row("Serwer MCP", status.0, status.1)
+            row("MCP Server", status.0, status.1)
             detail(status.2)
         }
     }
@@ -112,43 +112,43 @@ struct Panel: View {
     }
 
     private func actionButton(_ action: Action) -> some View {
-        Button(action == .login ? "Zaloguj się…" : "Sprawdź sesję") {
+        Button(action == .login ? "Sign In…" : "Check Session") {
             Task { await model.performAction(action) }
         }
-        .help(action == .login ? "Otwórz logowanie Microsoft w przeglądarce" :
-                "Połącz się z Microsoftem i sprawdź konto oraz organizację")
+        .help(action == .login ? "Open Microsoft sign-in in your browser" :
+                "Verify your account and organization with Microsoft")
     }
 
     private var session: (String, Color, String) {
         if model.busy == .login || profile?.state == .authenticating {
-            return ("Logowanie…", .blue, "Dokończ logowanie w przeglądarce.")
+            return ("Signing in…", .blue, "Finish signing in through your browser.")
         }
         if model.busy == .verify {
-            return ("Sprawdzam…", .blue, "Czekam na odpowiedź Microsoftu.")
+            return ("Checking…", .blue, "Waiting for Microsoft to respond.")
         }
         switch profile?.state {
         case .loginRequired:
-            return ("Brak sesji", .secondary, model.failedAction == .login ?
-                    "Logowanie nie powiodło się. Spróbuj ponownie." : "Zaloguj się w oknie przeglądarki.")
+            return ("Sign-in required", .secondary, model.failedAction == .login ?
+                    "Sign-in failed. Please try again." : "Sign in with Microsoft in your browser.")
         case .identityMismatch:
-            return ("Inne konto", .orange, "Konto lub organizacja nie pasuje do profilu.")
+            return ("Account mismatch", .orange, "The account or organization has changed.")
         case .offline:
-            return ("Brak połączenia", .orange, "Sprawdź połączenie z internetem.")
+            return ("Offline", .orange, "Check your internet connection.")
         case .degraded:
-            return ("Błąd sesji", .orange, "Nie udało się potwierdzić sesji Teams.")
+            return ("Session error", .orange, "Couldn’t verify your Teams session.")
         case .unverified, .ready:
             if model.failedAction != nil {
-                return ("Nie sprawdzono", .orange, "Nie udało się potwierdzić sesji Teams.")
+                return ("Unverified", .orange, "Couldn’t verify your Teams session.")
             }
             if let date = profile?.lastVerifiedAt ?? model.standaloneCheck {
-                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "pl_PL"))
+                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "en_GB"))
                     .day().month(.abbreviated).hour().minute())
-                return (profile?.state == .ready ? "Zalogowano" : "Potwierdzono",
-                        .green, "Ostatnia weryfikacja · \(timestamp)")
+                return (profile?.state == .ready ? "Signed in" : "Verified",
+                        .green, "Last verified · \(timestamp)")
             }
-            return ("Nie sprawdzono", .secondary, "Sprawdź sesję zapisaną w tym profilu.")
+            return ("Unverified", .secondary, "Check your saved Teams session.")
         default:
-            return ("Brak danych", .secondary, "Stan logowania jest niedostępny.")
+            return ("Unknown", .secondary, "Sign-in status is unavailable.")
         }
     }
 

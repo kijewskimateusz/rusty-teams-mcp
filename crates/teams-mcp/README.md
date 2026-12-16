@@ -65,7 +65,8 @@ silently. Otherwise run `login` again with the client connected.
 ## Menu bar
 
 On macOS 14 or later, move `Teams MCP.app` to Applications and open it.
-Click the speech bubbles in the menu bar. The app has no Dock window or chat
+Click the speech bubbles in the menu bar. The panel uses English.
+Microsoft controls the language of its sign-in page. The app has no Dock window or chat
 history. The MCP client still starts `teams-mcp stdio --profile work`.
 You can point it at `/Applications/Teams MCP.app/Contents/MacOS/teams-mcp`.
 Update the app and any separately installed server together.
@@ -75,12 +76,12 @@ before the first connection. The demo has no profile and does not appear here.
 
 | Control | Effect |
 |---|---|
-| Serwer MCP | An active server answered on the selected profile's private owner socket. A saved profile or a stale socket alone cannot set this flag. |
+| MCP Server | An active server answered on the selected profile's private owner socket. A saved profile or a stale socket alone cannot set this flag. |
 | Microsoft Teams | Shows the last known session state and verification time when available. A saved profile starts unverified. |
-| Odśwież | Read local status only. The panel also refreshes on opening and every five seconds while visible. |
-| Sprawdź sesję | Verify the account and organization with Microsoft on demand. An idle profile briefly opens its isolated browser in headless mode. |
-| Zaloguj się… | Open the Microsoft sign-in flow in the profile's browser. New profiles use Chrome and start with no chat or channel grants. Reauthentication keeps existing grants. |
-| Zakończ Teams MCP | Stop only the selected server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
+| Refresh | Read local status only. The panel also refreshes on opening and every five seconds while visible. |
+| Check Session | Verify the account and organization with Microsoft on demand. An idle profile briefly opens its isolated browser in headless mode. |
+| Sign In… | Open the Microsoft sign-in flow in the profile's browser. New profiles use Chrome and start with no chat or channel grants. Reauthentication keeps existing grants. |
+| Quit Teams MCP | Stop only the selected server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
 
 Stopping preserves local profile data, stored grants and the operation journal.
 Temporary grants and pending reviews end with the process. Microsoft may
@@ -647,8 +648,10 @@ the next start retries it before allowing access.
 ### Profiles and troubleshooting
 
 - Choose a name of 1–32 lowercase ASCII letters, digits, underscores or hyphens,
-  starting with a letter. One server owns each profile. A second gets
-  `profile_in_use`. Use a different name for another client.
+  starting with a letter. Each MCP client starts its own server process.
+  You can reuse `work` after the previous process exits. A second simultaneous
+  connection to the same profile gets `profile_in_use`. Use another profile
+  for concurrent clients. Each profile has its own sign-in and grants.
 - Chrome is the default. Select an installed browser at first login with
   `--browser chrome`, `chromium`, `edge` or `brave`. Browser choice stays with
   the profile. There is no automatic switch to another browser, account or

@@ -67,6 +67,8 @@ enum MenuTests {
             NSApp.setActivationPolicy(.accessory)
             for (name, data) in [
                 ("login", first), ("profiles", active), ("inactive", Data("[]".utf8)),
+                ("unverified", Data(#"[{"profile":"work","server":"inactive","state":"unverified"}]"#.utf8)),
+                ("mismatch", Data(#"[{"profile":"work","server":"active","state":"identity_mismatch"}]"#.utf8)),
                 ("active", Data(#"[{"profile":"work","server":"active","state":"ready","last_verified_at":1797424200}]"#.utf8))
             ] {
                 reply = data
