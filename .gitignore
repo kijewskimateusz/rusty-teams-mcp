@@ -1,19 +1,17 @@
 target/
+dist/
+/standalone/
+__pycache__/
+*.py[cod]
 .claude/
-# Local research under docs/; track design SoT and ADRs.
+.DS_Store
+result
+
+# Research stays local except for the reviewed endpoint inventory.
 docs/*
-!docs/design/
-docs/design/*
-!docs/design/islands/
-docs/design/islands/*
-!docs/design/islands/SPEC.md
 !docs/decisions/
 !docs/decisions/**
-!docs/agent-actions.md
 !docs/build-windows.md
 !docs/research/
 docs/research/*
 !docs/research/internal-endpoints.md
-dist/
-result
-.DS_Store
