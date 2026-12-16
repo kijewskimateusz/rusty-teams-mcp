@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Failure, Result};
 use crate::manager::{Manager, Phase, SessionStatus};
-use crate::profile::{OwnerCommand, Profile};
+use crate::profile::{OwnerCommand, Profile, ProfileKey};
 use crate::requests::Read;
 
 mod platform {
@@ -102,6 +102,11 @@ mod platform {
         {
             return Ok(None);
         }
+        match path.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_socket() && meta.nlink() == 1 => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            _ => return Err(Failure::ProfileUnavailable),
+        }
         let stream = match UnixStream::connect(path).await {
             Ok(stream) => stream,
             Err(error)
@@ -154,11 +159,24 @@ impl StopReply {
     }
 }
 
+async fn request(
+    stream: &mut tokio::net::UnixStream,
+    profile: &Profile,
+    command: &OwnerCommand,
+) -> Result<()> {
+    send(stream, &(profile.key()?, command)).await
+}
+
 async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Option<StopReply> {
-    let command = timeout(Duration::from_secs(3), receive::<OwnerCommand>(&mut stream))
-        .await
-        .ok()?
-        .ok()?;
+    let (key, command): (ProfileKey, OwnerCommand) =
+        timeout(Duration::from_secs(3), receive(&mut stream))
+            .await
+            .ok()?
+            .ok()?;
+    // A socket renamed onto another profile must never authorize its commands.
+    if key != manager.profile.key().ok()? {
+        return None;
+    }
     if matches!(command, OwnerCommand::Stop) {
         return Some(StopReply(stream));
     }
@@ -202,7 +220,7 @@ async fn respond(
 
 pub async fn forward(profile: &Profile, command: OwnerCommand) -> Result<()> {
     let mut stream = platform::connect(profile).await?;
-    send(&mut stream, &command).await?;
+    request(&mut stream, profile, &command).await?;
     timeout(Duration::from_secs(380), receive::<Result<()>>(&mut stream))
         .await
         .map_err(|_| Failure::OwnerUnavailable)??
@@ -225,11 +243,12 @@ pub struct ProfileStatus {
 
 pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
     let Some(mut stream) = platform::try_connect(profile).await? else {
+        profile.ensure_idle()?;
         return Ok(ServerStatus::Inactive {
             state: Phase::initial(&profile.read_settings()?),
         });
     };
-    send(&mut stream, &OwnerCommand::Status).await?;
+    request(&mut stream, profile, &OwnerCommand::Status).await?;
     Ok(ServerStatus::Active(receive(&mut stream).await?))
 }
 
@@ -263,9 +282,9 @@ pub async fn stop(name: &str) -> Result<()> {
     };
     timeout(Duration::from_secs(15), async {
         let Some(mut stream) = platform::try_connect(&profile).await? else {
-            return Ok(());
+            return profile.ensure_idle();
         };
-        send(&mut stream, &OwnerCommand::Stop).await?;
+        request(&mut stream, &profile, &OwnerCommand::Stop).await?;
         receive::<Result<()>>(&mut stream).await?
     })
     .await
@@ -295,7 +314,7 @@ pub(crate) async fn proposal_request<T: DeserializeOwned>(
     command: &OwnerCommand,
 ) -> Result<T> {
     let mut stream = platform::connect(profile).await?;
-    send(&mut stream, command).await?;
+    request(&mut stream, profile, command).await?;
     timeout(Duration::from_secs(380), receive::<Result<T>>(&mut stream))
         .await
         .map_err(|_| Failure::OwnerUnavailable)??

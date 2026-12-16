@@ -83,7 +83,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         updates?.cancel()
-        helper.cancelHelpers()
+        helper.cancelHelper()
         if let item { NSStatusBar.system.removeStatusItem(item) }
     }
 }

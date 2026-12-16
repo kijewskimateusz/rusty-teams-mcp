@@ -96,20 +96,27 @@ struct Panel: View {
         return card {
             row("Microsoft Teams", status.0, status.1)
             detail(status.2)
-            if let action = model.busy ?? model.action {
+            if let action = model.busy ?? profile?.action {
                 HStack {
                     Spacer()
-                    Button(action == .login ? "Zaloguj się…" : "Sprawdź sesję") {
-                        Task { await model.performAction() }
+                    if model.offerSignIn {
+                        actionButton(.login)
                     }
-                    .help(action == .login ? "Otwórz logowanie Microsoft w przeglądarce" :
-                            "Połącz się z Microsoftem i sprawdź konto oraz organizację")
-                    .controlSize(.small)
-                    .disabled(model.busy != nil || model.refreshing)
+                    actionButton(action)
                 }
+                .controlSize(.small)
+                .disabled(model.busy != nil || model.refreshing)
                 .padding(.top, 2)
             }
         }
+    }
+
+    private func actionButton(_ action: Action) -> some View {
+        Button(action == .login ? "Zaloguj się…" : "Sprawdź sesję") {
+            Task { await model.performAction(action) }
+        }
+        .help(action == .login ? "Otwórz logowanie Microsoft w przeglądarce" :
+                "Połącz się z Microsoftem i sprawdź konto oraz organizację")
     }
 
     private var session: (String, Color, String) {
@@ -121,7 +128,7 @@ struct Panel: View {
         }
         switch profile?.state {
         case .loginRequired:
-            return ("Brak sesji", .secondary, model.actionFailed ?
+            return ("Brak sesji", .secondary, model.failedAction == .login ?
                     "Logowanie nie powiodło się. Spróbuj ponownie." : "Zaloguj się w oknie przeglądarki.")
         case .identityMismatch:
             return ("Inne konto", .orange, "Konto lub organizacja nie pasuje do profilu.")
@@ -129,21 +136,15 @@ struct Panel: View {
             return ("Brak połączenia", .orange, "Sprawdź połączenie z internetem.")
         case .degraded:
             return ("Błąd sesji", .orange, "Nie udało się potwierdzić sesji Teams.")
-        case .ready where !model.actionFailed:
-            if let date = profile?.lastVerifiedAt {
-                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "pl_PL"))
-                    .day().month(.abbreviated).hour().minute())
-                return ("Zalogowano", .green, "Ostatnia weryfikacja · \(timestamp)")
-            }
-            fallthrough
         case .unverified, .ready:
-            if model.actionFailed {
+            if model.failedAction != nil {
                 return ("Nie sprawdzono", .orange, "Nie udało się potwierdzić sesji Teams.")
             }
-            if let date = model.standaloneCheck {
+            if let date = profile?.lastVerifiedAt ?? model.standaloneCheck {
                 let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "pl_PL"))
                     .day().month(.abbreviated).hour().minute())
-                return ("Potwierdzono", .green, "Ostatnia weryfikacja · \(timestamp)")
+                return (profile?.state == .ready ? "Zalogowano" : "Potwierdzono",
+                        .green, "Ostatnia weryfikacja · \(timestamp)")
             }
             return ("Nie sprawdzono", .secondary, "Sprawdź sesję zapisaną w tym profilu.")
         default:

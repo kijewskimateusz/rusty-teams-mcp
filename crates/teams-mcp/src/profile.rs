@@ -1,5 +1,6 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -130,6 +131,13 @@ pub struct Profile {
     root: PathBuf,
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ProfileKey {
+    name: String,
+    device: u64,
+    directory: u64,
+}
+
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
@@ -219,6 +227,7 @@ impl Profile {
         if !existing_private_dir(&root)? {
             return Ok(profiles);
         }
+        let root = root.canonicalize()?;
         for entry in fs::read_dir(&root)? {
             let entry = entry?;
             let file = entry.file_name();
@@ -245,7 +254,46 @@ impl Profile {
             return Err(Failure::InvalidProfile);
         }
         private_dir(&root)?;
-        Ok(Self { name, root })
+        Ok(Self {
+            name,
+            root: root.canonicalize()?,
+        })
+    }
+
+    pub fn key(&self) -> Result<ProfileKey> {
+        let meta = self.root.symlink_metadata()?;
+        Ok(ProfileKey {
+            name: self.name.clone(),
+            device: meta.dev(),
+            directory: meta.ino(),
+        })
+    }
+
+    /// A missing socket does not prove that the profile is idle. Query the
+    /// existing lock without taking a competing lock during server startup.
+    pub fn ensure_idle(&self) -> Result<()> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.file("lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(Failure::ProfileUnavailable);
+        }
+        let mut query = libc::flock {
+            l_type: libc::F_WRLCK as _,
+            l_whence: libc::SEEK_SET as _,
+            l_start: 0,
+            l_len: 0,
+            l_pid: 0,
+        };
+        // SAFETY: the file is open and query is a writable flock for F_GETLK.
+        // On macOS an exclusive flock is reported with l_pid = -1.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut query) } == -1
+            || query.l_type != libc::F_UNLCK as libc::c_short
+        {
+            return Err(Failure::OwnerUnavailable);
+        }
+        Ok(())
     }
 
     pub fn file(&self, extension: &str) -> PathBuf {

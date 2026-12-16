@@ -44,13 +44,19 @@ struct Profile: Decodable, Equatable {
 @MainActor
 final class Helper {
     private let executable: URL
-    private var running = Set<Process>()
+    private var running: (process: Process, task: Task<Data, Error>)?
 
     init(executable: URL) {
         self.executable = executable
     }
 
     func run(_ arguments: [String]) async throws -> Data {
+        // A standalone verification or login may own the lock. Let our helper
+        // release it before the stop command checks for the stdio owner.
+        if arguments.first == "stop", let running {
+            cancelHelper()
+            _ = try? await running.task.value
+        }
         let process = Process()
         let pipe = Pipe()
         process.executableURL = executable
@@ -59,19 +65,20 @@ final class Helper {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         try process.run()
-        running.insert(process)
-        defer { running.remove(process) }
-        let result = try await Task.detached {
+        let task = Task.detached {
             let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
             process.waitUntilExit()
             return data
-        }.value
+        }
+        running = (process, task)
+        defer { if running?.process === process { running = nil } }
+        let result = try await task.value
         guard process.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
         return result
     }
 
-    func cancelHelpers() {
-        for process in running where process.isRunning { process.terminate() }
+    func cancelHelper() {
+        if let process = running?.process, process.isRunning { process.terminate() }
     }
 }
 
@@ -81,7 +88,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var selection: String?
     @Published private(set) var busy: Action?
     @Published private(set) var refreshing = false
-    @Published private(set) var actionFailed = false
+    @Published private(set) var failedAction: Action?
     @Published private(set) var standaloneCheck: Date?
     @Published private(set) var stopping = false
     private let request: ([String]) async throws -> Data
@@ -96,17 +103,14 @@ final class MenuModel: ObservableObject {
             ?? profiles.first
     }
 
-    var action: Action? {
-        if actionFailed, current?.server == .inactive, current?.state == .unverified {
-            return .login
-        }
-        return current?.action
+    var offerSignIn: Bool {
+        failedAction != nil && current?.server == .inactive && current?.state == .unverified
     }
 
     func select(_ name: String) {
         guard busy == nil, !stopping else { return }
         selection = name
-        actionFailed = false
+        failedAction = nil
         standaloneCheck = nil
     }
 
@@ -120,22 +124,22 @@ final class MenuModel: ObservableObject {
             let previous = current
             profiles = values.isEmpty ? [.empty] : values
             // Once shown, keep the target stable even if a different server starts.
-            selection = values.isEmpty ? nil : current?.profile
+            selection = current?.profile
             if previous != current {
-                actionFailed = false
+                failedAction = nil
                 standaloneCheck = nil
             }
         } catch {
             // A failed probe must not leave a previously green status on screen.
             guard !stopping else { return }
             standaloneCheck = nil
-            profiles = [Profile(profile: selection ?? "work", server: .unavailable,
+            profiles = [Profile(profile: selection ?? "—", server: .unavailable,
                                 state: nil, lastVerifiedAt: nil)]
         }
     }
 
-    func performAction() async {
-        guard let profile = current, let action,
+    func performAction(_ action: Action) async {
+        guard let profile = current, profile.action == action || (action == .login && offerSignIn),
               !refreshing, busy == nil, !stopping else { return }
         select(profile.profile)
         busy = action
@@ -149,14 +153,14 @@ final class MenuModel: ObservableObject {
         busy = nil
         await refresh()
         guard current?.profile == profile.profile else { return }
-        actionFailed = !succeeded
+        failedAction = succeeded ? nil : action
         if succeeded, current?.server == .inactive, current?.state == .unverified {
             standaloneCheck = Date()
         }
     }
 
     func stopSelected() async throws {
-        guard let selection, !stopping else { return }
+        guard let selection, !stopping else { throw CocoaError(.fileReadUnknown) }
         stopping = true
         defer { stopping = false }
         _ = try await request(["stop", "--profile", selection])

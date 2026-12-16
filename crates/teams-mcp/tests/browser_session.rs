@@ -107,6 +107,71 @@ async fn menu_stop_releases_only_the_selected_profile_and_keeps_sign_in_and_gran
 }
 
 #[tokio::test]
+async fn menu_commands_never_follow_a_redirected_socket_or_report_a_locked_profile_idle() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().join("profiles");
+    let other = Server::start_profile(&root, "other").await;
+    let other_socket = root.join("p-other.sock");
+    let work_socket = root.join("p-work.sock");
+    fs::write(root.join("p-work.lock"), "").unwrap();
+    std::os::unix::fs::symlink(&other_socket, &work_socket).unwrap();
+    for redirected in [false, true] {
+        if redirected {
+            fs::remove_file(&work_socket).unwrap();
+            fs::rename(&other_socket, &work_socket).unwrap();
+        }
+        let report = status(&root).await;
+        assert_eq!(report[1]["server"], "unavailable");
+        if redirected {
+            assert_eq!(report[0]["server"], "unavailable");
+            let missing = cli(&root)
+                .args(["stop", "--profile", "other"])
+                .output()
+                .await
+                .unwrap();
+            assert!(!missing.status.success());
+        }
+        let stop = cli(&root)
+            .args(["stop", "--profile", "work"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!stop.status.success());
+        assert_eq!(
+            other.call("session_status", json!({}), false).await["profile"],
+            "other"
+        );
+    }
+    fs::rename(work_socket, other_socket).unwrap();
+    other.close().await;
+}
+
+#[tokio::test]
+async fn menu_and_server_agree_when_an_alias_crosses_the_unix_socket_path_limit() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let padding = 100 - temp.path().join("x/p-work.sock").as_os_str().len();
+    let root = temp.path().join("x".repeat(padding + 1));
+    let mut server = Server::start(&root).await;
+    let resolved = root.canonicalize().unwrap();
+    assert!(root.join("p-work.sock").as_os_str().len() <= 103);
+    assert!(resolved.join("p-work.sock").as_os_str().len() > 103);
+    assert_eq!(status(&resolved).await[0]["server"], "active");
+    let stop = cli(&resolved)
+        .args(["stop", "--profile", "work"])
+        .output()
+        .await
+        .unwrap();
+    assert!(stop.status.success());
+    assert!(
+        timeout(Duration::from_secs(5), server.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
 async fn menu_probe_rejects_an_unsafe_root_and_never_completes_pending_logout() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();

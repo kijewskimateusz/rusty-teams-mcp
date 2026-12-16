@@ -21,12 +21,14 @@ enum MenuTests {
         await model.refresh()
         try await model.stopSelected()
         precondition(calls == [["status"], ["status"], ["stop", "--profile", "home"]])
-        await model.performAction()
+        await model.performAction(.verify)
         precondition(calls.suffix(2) == [["verify", "--profile", "home"], ["status"]])
         precondition(model.standaloneCheck != nil)
         fail = true
-        await model.performAction()
-        precondition(model.standaloneCheck == nil && model.action == .login)
+        await model.performAction(.verify)
+        await model.refresh()
+        precondition(model.standaloneCheck == nil && model.offerSignIn)
+        precondition(model.current?.action == .verify && model.failedAction == .verify)
         do {
             try await model.stopSelected()
             preconditionFailure("An unconfirmed shutdown must reach the menu")
@@ -34,23 +36,27 @@ enum MenuTests {
             precondition(!model.stopping)
         }
         fail = false
+        await model.performAction(.verify)
+        precondition(model.standaloneCheck != nil && !model.offerSignIn)
         model.select("work")
-        await model.performAction()
+        await model.performAction(.verify)
         precondition(calls.suffix(2) == [["verify", "--profile", "work"], ["status"]])
         reply = first
         await model.refresh()
         precondition(model.current?.action == .login)
-        await model.performAction()
+        await model.performAction(.login)
         precondition(calls.suffix(2) == [["login", "--profile", "work"], ["status"]])
         reply = Data("[]".utf8)
         await model.refresh()
         precondition(model.current == .empty)
-        let count = calls.count
         try await model.stopSelected()
-        precondition(calls.count == count)
+        precondition(calls.last == ["stop", "--profile", "work"])
         reply = Data("malformed".utf8)
         await model.refresh()
         precondition(model.current?.server == .unavailable && model.current?.action == nil)
+        let failedDiscovery = MenuModel { _ in throw CocoaError(.fileReadUnknown) }
+        await failedDiscovery.refresh()
+        precondition(failedDiscovery.selection == nil && failedDiscovery.current?.server == .unavailable)
         for state in [Session.identityMismatch, .authenticating] {
             let item = Profile(profile: "work", server: .active, state: state, lastVerifiedAt: nil)
             precondition(item.action == nil)
