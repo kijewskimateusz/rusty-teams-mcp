@@ -10,9 +10,9 @@ Google Chrome (default), Chromium, Edge or Brave for interactive Teams Web sign-
 Download both files from Assets and verify them in the same directory.
 
 ```sh
-shasum -a 256 -c {archive}.sha256
-tar -xzf {archive}
-./{folder}/teams-mcp --version
+shasum -a 256 -c {archive}.sha256 &&
+  tar -xzf {archive} &&
+  ./{folder}/teams-mcp --version
 ```
 
 For a new installation, put the executable on your PATH and configure your MCP
@@ -28,7 +28,7 @@ Keep your profile. Logging out removes the profile and its permissions.
 ## Verification and limitations
 
 Offline tests include MCP discovery with demo data and an empty profile.
-This build does not sign in to a Teams account. Tenant policies apply.
+Release checks do not sign in to a Teams account. Tenant policies apply.
 Scheduled delivery still needs verification in a single-member test channel.
 The checksum verifies file integrity. This build has no Apple notarization.
 

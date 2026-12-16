@@ -1,8 +1,10 @@
 """Small Git histories for the first release, subsequent releases and RCs."""
 
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -81,6 +83,27 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("Fixes", text)
         self.assertIn("Documentation", text)
         self.assertNotIn("New features", text)
+
+    def test_instructions_stop_on_a_bad_checksum_or_extraction_error(self):
+        body = notes.generate(self.api, "1.0.0", self.server, None, self.fork)
+        commands = body.split("```sh\n", 1)[1].split("```", 1)[0]
+        archive = self.root / notes.archive_name("1.0.0")
+        checksum = Path(str(archive) + ".sha256")
+        stale = self.root / archive.name.removesuffix(".tar.gz") / "teams-mcp"
+        stale.parent.mkdir()
+        stale.write_text("#!/bin/sh\ntouch stale-executed\n")
+        stale.chmod(0o755)
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.addfile(tarfile.TarInfo("extraction-ran"))
+        for error in ("checksum", "extraction"):
+            if error == "extraction":
+                archive.write_bytes(b"corrupted archive")
+            digest = "0" * 64 if error == "checksum" else hashlib.sha256(archive.read_bytes()).hexdigest()
+            checksum.write_text(f"{digest}  {archive.name}\n")
+            result = subprocess.run(["sh", "-c", commands], cwd=self.root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.root / "extraction-ran").exists())
+            self.assertFalse((self.root / "stale-executed").exists())
 
     def test_stable_and_rc_share_reachable_stable_base_and_ignore_newer_main(self):
         self.git("tag", "-a", "v1.0.0", "-m", "stable")

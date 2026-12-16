@@ -80,6 +80,13 @@ def checked_draft(api, candidate, release_id, marker):
     return draft
 
 
+def mark_incomplete(api, candidate, release_id, marker):
+    # Listing or downloading assets may have taken long enough for a manual publication.
+    draft = checked_draft(api, candidate, release_id, marker)
+    if not draft["name"].startswith(INCOMPLETE):
+        api.rename(release_id, INCOMPLETE + draft["name"])
+
+
 def prepare(api, candidate, assets, summary):
     releases, existing = candidate.check_remote(api)
     previous, base = previous_release(releases, candidate.sha)
@@ -93,30 +100,29 @@ def prepare(api, candidate, assets, summary):
         summary.write(f"| `{item.name}` | {item.size} | `{item.digest}` |\n")
     if existing:
         draft = checked_draft(api, candidate, existing["id"], marker)
-        body = draft["body"]
-    else:
-        body = generate(api, candidate.version, candidate.sha, previous, base) + "\n" + marker
-    if candidate.dry_run:
-        summary.write("\n## Preview only\n\nNo write to tags or releases.\n\n" + body + "\n")
-        return
-
-    if not existing:
+    if not existing or candidate.dry_run:
+        # Step summaries can be public. Never copy private edits from a draft to Actions.
+        notes = generate(api, candidate.version, candidate.sha, previous, base)
+        if candidate.dry_run:
+            summary.write("\n## Preview only\n\nNo write to tags or releases.\n\n" + notes + "\n")
+            return
         # Note generation can take time. A tag or competing draft may have appeared.
         current_releases, other = candidate.check_remote(api)
         if other or previous_release(current_releases, candidate.sha) != (previous, base):
             raise ValueError("Release state changed during preparation. Start a new check")
-        draft = api.create_draft(candidate.tag, candidate.sha, INCOMPLETE + "teams-mcp " + candidate.tag, body)
+        draft = api.create_draft(candidate.tag, candidate.sha, INCOMPLETE + "teams-mcp " + candidate.tag,
+                                 notes + "\n" + marker)
     release_id = draft["id"]
     summary.write(f"\n[Review draft]({draft['html_url']}) · ID `{release_id}`\n")
     try:
-        draft = checked_draft(api, candidate, release_id, marker)
+        checked_draft(api, candidate, release_id, marker)
         missing = missing_assets(api, release_id, assets)
-        if missing and not draft["name"].startswith(INCOMPLETE):
-            api.rename(release_id, INCOMPLETE + draft["name"])
+        if missing:
+            mark_incomplete(api, candidate, release_id, marker)
         for asset in missing:
             checked_draft(api, candidate, release_id, marker)
             api.upload(release_id, asset)
-        if missing_assets(api, release_id, assets):
+        if missing and missing_assets(api, release_id, assets):
             raise ValueError("Incomplete set of uploaded files")
         draft = checked_draft(api, candidate, release_id, marker)
         if draft["name"].startswith(INCOMPLETE):
@@ -124,6 +130,12 @@ def prepare(api, candidate, assets, summary):
         final = checked_draft(api, candidate, release_id, marker)
         if final["name"].startswith(INCOMPLETE):
             raise ValueError("Draft still marked incomplete")
+        try:
+            if missing_assets(api, release_id, assets):
+                raise ValueError("An asset disappeared during verification")
+        except ValueError:
+            mark_incomplete(api, candidate, release_id, marker)
+            raise
     except Exception:
         summary.write("\n**Incomplete. Do not publish.** Check the upload and rerun the failed job.\n")
         raise

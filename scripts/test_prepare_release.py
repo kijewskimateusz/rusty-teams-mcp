@@ -115,6 +115,18 @@ class DraftTests(unittest.TestCase):
             self.assertIn(value, summary)
         self.assertEqual(self.api.writes, [])
 
+    def test_preview_never_includes_manual_draft_edits_in_a_public_summary(self):
+        self.prepare()
+        self.api.records[0]["body"] += "\nPrivate migration draft"
+        self.api.writes.clear()
+        self.candidate = workflow.Candidate("1.2.3", "a" * 40, True)
+        self.generate.return_value = "Fresh public preview"
+        summary = self.prepare()
+        self.assertIn("Fresh public preview", summary)
+        self.assertNotIn("Private migration draft", summary)
+        self.assertIn("Private migration draft", self.api.records[0]["body"])
+        self.assertEqual(self.api.writes, [])
+
     def test_rc_keeps_the_selected_commit_and_never_becomes_latest(self):
         self.candidate = workflow.Candidate("1.2.3-rc.1", "a" * 40, False)
         summary = self.prepare()
@@ -223,6 +235,34 @@ class DraftTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "published"):
                 self.prepare()
             upload.assert_called_once()
+
+    def test_publication_during_asset_lookup_prevents_renaming_a_published_release(self):
+        self.prepare()
+        self.api.files.pop()
+        self.api.writes.clear()
+
+        def publish(release_id):
+            self.api.records[0]["draft"] = False
+            return self.api.files
+
+        with patch.object(self.api, "assets", side_effect=publish):
+            with self.assertRaisesRegex(ValueError, "published"):
+                self.prepare()
+        self.assertEqual(self.api.writes, [])
+
+    def test_asset_loss_during_final_rename_restores_the_warning_and_blocks_readiness(self):
+        rename = self.api.rename
+
+        def remove_asset(release_id, name):
+            if not name.startswith(workflow.INCOMPLETE):
+                self.api.files.pop()
+            return rename(release_id, name)
+
+        with patch.object(self.api, "rename", side_effect=remove_asset):
+            with self.assertRaisesRegex(ValueError, "disappeared"):
+                self.prepare()
+        self.assertIn("INCOMPLETE", self.api.records[0]["name"])
+        self.assertNotIn("Ready for manual review", self.summary.getvalue())
 
     def test_a_missing_upload_acknowledgement_never_marks_a_draft_ready(self):
         with patch.object(self.api, "upload"):
