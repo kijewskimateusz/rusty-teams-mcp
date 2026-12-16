@@ -21,8 +21,13 @@ run `teams-mcp login --profile work --allow-chat 48:notes` in a terminal.
 Complete sign-in and MFA in the browser. Profiles start without conversation
 access. Writes require separate grants and owner review by default.
 
-To update, stop the client connection, keep a backup of the old executable and
-replace it at the configured path. Reconnect and check `session_status`.
+On macOS 14 or later, optionally move `Teams MCP.app` to Applications and open it.
+Use the menu bar icon to check server status, verify your Teams session or
+sign in. Quitting the menu stops the selected server without logging out.
+
+To update, stop the client connection, quit the menu and back up your installation.
+Replace the whole app and any separately installed executable with the new
+versions. Reconnect and check `session_status`.
 Keep your profile. Logging out removes the profile and its permissions.
 
 ## Verification and limitations

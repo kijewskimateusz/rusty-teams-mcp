@@ -27,7 +27,16 @@ shasum -a 256 -c teams-mcp-*-aarch64-apple-darwin.tar.gz.sha256
 
 If the check passes, extract the archive and put `teams-mcp` on your PATH.
 
-To install from a checkout, use the Xcode Command Line Tools and a native Rust
+Optionally move **Teams MCP.app** to Applications and open it on macOS 14 or
+later. Click the two speech bubbles in the menu bar to [check the server and
+Teams session](crates/teams-mcp/README.md#menu-bar). The app includes the same
+server at `/Applications/Teams MCP.app/Contents/MacOS/teams-mcp`. You can use
+that path in your MCP client. The build is ad hoc signed and has no Apple
+notarization.
+
+<img src="macos/Tests/menu-demo.png" alt="Teams MCP menu showing an active server, a verified session and the quit button with synthetic data" width="336">
+
+To install just the CLI from a checkout, use the Xcode Command Line Tools and a native Rust
 toolchain. The `host` line in `rustc -vV` should say `aarch64-apple-darwin`.
 
 ```sh
@@ -96,7 +105,8 @@ teams-mcp logout --profile work --confirm
 
 The eight crates in the [Cargo workspace](Cargo.toml) build one executable,
 `teams-mcp`. Use the native Rust toolchain above with rustfmt. The offline suite
-uses cached dependencies, Bash, Node.js and Python 3.11+ for the packaging tests.
+uses cached dependencies, Bash, Node.js and Python 3.11+. The menu tests and
+packager use the Swift compiler and macOS SDK from the Xcode Command Line Tools.
 
 ```sh
 cargo fetch --locked --target aarch64-apple-darwin
@@ -107,7 +117,9 @@ python3 scripts/package-teams-mcp.py
 
 Packaging produces a `.tar.gz` archive and a SHA-256 checksum under `dist/`.
 The script requires a Mach-O executable containing only the `arm64` architecture
-and checks its linked libraries. It starts the extracted binary in demo mode
+and checks the executable, the Swift menu app and their linked libraries.
+It verifies the extracted bundle signature and local profile discovery,
+then starts the extracted binary in demo mode
 and with an empty profile, checks MCP discovery and verifies clean shutdown
 without a login. See the [roadmap](ROADMAP.md) and [implementation plan](MCP-PLAN.md)
 for current limitations.

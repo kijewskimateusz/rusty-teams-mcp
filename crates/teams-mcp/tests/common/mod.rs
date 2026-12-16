@@ -20,8 +20,12 @@ pub fn cli(root: &Path) -> Command {
 
 impl Server {
     pub async fn start(root: &Path) -> Self {
+        Self::start_profile(root, "work").await
+    }
+
+    pub async fn start_profile(root: &Path, profile: &str) -> Self {
         let mut child = cli(root)
-            .args(["stdio", "--profile", "work"])
+            .args(["stdio", "--profile", profile])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

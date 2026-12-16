@@ -64,7 +64,7 @@ jobs:
           python-version: '3.13'
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release -p teams-mcp
-      - name: Test the packaged binary over stdio
+      - name: Verify the menu bar app and test the packaged server over stdio
         id: package
         run: |
           python3 scripts/package-teams-mcp.py --expected-version "$RELEASE_VERSION" --output "$RUNNER_TEMP/package"

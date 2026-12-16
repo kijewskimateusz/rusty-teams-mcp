@@ -100,6 +100,22 @@ impl Permissions {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print local server and sign-in states as JSON. Does not contact Microsoft.
+    Status {
+        /// Limit the result to one profile.
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Verify a Teams session online without returning account data.
+    Verify {
+        #[arg(long)]
+        profile: String,
+    },
+    /// Stop the selected stdio server without logging out or deleting the profile.
+    Stop {
+        #[arg(long)]
+        profile: String,
+    },
     /// Serve MCP requests over stdin and stdout.
     Stdio {
         /// Use synthetic, read-only data without signing in.
@@ -149,6 +165,17 @@ enum Command {
 
 async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (profile, command, success) = match command {
+        Command::Status { profile } => {
+            let profiles = teams_mcp::status(profile.as_deref()).await?;
+            println!("{}", serde_json::to_string(&profiles)?);
+            return Ok(());
+        }
+        Command::Verify { profile } => (
+            profile,
+            Some(OwnerCommand::Verify),
+            Some("Teams Web sign-in verified."),
+        ),
+        Command::Stop { profile } => return Ok(teams_mcp::stop(&profile).await?),
         Command::Stdio { demo: true, .. } => return teams_mcp::serve_demo().await,
         Command::Stdio { profile, .. } => (profile.ok_or(Failure::InvalidProfile)?, None, None),
         Command::Login {

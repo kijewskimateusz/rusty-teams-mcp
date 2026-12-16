@@ -114,10 +114,15 @@ class AssetTests(unittest.TestCase):
     def test_runner_timestamps_and_permissions_do_not_change_the_archive(self):
         stage = self.root / "teams-mcp"
         stage.mkdir()
-        for name in ("teams-mcp", "README.md", "LICENSE"):
-            (stage / name).write_bytes(b"fixture")
+        for name in ("teams-mcp", "README.md", "LICENSE", packager.MENU, packager.HELPER,
+                     packager.APP / "Contents/Info.plist", packager.APP / "Contents/_CodeSignature/CodeResources"):
+            file = stage / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"fixture")
         original = packager.create_archive(self.root, stage, "1.2.3").read_bytes()
-        for path in stage.iterdir():
+        for path in stage.rglob("*"):
+            if not path.is_file():
+                continue
             os.utime(path, times=(123456, 123456))
             path.chmod(0o644)
         self.assertEqual(original, packager.create_archive(self.root, stage, "1.2.3").read_bytes())

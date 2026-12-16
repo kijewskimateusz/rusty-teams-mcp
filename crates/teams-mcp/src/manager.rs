@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, WeakShared};
 use mcp::Access;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
@@ -26,9 +26,9 @@ use crate::profile::{
 use crate::requests::{self, Account, Cache, Read, Reader};
 use crate::web::{self, Host, Launch};
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Phase {
+pub(crate) enum Phase {
     Unverified,
     LoginRequired,
     Authenticating,
@@ -36,6 +36,26 @@ enum Phase {
     Degraded,
     Offline,
     IdentityMismatch,
+}
+
+impl Phase {
+    pub(crate) fn initial(settings: &Settings) -> Self {
+        if settings.mismatch {
+            Self::IdentityMismatch
+        } else if settings.identity.is_some() {
+            Self::Unverified
+        } else {
+            Self::LoginRequired
+        }
+    }
+}
+
+/// The menu never receives the account, conversation grants or review queue.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionStatus {
+    pub state: Phase,
+    pub last_verified_at: Option<i64>,
 }
 
 type Pending = WeakShared<BoxFuture<'static, Result<Value>>>;
@@ -54,16 +74,9 @@ struct Local {
 
 impl Local {
     fn new(settings: Settings) -> Self {
-        let phase = if settings.mismatch {
-            Phase::IdentityMismatch
-        } else if settings.identity.is_some() {
-            Phase::Unverified
-        } else {
-            Phase::LoginRequired
-        };
         Self {
+            phase: Phase::initial(&settings),
             settings,
-            phase,
             last_verified: None,
             failure: None,
             generation: CancellationToken::new(),
@@ -183,6 +196,18 @@ impl Manager {
             login_cancel: Mutex::new(None),
             tool_changes,
         }))
+    }
+
+    pub fn session_status(&self) -> SessionStatus {
+        let local = self.local.lock().unwrap();
+        SessionStatus {
+            state: if local.settings.identity.is_none() && local.phase != Phase::Authenticating {
+                Phase::LoginRequired
+            } else {
+                local.phase
+            },
+            last_verified_at: local.last_verified.map(|date| date.timestamp()),
+        }
     }
 
     pub fn status(&self) -> Value {
@@ -405,7 +430,10 @@ impl Manager {
         self.owner_command(command, cancelled, true).await
     }
 
-    pub async fn standalone(&self, command: OwnerCommand) -> Result<()> {
+    pub async fn standalone(self: &Arc<Self>, command: OwnerCommand) -> Result<()> {
+        if matches!(command, OwnerCommand::Verify) {
+            return self.read(Read::Me).await.map(|_| ());
+        }
         self.owner_command(command, CancellationToken::new(), false)
             .await
     }
@@ -554,7 +582,11 @@ impl Manager {
                 }
                 Ok(())
             }
-            OwnerCommand::Review | OwnerCommand::Decision { .. } => Err(Failure::OwnerUnavailable),
+            OwnerCommand::Status
+            | OwnerCommand::Verify
+            | OwnerCommand::Stop
+            | OwnerCommand::Review
+            | OwnerCommand::Decision { .. } => Err(Failure::OwnerUnavailable),
             OwnerCommand::Logout | OwnerCommand::Policy(_) | OwnerCommand::Access { .. } => {
                 unreachable!()
             }

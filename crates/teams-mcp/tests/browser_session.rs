@@ -7,6 +7,131 @@ use common::{Server, cli};
 use serde_json::json;
 use tokio::time::timeout;
 
+async fn status(root: &std::path::Path) -> serde_json::Value {
+    let output = cli(root).arg("status").output().await.unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn menu_status_tracks_stdio_without_opening_a_browser_or_creating_profiles() {
+    for folder in ["profiles", &"long-folder".repeat(12)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(folder);
+        assert_eq!(status(&root).await, json!([]));
+        let verify = || {
+            let mut command = cli(&root);
+            command.args(["verify", "--profile", "work"]);
+            command
+        };
+        assert!(!verify().output().await.unwrap().status.success());
+        assert!(!root.exists());
+
+        let server = Server::start(&root).await;
+        fs::write(root.join("p-INVALID.lock"), "").unwrap();
+        fs::write(root.join("p-other.lock"), "").unwrap();
+        fs::write(root.join("p-other.json"), r#"{"browser":"chrome","identity":{"user_id":"private","tenant_id":"private"},"chats":"none","mismatch":false}"#).unwrap();
+        let active = status(&root).await;
+        assert_eq!(
+            active,
+            json!([
+                {"profile":"other","server":"inactive","state":"unverified"},
+                {"profile":"work","server":"active","state":"login_required","last_verified_at":null}
+            ])
+        );
+        let checked = verify().output().await.unwrap();
+        assert!(!checked.status.success() && checked.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&checked.stderr).contains("login_required"));
+        assert!(!root.join("p-work.browser").exists());
+        assert_eq!(
+            server.call("session_status", json!({}), false).await["state"],
+            "login_required"
+        );
+        server.close().await;
+        assert_eq!(
+            status(&root).await[1],
+            json!({"profile":"work","server":"inactive","state":"login_required"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn menu_stop_releases_only_the_selected_profile_and_keeps_sign_in_and_grants() {
+    use std::os::unix::fs::DirBuilderExt;
+    timeout(Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("profiles");
+        let stop = || {
+            let mut command = cli(&root);
+            command.args(["stop", "--profile", "work"]);
+            command
+        };
+        assert!(stop().output().await.unwrap().status.success());
+        assert!(!root.exists());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let settings = json!({
+            "identity":{"user_id":"private", "tenant_id":"private"},
+            "browser":"chrome","chats":{"selected":["48:notes"]},"mismatch":false
+        })
+        .to_string();
+        fs::write(root.join("p-work.json"), &settings).unwrap();
+        fs::create_dir(root.join("p-work.browser")).unwrap();
+        let mut work = Server::start(&root).await;
+        let other = Server::start_profile(&root, "other").await;
+        let output = stop().output().await.unwrap();
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+        assert_eq!(
+            status(&root).await[1],
+            json!({"profile":"work","server":"inactive","state":"unverified"})
+        );
+        let restarted = Server::start(&root).await;
+        assert!(work.child.wait().await.unwrap().success());
+        assert_eq!(
+            restarted.call("session_status", json!({}), false).await["chat_access"],
+            "selected"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("p-work.json")).unwrap(),
+            settings
+        );
+        assert!(root.join("p-work.browser").is_dir());
+        assert_eq!(
+            other.call("session_status", json!({}), false).await["profile"],
+            "other"
+        );
+        restarted.close().await;
+        other.close().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn menu_probe_rejects_an_unsafe_root_and_never_completes_pending_logout() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profiles");
+    let mut server = Server::start(&root).await;
+    server.child.kill().await.unwrap();
+    assert_eq!(status(&root).await[0]["server"], "inactive");
+    fs::write(root.join("p-work.logout"), "").unwrap();
+    fs::create_dir(root.join("p-work.browser")).unwrap();
+    assert_eq!(status(&root).await[0]["server"], "unavailable");
+    let verify = cli(&root)
+        .args(["verify", "--profile", "work"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        !verify.status.success()
+            && String::from_utf8_lossy(&verify.stderr).contains("logout_pending")
+    );
+    assert!(root.join("p-work.logout").exists() && root.join("p-work.browser").exists());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let rejected = cli(&root).arg("status").output().await.unwrap();
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+}
+
 #[tokio::test]
 async fn only_the_owner_can_remove_a_single_profile_and_reuse_it_after_eof() {
     timeout(Duration::from_secs(25), async {
@@ -79,6 +204,10 @@ async fn invalid_profiles_and_conflicting_modes_do_not_create_browser_data() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("profiles");
     for args in [
+        vec!["status", "--profile", "../work"],
+        vec!["verify", "--profile", "../work"],
+        vec!["stop", "--profile", "../work"],
+        vec!["stop"],
         vec!["login", "--profile", "work", "--browser", "webview2"],
         vec!["stdio", "--profile", "../work"],
         vec!["stdio", "--profile", "Work"],

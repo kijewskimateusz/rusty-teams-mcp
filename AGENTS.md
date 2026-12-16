@@ -32,6 +32,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 
 | Change | Entry points |
 |---|---|
+| macOS menu bar and local status | `macos/`, `crates/teams-mcp/src/control.rs` and `scripts/package-teams-mcp.py` |
 | Commands, live tools and permissions | `crates/teams-mcp/src/` and `crates/teams-mcp/README.md` |
 | MCP stdio and demo | `crates/mcp/src/stdio.rs` and `crates/mcp/src/tools.rs` |
 | Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |

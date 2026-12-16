@@ -62,6 +62,43 @@ before connecting the client. That closes the browser after verification.
 If the session survives closing, the first permitted online request resumes it
 silently. Otherwise run `login` again with the client connected.
 
+## Menu bar
+
+On macOS 14 or later, move `Teams MCP.app` to Applications and open it.
+Click the speech bubbles in the menu bar. The app has no Dock window or chat
+history. The MCP client still starts `teams-mcp stdio --profile work`.
+You can point it at `/Applications/Teams MCP.app/Contents/MacOS/teams-mcp`.
+Update the app and any separately installed server together.
+
+Choose a profile in the header when several exist. The app suggests `work`
+before the first connection. The demo has no profile and does not appear here.
+
+| Control | Effect |
+|---|---|
+| Serwer MCP | An active server answered on the selected profile's private owner socket. A saved profile or a stale socket alone cannot set this flag. |
+| Microsoft Teams | Shows the last known session state and verification time when available. A saved profile starts unverified. |
+| Odśwież | Read local status only. The panel also refreshes on opening and every five seconds while visible. |
+| Sprawdź sesję | Verify the account and organization with Microsoft on demand. An idle profile briefly opens its isolated browser in headless mode. |
+| Zaloguj się… | Open the Microsoft sign-in flow in the profile's browser. New profiles use Chrome and start with no chat or channel grants. Reauthentication keeps existing grants. |
+| Zakończ Teams MCP | Stop only the selected server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
+
+Stopping preserves local profile data, stored grants and the operation journal.
+Temporary grants and pending reviews end with the process. Microsoft may
+require another sign-in after the browser closes. Let writes finish before
+quitting. After an interrupted write, check its operation status before retrying.
+
+The terminal equivalents are `teams-mcp status` (local JSON, optionally filtered
+by `--profile work`), `teams-mcp verify --profile work`, `teams-mcp login --profile work`
+and `teams-mcp stop --profile work`. These commands run outside the MCP tool list.
+The panel never displays account identifiers, grants, proposals or messages.
+
+For a custom profile directory, start the menu with the same `TEAMS_MCP_HOME`
+as the client. A Finder launch does not inherit your shell configuration.
+
+```sh
+TEAMS_MCP_HOME="/absolute/private/directory" "/Applications/Teams MCP.app/Contents/MacOS/TeamsMCPMenu"
+```
+
 ## Live tools
 
 The owner grants chat, channel, Activity and private saved-list access
@@ -618,7 +655,7 @@ the next start retries it before allowing access.
   API. Firefox and guest organizations are outside this stage.
 - The default directory is `~/Library/Application Support/RustyTeamsMcp`.
   To override it, set `TEAMS_MCP_HOME` to the same absolute, private directory
-  for both client and terminal. Only the owner may access it. Treat it as
+  for the client, menu and terminal. Only the owner may access it. Treat it as
   sensitive. The browser can store session and Teams Web data, and local
   settings include account, organization and allowed chat and channel IDs.
 - Startup, tool discovery and `session_status` stay local. The server fetches

@@ -612,6 +612,49 @@ async fn denials_and_service_errors_are_sanitized_without_an_api_fallback() {
 }
 
 #[tokio::test]
+async fn menu_verification_checks_identity_only_on_request_and_exposes_no_account_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.manager(&dir);
+    manager.standalone(login()).await.unwrap();
+    manager.shutdown().await.unwrap();
+    let idle = fake.manager(&dir);
+    idle.standalone(OwnerCommand::Verify).await.unwrap();
+    assert_eq!(idle.status()["state"], "ready");
+    idle.shutdown().await.unwrap();
+    assert_eq!(fake.0.lock().unwrap().launches, [true, false]);
+    let manager = fake.manager(&dir);
+    let listener = tokio::spawn(crate::control::serve(manager.clone()));
+    tokio::task::yield_now().await;
+    let before = fake.0.lock().unwrap().calls.len();
+    let snapshot = || async {
+        serde_json::to_value(crate::control::probe(&manager.profile).await.unwrap()).unwrap()
+    };
+    assert_eq!(
+        snapshot().await,
+        json!({"server":"active","state":"unverified","last_verified_at":null})
+    );
+    assert_eq!(fake.0.lock().unwrap().calls.len(), before);
+    crate::control::forward(&manager.profile, OwnerCommand::Verify)
+        .await
+        .unwrap();
+    let ready = snapshot().await;
+    assert_eq!(ready["state"], "ready");
+    assert!(ready["last_verified_at"].is_i64());
+    assert_eq!(ready.as_object().unwrap().len(), 3);
+    assert_eq!(fake.0.lock().unwrap().calls.len(), before + 2);
+    fake.0.lock().unwrap().changed_user = true;
+    assert_eq!(
+        crate::control::forward(&manager.profile, OwnerCommand::Verify).await,
+        Err(Failure::IdentityMismatch)
+    );
+    assert_eq!(snapshot().await["state"], "identity_mismatch");
+    assert_eq!(manager.status()["chat_access"], "none");
+    listener.abort();
+    manager.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn owner_socket_keeps_the_same_browser_for_session_only_login() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();

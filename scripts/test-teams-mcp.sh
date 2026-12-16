@@ -8,6 +8,12 @@ if [[ "$(uname -sm)" != "Darwin arm64" || "$rust_host" != "aarch64-apple-darwin"
     exit 1
 fi
 python3 -B -m unittest discover -s "$root/scripts" -p 'test_*.py'
+menu_temp="$(mktemp -d)"
+trap 'rm -rf "$menu_temp"' EXIT
+swift=(xcrun swiftc -target arm64-apple-macosx14.0 -parse-as-library)
+"${swift[@]}" -typecheck "$root"/macos/*.swift
+"${swift[@]}" "$root"/macos/{Status,Panel,Tests/MenuTests}.swift -o "$menu_temp/MenuTests"
+"$menu_temp/MenuTests"
 cd "${1:-$root}"
 export CARGO_NET_OFFLINE=true
 

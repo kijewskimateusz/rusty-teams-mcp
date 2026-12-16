@@ -10,6 +10,9 @@ access limits and the behavior of each tool.
 
 - The workspace builds one server and supports an offline demo. The owner
   manages access, review and logout through local commands.
+- The optional [macOS menu](crates/teams-mcp/README.md#menu-bar) shows local
+  server and session status, offers explicit verification and sign-in, and
+  stops the selected server on quit. It has no conversation view.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
 - Writes have separate grants, version checks where applicable, a review
@@ -50,7 +53,7 @@ access limits and the behavior of each tool.
 
 ## Distribution
 
-Each release packages the `aarch64-apple-darwin` executable, guide and license
+Each release packages the `aarch64-apple-darwin` executable, menu app, guide and license
 in one `.tar.gz` archive with a separate `.sha256` file. The
 [manual workflow](.github/workflows/build.yml) tests the selected commit and
 previews release notes by default. A maintainer can prepare a verified draft,

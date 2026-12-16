@@ -53,6 +53,9 @@ pub struct Settings {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum OwnerCommand {
+    Status,
+    Verify,
+    Stop,
     Login {
         browser: Option<BrowserChoice>,
         chats: Option<Access>,
@@ -132,7 +135,18 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
         .mode(0o700)
         .recursive(true)
         .create(path)?;
-    let meta = path.symlink_metadata()?;
+    if !existing_private_dir(path)? {
+        return Err(Failure::ProfileUnavailable);
+    }
+    Ok(())
+}
+
+pub(crate) fn existing_private_dir(path: &Path) -> Result<bool> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
     if !meta.is_dir() {
         return Err(Failure::ProfileUnavailable);
     }
@@ -140,7 +154,7 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
     if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(Failure::ProfileUnavailable);
     }
-    Ok(())
+    Ok(true)
 }
 
 // Chromium creates a symlink named SingletonLock containing hostname-pid.
@@ -171,23 +185,63 @@ pub fn browser_busy(directory: &Path) -> bool {
 }
 
 impl Profile {
-    pub fn open(name: String) -> Result<Self> {
+    fn root() -> Result<PathBuf> {
         let base = directories::BaseDirs::new().ok_or(Failure::ProfileUnavailable)?;
         let root = std::env::var_os("TEAMS_MCP_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| base.data_local_dir().join("RustyTeamsMcp"));
-        Self::at(root, name)
+        if !root.is_absolute() {
+            return Err(Failure::InvalidProfile);
+        }
+        Ok(root)
+    }
+
+    pub fn open(name: String) -> Result<Self> {
+        Self::at(Self::root()?, name)
+    }
+
+    fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 32
+            && name.as_bytes()[0].is_ascii_lowercase()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+    }
+
+    /// Discovery must never create a profile, take its lock or resume a logout.
+    pub fn existing(filter: Option<&str>) -> Result<Vec<Self>> {
+        if filter.is_some_and(|name| !Self::valid_name(name)) {
+            return Err(Failure::InvalidProfile);
+        }
+        let root = Self::root()?;
+        let mut profiles = Vec::new();
+        if !existing_private_dir(&root)? {
+            return Ok(profiles);
+        }
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            if let Some(name) = file
+                .to_str()
+                .and_then(|s| s.strip_prefix("p-"))
+                .and_then(|s| s.strip_suffix(".lock"))
+                && Self::valid_name(name)
+                && filter.is_none_or(|wanted| wanted == name)
+                && entry.file_type()?.is_file()
+            {
+                profiles.push(Self {
+                    root: root.clone(),
+                    name: name.to_owned(),
+                });
+            }
+        }
+        profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(profiles)
     }
 
     pub fn at(root: PathBuf, name: String) -> Result<Self> {
-        if !root.is_absolute()
-            || name.is_empty()
-            || name.len() > 32
-            || !name.as_bytes()[0].is_ascii_lowercase()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-        {
+        if !root.is_absolute() || !Self::valid_name(&name) {
             return Err(Failure::InvalidProfile);
         }
         private_dir(&root)?;
@@ -221,6 +275,13 @@ impl Profile {
         if self.logout_pending()? {
             self.finish_logout()?;
         }
+        self.read_settings()
+    }
+
+    pub fn read_settings(&self) -> Result<Settings> {
+        if self.logout_pending()? {
+            return Err(Failure::LogoutPending);
+        }
         let path = self.file("json");
         let meta = match path.symlink_metadata() {
             Ok(meta) => meta,
@@ -253,7 +314,7 @@ impl Profile {
         Ok(())
     }
 
-    fn logout_pending(&self) -> Result<bool> {
+    pub(crate) fn logout_pending(&self) -> Result<bool> {
         match self.file("logout").symlink_metadata() {
             Ok(meta) if meta.is_file() => Ok(true),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

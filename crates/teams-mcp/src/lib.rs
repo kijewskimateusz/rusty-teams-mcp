@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use mcp::Access;
 
-pub use control::review;
+pub use control::{review, status, stop};
 pub use error::Failure;
 use manager::Manager;
 pub use policy::{Permission, PolicyChange};
@@ -44,8 +44,15 @@ async fn interrupted() {
 }
 
 pub async fn run(name: String, command: Option<OwnerCommand>) -> error::Result<()> {
-    let profile = Profile::open(name)?;
-    let Some(_lock) = profile.try_lock()? else {
+    let checking = matches!(command, Some(OwnerCommand::Verify));
+    let profile = if checking {
+        Profile::existing(Some(&name))?
+            .pop()
+            .ok_or(Failure::LoginRequired)?
+    } else {
+        Profile::open(name)?
+    };
+    let Some(lock) = profile.try_lock()? else {
         return match command {
             Some(command) => control::forward(&profile, command).await,
             None => Err(Failure::ProfileInUse),
@@ -56,7 +63,11 @@ pub async fn run(name: String, command: Option<OwnerCommand>) -> error::Result<(
         profile.start_logout()?;
         return profile.finish_logout();
     }
+    if checking && profile.logout_pending()? {
+        return Err(Failure::LogoutPending);
+    }
     let manager = Manager::new(profile, Arc::new(web::launch))?;
+    let mut stop = None;
     let result = if let Some(command) = command {
         tokio::select! {
             result = manager.standalone(command) => result,
@@ -66,11 +77,16 @@ pub async fn run(name: String, command: Option<OwnerCommand>) -> error::Result<(
         let (input, output) = rmcp::transport::stdio();
         tokio::select! {
             biased;
-            result = control::serve(manager.clone()) => result,
+            result = control::serve(manager.clone()) => result.map(|reply| stop = Some(reply)),
             result = tools::LiveTools::run(manager.clone(),input,output) => result.map_err(|_| Failure::ProtocolError),
             _ = interrupted() => Ok(()),
         }
     };
-    manager.shutdown().await?;
+    let shutdown = manager.shutdown().await;
+    drop(lock);
+    if let Some(reply) = stop {
+        reply.finish(shutdown).await;
+    }
+    shutdown?;
     result
 }

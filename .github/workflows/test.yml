@@ -45,5 +45,5 @@ jobs:
       - name: Fetch locked dependencies
         working-directory: standalone
         run: cargo fetch --locked --target aarch64-apple-darwin
-      - name: Run offline tests without a profile or graphical session
+      - name: Run offline server and menu tests without a Teams account
         run: bash scripts/test-teams-mcp.sh standalone

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,49 @@ import tempfile
 from release_checks import ROOT, TARGET, VERSION, WORKSPACE, archive_name, check_cargo, sha256, verify_assets
 
 BINARY = "teams-mcp"
+APP = Path("Teams MCP.app")
+MENU = APP / "Contents/MacOS/TeamsMCPMenu"
+HELPER = MENU.with_name(BINARY)
+MINIMUM_OS = "14.0"
+
+
+def build_menu(staging, version):
+    executable = staging / MENU
+    executable.parent.mkdir(parents=True)
+    sources = sorted((ROOT / "macos").glob("*.swift"))
+    subprocess.run([
+        "xcrun", "swiftc", "-O", "-parse-as-library", "-target", f"arm64-apple-macosx{MINIMUM_OS}",
+        *sources, "-o", executable,
+    ], check=True)
+    info = {
+        "CFBundleIdentifier": "com.github.kijewskimateusz.teams-mcp",
+        "CFBundleName": "Teams MCP",
+        "CFBundleExecutable": MENU.name,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version.split("-")[0],
+        "CFBundleVersion": version.replace("-rc.", "b"),
+        "LSMinimumSystemVersion": MINIMUM_OS,
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+    }
+    (staging / APP / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    shutil.copyfile(staging / BINARY, staging / HELPER)
+    (staging / HELPER).chmod(0o755)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", staging / APP], check=True)
+
+
+def check_menu(folder, home):
+    check_binary(folder / MENU)
+    check_binary(folder / HELPER)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", folder / APP], check=True)
+    if sha256(folder / HELPER) != sha256(folder / BINARY):
+        raise RuntimeError("The menu helper must match the standalone server")
+    snapshot = subprocess.run(
+        [folder / HELPER, "status"], text=True, capture_output=True, timeout=10, check=True,
+        env={**os.environ, "TEAMS_MCP_HOME": str(home)},
+    )
+    if snapshot.stderr or json.loads(snapshot.stdout) != [] or home.exists():
+        raise RuntimeError("Menu discovery must leave an empty profile directory untouched")
 
 
 def stage(destination):
@@ -91,13 +135,20 @@ def create_archive(work, staging, version):
     archive = work / archive_name(version)
     with archive.open("wb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as tar:
-            for name in (BINARY, "LICENSE", "README.md"):
+            for name in (MENU, HELPER, APP / "Contents/Info.plist", APP / "Contents/_CodeSignature/CodeResources",
+                         "LICENSE", "README.md"):
                 source = staging / name
                 entry = tarfile.TarInfo(f"{staging.name}/{name}")
-                entry.mode = 0o755 if name == BINARY else 0o644
+                entry.mode = 0o755 if name in (MENU, HELPER) else 0o644
                 entry.size = source.stat().st_size
                 with source.open("rb") as data:
                     tar.addfile(entry, data)
+            # Keep the standalone CLI movable without storing a second copy in the download.
+            cli = tarfile.TarInfo(f"{staging.name}/{BINARY}")
+            cli.type = tarfile.LNKTYPE
+            cli.linkname = f"{staging.name}/{HELPER}"
+            cli.mode = 0o755
+            tar.addfile(cli)
     return archive
 
 
@@ -121,6 +172,7 @@ def package(output, expected_version=None):
         staging.mkdir()
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         shutil.copy2(target / "release" / BINARY, staging)
+        build_menu(staging, VERSION)
         shutil.copyfile(ROOT / "LICENSE", staging / "LICENSE")
         guide = (ROOT / "crates/teams-mcp/README.md").read_text(encoding="utf-8")
         # Keep the installed guide self-contained, without source-tree links.
@@ -131,6 +183,7 @@ def package(output, expected_version=None):
         shutil.unpack_archive(archive, unpacked)
         binary = unpacked / name / BINARY
         check_binary(binary)
+        check_menu(binary.parent, work / "empty")
         check_cli(binary)
         home = work / "profile"
         smoke(binary, home, ["--demo"], {

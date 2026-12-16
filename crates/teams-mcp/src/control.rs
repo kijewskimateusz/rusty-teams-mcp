@@ -10,8 +10,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Failure, Result};
-use crate::manager::Manager;
+use crate::manager::{Manager, Phase, SessionStatus};
 use crate::profile::{OwnerCommand, Profile};
+use crate::requests::Read;
 
 mod platform {
     use super::*;
@@ -44,7 +45,6 @@ mod platform {
             lock.dev(),
             lock.ino()
         ));
-        crate::profile::private_dir(&dir)?;
         Ok((dir.join("owner.sock"), Some(dir)))
     }
 
@@ -59,6 +59,9 @@ mod platform {
     impl Listener {
         pub fn bind(profile: &Profile) -> Result<Self> {
             let (path, short_dir) = address(profile)?;
+            if let Some(dir) = &short_dir {
+                crate::profile::private_dir(dir)?;
+            }
             if let Ok(meta) = path.symlink_metadata() {
                 if !meta.file_type().is_socket() {
                     return Err(Failure::ProfileUnavailable);
@@ -91,13 +94,32 @@ mod platform {
         }
     }
 
-    pub async fn connect(profile: &Profile) -> Result<UnixStream> {
-        let (path, _) = address(profile)?;
-        let stream = UnixStream::connect(path)
-            .await
-            .map_err(|_| Failure::OwnerUnavailable)?;
+    pub async fn try_connect(profile: &Profile) -> Result<Option<UnixStream>> {
+        use std::io::ErrorKind;
+        let (path, short_dir) = address(profile)?;
+        if let Some(dir) = short_dir
+            && !crate::profile::existing_private_dir(&dir)?
+        {
+            return Ok(None);
+        }
+        let stream = match UnixStream::connect(path).await {
+            Ok(stream) => stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(_) => return Err(Failure::OwnerUnavailable),
+        };
         same_user(&stream)?;
-        Ok(stream)
+        Ok(Some(stream))
+    }
+
+    pub async fn connect(profile: &Profile) -> Result<UnixStream> {
+        try_connect(profile).await?.ok_or(Failure::OwnerUnavailable)
     }
 }
 
@@ -123,14 +145,38 @@ async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> 
     serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRequest)
 }
 
-async fn handle(
-    mut stream: impl AsyncRead + AsyncWrite + Unpin,
-    manager: Arc<Manager>,
-) -> Result<()> {
-    let command = timeout(Duration::from_secs(3), receive(&mut stream))
+pub struct StopReply(tokio::net::UnixStream);
+
+impl StopReply {
+    /// Acknowledge only after the managed browser and the profile lock have been released.
+    pub async fn finish(mut self, result: Result<()>) {
+        let _ = send(&mut self.0, &result).await;
+    }
+}
+
+async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Option<StopReply> {
+    let command = timeout(Duration::from_secs(3), receive::<OwnerCommand>(&mut stream))
         .await
-        .map_err(|_| Failure::InvalidRequest)??;
+        .ok()?
+        .ok()?;
+    if matches!(command, OwnerCommand::Stop) {
+        return Some(StopReply(stream));
+    }
+    let _ = respond(stream, manager, command).await;
+    None
+}
+
+async fn respond(
+    mut stream: tokio::net::UnixStream,
+    manager: Arc<Manager>,
+    command: OwnerCommand,
+) -> Result<()> {
     match command {
+        OwnerCommand::Status => return send(&mut stream, &manager.session_status()).await,
+        OwnerCommand::Verify => {
+            let result = manager.read(Read::Me).await.map(|_| ());
+            return send(&mut stream, &result).await;
+        }
         OwnerCommand::Review => return send(&mut stream, &manager.review()).await,
         OwnerCommand::Decision {
             operation_id,
@@ -162,7 +208,71 @@ pub async fn forward(profile: &Profile, command: OwnerCommand) -> Result<()> {
         .map_err(|_| Failure::OwnerUnavailable)??
 }
 
-pub async fn serve(manager: Arc<Manager>) -> Result<()> {
+#[derive(Serialize)]
+#[serde(tag = "server", rename_all = "snake_case")]
+pub(crate) enum ServerStatus {
+    Active(SessionStatus),
+    Inactive { state: Phase },
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub struct ProfileStatus {
+    profile: String,
+    #[serde(flatten)]
+    server: ServerStatus,
+}
+
+pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
+    let Some(mut stream) = platform::try_connect(profile).await? else {
+        return Ok(ServerStatus::Inactive {
+            state: Phase::initial(&profile.read_settings()?),
+        });
+    };
+    send(&mut stream, &OwnerCommand::Status).await?;
+    Ok(ServerStatus::Active(receive(&mut stream).await?))
+}
+
+pub async fn status(name: Option<&str>) -> Result<Vec<ProfileStatus>> {
+    use futures_util::{StreamExt, stream};
+
+    let profiles = Profile::existing(name)?;
+    let mut results = stream::iter(profiles)
+        .map(|profile| async move {
+            let server = timeout(Duration::from_secs(2), probe(&profile))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(ServerStatus::Unavailable);
+            ProfileStatus {
+                profile: profile.name,
+                server,
+            }
+        })
+        .buffered(8);
+    let mut statuses = Vec::new();
+    while let Some(status) = results.next().await {
+        statuses.push(status);
+    }
+    Ok(statuses)
+}
+
+pub async fn stop(name: &str) -> Result<()> {
+    let Some(profile) = Profile::existing(Some(name))?.pop() else {
+        return Ok(());
+    };
+    timeout(Duration::from_secs(15), async {
+        let Some(mut stream) = platform::try_connect(&profile).await? else {
+            return Ok(());
+        };
+        send(&mut stream, &OwnerCommand::Stop).await?;
+        receive::<Result<()>>(&mut stream).await?
+    })
+    .await
+    .map_err(|_| Failure::OwnerUnavailable)?
+}
+
+pub async fn serve(manager: Arc<Manager>) -> Result<StopReply> {
     let mut listener = platform::Listener::bind(&manager.profile)?;
     let mut tasks = JoinSet::new();
     loop {
@@ -171,7 +281,11 @@ pub async fn serve(manager: Arc<Manager>) -> Result<()> {
                 let stream = client?;
                 tasks.spawn(handle(stream, manager.clone()));
             }
-            _ = tasks.join_next(), if !tasks.is_empty() => {}
+            task = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Ok(Some(reply))) = task {
+                    return Ok(reply);
+                }
+            }
         }
     }
 }
