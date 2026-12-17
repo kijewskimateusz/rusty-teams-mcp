@@ -327,7 +327,16 @@ async fn all_commands_reject_legacy_profile_selection_before_touching_local_data
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     for action in [
-        "stdio", "status", "verify", "login", "access", "policy", "review", "stop", "logout",
+        "stdio",
+        "menu-server",
+        "status",
+        "verify",
+        "login",
+        "access",
+        "policy",
+        "review",
+        "stop",
+        "logout",
     ] {
         let help = cli(&root).args([action, "--help"]).output().await.unwrap();
         assert!(help.status.success());
@@ -421,4 +430,108 @@ async fn logout_refuses_an_unknown_browser_owner_or_a_shared_directory() {
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
     let refused = cli(&root).arg("stdio").output().await.unwrap();
     assert!(!refused.status.success());
+}
+
+async fn start_menu(root: &std::path::Path) -> tokio::process::Child {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = cli(root)
+        .arg("menu-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut ready)
+        .await
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    assert_eq!(status(root).await["server"], "active");
+    child
+}
+
+#[tokio::test]
+async fn menu_start_serves_one_real_stdio_client_and_stops_on_eof() {
+    timeout(Duration::from_secs(20), async {
+        for folder in ["data", &"long-folder".repeat(12)] {
+            let temp = tempfile::tempdir_in("/tmp").unwrap();
+            let root = temp.path().join(folder);
+            let menu = start_menu(&root).await;
+            let duplicate = cli(&root).arg("menu-server").output().await.unwrap();
+            assert!(!duplicate.status.success());
+            let server = Server::start(&root).await;
+            assert_eq!(
+                server.call("session_status", json!({}), false).await["state"],
+                "login_required"
+            );
+            let busy = cli(&root).arg("stdio").output().await.unwrap();
+            assert!(!busy.status.success());
+            assert!(String::from_utf8_lossy(&busy.stderr).contains("profile_in_use"));
+            assert!(busy.stdout.is_empty());
+            assert_eq!(status(&root).await["server"], "active");
+            server.close().await;
+            let output = menu.wait_with_output().await.unwrap();
+            assert!(
+                output.status.success() && output.stdout.is_empty() && output.stderr.is_empty()
+            );
+            assert_eq!(status(&root).await["server"], "inactive");
+            assert!(!root.join("p-work.browser").exists());
+            Server::start(&root).await.close().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn menu_wait_ends_on_parent_exit_and_stop_disconnects_an_attached_client() {
+    timeout(Duration::from_secs(15), async {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = temp.path().join("data");
+        let mut menu = start_menu(&root).await;
+        drop(menu.stdin.take());
+        assert!(menu.wait().await.unwrap().success());
+        assert_eq!(status(&root).await["server"], "inactive");
+        for connected in [false, true] {
+            let mut menu = start_menu(&root).await;
+            let client = if connected {
+                Some(Server::start(&root).await)
+            } else {
+                None
+            };
+            let stop = cli(&root).arg("stop").output().await.unwrap();
+            assert!(stop.status.success());
+            assert_eq!(status(&root).await["server"], "inactive");
+            if let Some(mut client) = client {
+                assert!(client.child.wait().await.unwrap().success());
+            }
+            assert!(menu.wait().await.unwrap().success());
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_redirected_stdio_socket_cannot_attach_to_another_installation() {
+    timeout(Duration::from_secs(10), async {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = temp.path().join("first");
+        let other = temp.path().join("second");
+        let server = Server::start(&root).await;
+        let mut menu = start_menu(&other).await;
+        let socket = other.join("p-work.stdio");
+        let redirected = root.join("p-work.stdio");
+        fs::rename(&socket, &redirected).unwrap();
+        let refused = cli(&root).arg("stdio").output().await.unwrap();
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+        fs::rename(&redirected, &socket).unwrap();
+        Server::start(&other).await.close().await;
+        assert!(menu.wait().await.unwrap().success());
+        server.close().await;
+    })
+    .await
+    .unwrap()
 }

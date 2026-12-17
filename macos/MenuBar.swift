@@ -7,7 +7,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model: MenuModel
     private let popover = NSPopover()
     private var item: NSStatusItem?
-    private var updates: Task<Void, Never>?
+    private var opening: Task<Void, Never>?
 
     override init() {
         let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/teams-mcp")
@@ -30,11 +30,6 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.target = self
         button.action = #selector(toggle)
 
-        let controller = NSHostingController(rootView: Panel(model: model) { [weak self] in
-            self?.quit()
-        })
-        controller.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = controller
         popover.behavior = .transient
         popover.delegate = self
     }
@@ -42,27 +37,33 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func toggle() {
         if popover.isShown {
             popover.performClose(nil)
+        } else if let opening {
+            opening.cancel()
         } else if let button = item?.button {
-            model.prepareForDisplay()
-            NSApp.activate()
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-        }
-    }
-
-    func popoverDidShow(_ notification: Notification) {
-        updates?.cancel()
-        updates = Task { [model] in
-            while !Task.isCancelled {
-                await model.refresh()
-                try? await Task.sleep(for: .seconds(5))
+            opening = Task { [self] in
+                defer { opening = nil }
+                await model.prepareForDisplay()
+                guard !Task.isCancelled else { return }
+                // Size the first frame from the complete local snapshot.
+                let setup = ClientSetup(executable: helper.executable, status: model.current)
+                let panel = Panel(model: model, setup: setup, permissions: PermissionPage(),
+                                  review: MessageReviewPage()) { [weak self] in
+                    self?.quit()
+                }
+                let controller = NSHostingController(rootView: panel)
+                controller.sizingOptions = [.preferredContentSize]
+                popover.contentViewController = controller
+                popover.contentSize = controller.view.fittingSize
+                NSApp.activate()
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                controller.view.window?.makeKey()
             }
         }
     }
 
     func popoverDidClose(_ notification: Notification) {
-        updates?.cancel()
-        updates = nil
+        // Release any revealed token, message preview and one-use proof.
+        popover.contentViewController = nil
     }
 
     private func quit() {
@@ -83,7 +84,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        updates?.cancel()
+        opening?.cancel()
         helper.cancelHelper()
         if let item { NSStatusBar.system.removeStatusItem(item) }
     }

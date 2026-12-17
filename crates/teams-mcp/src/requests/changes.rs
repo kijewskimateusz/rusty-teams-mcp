@@ -5,7 +5,7 @@ mod schedule;
 mod send;
 mod transfer;
 
-use chatsvc::{ChatListing, ConversationRef, ReadHorizon};
+use chatsvc::{ChatListing, ConversationRef, ConversationState, ReadHorizon};
 use chrono::Utc;
 use graph::{MessageExtras, OutgoingMention};
 use serde_json::{Value, json};
@@ -122,12 +122,20 @@ impl Reader<'_> {
             Ok(item)
         } else {
             let state = self.chat_state(id).await?;
-            let row = self.chat_item(id, msg).await?;
-            if cleared(&state, &row) {
-                return Err(Failure::NotFound);
-            }
-            Ok(row)
+            self.visible_chat_item(&state, msg).await
         }
+    }
+
+    async fn visible_chat_item(
+        &self,
+        state: &ConversationState,
+        msg: &str,
+    ) -> Result<MessageRecord> {
+        let row = self.chat_item(&state.id, msg).await?;
+        if cleared(state, &row) {
+            return Err(Failure::NotFound);
+        }
+        Ok(row)
     }
 
     async fn recipients(
@@ -224,16 +232,21 @@ impl Reader<'_> {
             snapshot: json!({"conversation_id":id,"thread_root_id":scope.thread_root_id,"message_id":scope.message_id}),
             ..Default::default()
         };
+        let mut chat = None;
         if let Some(addr) = &addr {
             p.snapshot["team_id"] = json!(addr.team.id);
             p.snapshot["team"] = json!(addr.team.display_name);
             p.snapshot["channel"] = json!(addr.channel.display_name);
         } else if id != "48:notes"
-            && scope.message_id.is_none()
+            && (scope.message_id.is_none() || scope.permission == crate::policy::Permission::Send)
             && !matches!(action, MarkRead(_) | MarkUnread(_))
         {
-            let (raw, _) = self.state(id).await?;
+            let (raw, state) = self.state(id).await?;
             p.snapshot["topic"] = raw["threadProperties"]["topic"].clone();
+            if scope.permission == crate::policy::Permission::Send {
+                p.snapshot["chat_type"] = json!(teams_core::native::chat_type(&raw));
+            }
+            chat = Some(state);
         }
         if let SetChannelNotifications(input) = action {
             let prefs = self
@@ -248,7 +261,11 @@ impl Reader<'_> {
             return Ok(p);
         }
         if let Some(msg) = scope.message_id.as_deref() {
-            let row = self.exact(id, scope.root(), msg, addr.as_ref()).await?;
+            // Reuse the same checked conversation for the reply and its recipient label.
+            let row = match chat {
+                Some(state) => self.visible_chat_item(&state, msg).await?,
+                None => self.exact(id, scope.root(), msg, addr.as_ref()).await?,
+            };
             let ver = version(&row);
             if row.deleted != matches!(action, RestoreMessage(_)) {
                 return Err(Failure::VersionConflict);

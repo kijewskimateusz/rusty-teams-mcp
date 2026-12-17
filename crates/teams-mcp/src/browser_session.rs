@@ -616,15 +616,24 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.manager(&dir);
+    let lock = manager.profile.try_lock().unwrap().unwrap();
     manager.standalone(login()).await.unwrap();
     manager.shutdown().await.unwrap();
+    drop(lock);
+    let local =
+        serde_json::to_value(crate::control::probe(&manager.profile).await.unwrap()).unwrap();
+    assert_eq!(local["server"], "inactive");
+    assert_eq!(local["state"], "unverified");
+    assert!(local["last_verified_at"].is_i64());
+    assert_eq!(local.as_object().unwrap().len(), 3);
     let idle = fake.manager(&dir);
     idle.standalone(OwnerCommand::Verify).await.unwrap();
     assert_eq!(idle.status()["state"], "ready");
+    let checked = idle.session_status().last_verified_at.unwrap();
     idle.shutdown().await.unwrap();
     assert_eq!(fake.0.lock().unwrap().launches, [true, false]);
     let manager = fake.manager(&dir);
-    let listener = tokio::spawn(crate::control::serve(manager.clone()));
+    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
     tokio::task::yield_now().await;
     let before = fake.0.lock().unwrap().calls.len();
     let snapshot = || async {
@@ -632,8 +641,9 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     };
     assert_eq!(
         snapshot().await,
-        json!({"server":"active","state":"unverified","last_verified_at":null})
+        json!({"server":"active","state":"unverified","last_verified_at":checked})
     );
+    assert!(manager.status()["last_verified_at"].is_null());
     assert_eq!(fake.0.lock().unwrap().calls.len(), before);
     crate::control::forward(&manager.profile, OwnerCommand::Verify)
         .await
@@ -649,9 +659,57 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
         Err(Failure::IdentityMismatch)
     );
     assert_eq!(snapshot().await["state"], "identity_mismatch");
+    assert!(snapshot().await["last_verified_at"].is_null());
+    assert!(!manager.profile.file("verified").exists());
     assert_eq!(manager.status()["chat_access"], "none");
     listener.abort();
     manager.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn menu_history_is_scoped_to_the_account_and_cleared_on_logout_or_failed_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.manager(&dir);
+    manager.standalone(login()).await.unwrap();
+    manager.shutdown().await.unwrap();
+    let profile = &manager.profile;
+    let mut settings = profile.read_settings().unwrap();
+    let path = profile.file("verified");
+    let cache = std::fs::read_to_string(&path).unwrap();
+    assert!(!cache.contains("tenant-a") && !cache.contains("user-a"));
+    settings.identity.as_mut().unwrap().tenant_id = "tenant-b".into();
+    assert!(profile.last_verification(&settings).is_none());
+    let failed = fake.manager(&dir);
+    fake.0.lock().unwrap().closed = true;
+    assert!(failed.standalone(OwnerCommand::Verify).await.is_err());
+    failed.shutdown().await.unwrap();
+    assert!(
+        fake.manager(&dir)
+            .session_status()
+            .last_verified_at
+            .is_none()
+    );
+    assert!(!path.exists());
+    std::fs::write(&path, "broken").unwrap();
+    assert!(
+        fake.manager(&dir)
+            .session_status()
+            .last_verified_at
+            .is_none()
+    );
+    std::fs::write(&path, cache).unwrap();
+    let next = fake.manager(&dir);
+    assert!(next.session_status().last_verified_at.is_some());
+    next.standalone(OwnerCommand::Logout).await.unwrap();
+    next.shutdown().await.unwrap();
+    assert!(!path.exists());
+    assert!(
+        fake.manager(&dir)
+            .session_status()
+            .last_verified_at
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -659,7 +717,7 @@ async fn owner_socket_keeps_the_same_browser_for_session_only_login() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.manager(&dir);
-    let listener = tokio::spawn(crate::control::serve(manager.clone()));
+    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
     tokio::task::yield_now().await;
     crate::control::forward(&manager.profile, login())
         .await

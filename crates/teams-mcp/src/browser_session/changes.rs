@@ -282,6 +282,7 @@ async fn decide(server: &Arc<Manager>, preview: &Value, approve: bool) -> Result
             preview["operation_id"].as_str().unwrap(),
             preview["proof"].as_str().unwrap(),
             approve,
+            None,
         )
         .await
 }
@@ -322,7 +323,7 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
     let preview = manager.review().unwrap().unwrap();
     assert_eq!(preview["request"]["text"], "unique-private-body");
     assert_eq!(
-        manager.decision(id, "wrong", true).await,
+        manager.decision(id, "wrong", true, None).await,
         Err(Failure::ReviewExpired)
     );
     let (a, b) = tokio::join!(
@@ -811,14 +812,14 @@ async fn read_horizon_unread_bookmark_and_notification_are_distinct_explicit_wri
 
 #[tokio::test]
 async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
-    use crate::control::proposal_request;
+    use crate::control::owner_request;
     use rmcp::ServiceExt;
     use rmcp::model::{CallToolRequestParams, ClientConfig};
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     grant(&manager, Some(CHAT), &[Send], false).await;
-    let listener = tokio::spawn(crate::control::serve(manager.clone()));
+    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
     let (client, server) = tokio::io::duplex(128 * 1024);
     let (input, output) = tokio::io::split(server);
     let task = tokio::spawn(crate::tools::LiveTools::run(manager.clone(), input, output));
@@ -838,7 +839,7 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
     assert!(!pending.to_string().contains("only in owner review"));
     assert!(pending.get("proof").is_none());
     assert!(fake.sent().is_empty());
-    let ticket = proposal_request::<Option<Value>>(&manager.profile, &OwnerCommand::Review)
+    let ticket = owner_request::<Option<Value>>(&manager.profile, &OwnerCommand::Review)
         .await
         .unwrap()
         .unwrap();
@@ -849,10 +850,10 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
         proof: ticket["proof"].as_str().unwrap().into(),
         approve: true,
     };
-    let receipt: Value = proposal_request(&manager.profile, &approve).await.unwrap();
+    let receipt: Value = owner_request(&manager.profile, &approve).await.unwrap();
     assert_eq!(receipt["state"], "succeeded");
     assert_eq!(
-        proposal_request::<Value>(&manager.profile, &approve).await,
+        owner_request::<Value>(&manager.profile, &approve).await,
         Err(Failure::ReviewExpired)
     );
     let status = client
@@ -1459,4 +1460,208 @@ async fn self_notes_only_round_trip_on_an_empty_synthetic_account() {
         .unwrap();
     assert!(!manager.profile.file("operations.sqlite3").exists());
     assert!(!manager.profile.file("browser").exists());
+}
+
+#[tokio::test]
+async fn menu_permissions_send_immediately_only_in_readable_conversations() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    let snapshot = manager.menu_permissions(Default::default()).unwrap();
+    let set = |revision, enabled| crate::PermissionChange {
+        revision: Some(revision),
+        send: Some(enabled),
+        ..Default::default()
+    };
+    let direct = manager
+        .menu_permissions(set(snapshot.revision, crate::SendMode::Direct))
+        .unwrap();
+    let first = manager.submit(write("direct", "Hello")).await.unwrap();
+    assert_eq!(first["state"], "succeeded");
+    assert_eq!(
+        first,
+        manager.submit(write("direct", "Hello")).await.unwrap()
+    );
+    assert_eq!(
+        manager.submit(reply("quote", "m1")).await.unwrap()["state"],
+        "succeeded"
+    );
+    let post = Intent::PostToChannel(input(json!({
+        "conversation_id":CHANNEL,"text":"Hello","idempotency_key":"post"
+    })));
+    assert_eq!(manager.submit(post).await.unwrap()["state"], "succeeded");
+    assert!(manager.review().unwrap().is_none());
+    assert_eq!(fake.sent().len(), 3);
+
+    let outside = Intent::WriteMessage(input(json!({
+        "conversation_id": OTHER, "text":"blocked", "idempotency_key":"outside"
+    })));
+    assert_eq!(manager.submit(outside).await, Err(Failure::AccessDenied));
+    let reaction = Intent::AddReaction(input(json!({
+        "conversation_id": CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
+    })));
+    assert_eq!(manager.submit(reaction).await, Err(Failure::AccessDenied));
+    manager
+        .menu_permissions(set(direct.revision, crate::SendMode::Off))
+        .unwrap();
+    assert_eq!(
+        manager.submit(write("off", "blocked")).await,
+        Err(Failure::AccessDenied)
+    );
+    assert_eq!(fake.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn menu_permissions_never_promote_pending_messages_and_cli_can_restore_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    let item = manager
+        .submit(write("pending", "Review first"))
+        .await
+        .unwrap();
+    let original = manager.menu_permissions(Default::default()).unwrap();
+    let no_change = manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(original.revision.clone()),
+            saved: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(original.revision, no_change.revision);
+    let preview = manager.review().unwrap().unwrap();
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(original.revision),
+            send: Some(crate::SendMode::Direct),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(manager.review().unwrap().is_none());
+    assert!(decide(&manager, &preview, true).await.is_err());
+    let receipt = manager
+        .operation(item["operation_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(receipt["state"], "expired");
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    assert_eq!(manager.settings().send_mode, crate::SendMode::Off);
+    assert_eq!(
+        manager.submit(write("again", "Check")).await.unwrap()["state"],
+        "pending_review"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
+    use crate::control::owner_request;
+    use crate::profile::MessageDecision;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[React], false).await;
+    let current = manager.menu_permissions(Default::default()).unwrap();
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(current.revision),
+            send: Some(crate::SendMode::Review),
+            ..Default::default()
+        })
+        .unwrap();
+    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let reaction = Intent::AddReaction(input(json!({
+        "conversation_id": CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
+    })));
+    manager.submit(reaction).await.unwrap();
+    let other = manager.review().unwrap().unwrap();
+    let outside = Intent::WriteMessage(input(json!({
+        "conversation_id": OTHER, "text":"blocked", "idempotency_key":"outside"
+    })));
+    assert_eq!(manager.submit(outside).await, Err(Failure::AccessDenied));
+    let proposed = manager.submit(write("first", "For review")).await.unwrap();
+    assert_eq!(proposed["state"], "pending_review");
+    manager.submit(reply("second", "m1")).await.unwrap();
+    let post = Intent::PostToChannel(input(json!({
+        "conversation_id":CHANNEL,"text":"Project update","subject":"Update","idempotency_key":"post"
+    })));
+    assert_eq!(
+        manager.submit(post).await.unwrap()["state"],
+        "pending_review"
+    );
+    assert!(fake.sent().is_empty());
+    let local = serde_json::to_value(manager.session_status()).unwrap();
+    assert_eq!(local["pending_messages"], 3);
+    for secret in ["proof", "For review", CHAT, "request", "account"] {
+        assert!(!local.to_string().contains(secret));
+    }
+    assert!(manager.status().get("pending_messages").is_none());
+    let decide_message = |preview: &Value, approve| {
+        OwnerCommand::MessageDecision(MessageDecision {
+            operation_id: preview["operation_id"].as_str().unwrap().into(),
+            proof: preview["proof"].as_str().unwrap().into(),
+            approve,
+        })
+    };
+    let profile = &manager.profile;
+    let next = || owner_request::<Option<Value>>(profile, &OwnerCommand::ReviewMessage);
+    let first = next().await.unwrap().unwrap();
+    assert_eq!(first["operation_id"], proposed["operation_id"]);
+    assert_eq!(first["request"]["text"], "For review");
+    assert!(first["target"]["destination"]["recipients"].is_object());
+    assert_eq!(first["target"]["destination"]["chat_type"], "group");
+    assert_eq!(first["target"]["destination"]["topic"], "Synthetic group");
+    assert_eq!(first["request"]["tool"], "write_message");
+    assert_eq!(first, next().await.unwrap().unwrap());
+    // Even with the terminal proof the menu cannot approve an unrelated write.
+    assert_eq!(
+        owner_request::<Value>(profile, &decide_message(&other, true)).await,
+        Err(Failure::ReviewExpired)
+    );
+    assert_eq!(
+        owner_request::<Value>(profile, &decide_message(&first, false))
+            .await
+            .unwrap()["state"],
+        "rejected"
+    );
+    assert_eq!(
+        owner_request::<Value>(profile, &decide_message(&first, true)).await,
+        Err(Failure::ReviewExpired)
+    );
+    let second = next().await.unwrap().unwrap();
+    assert_eq!(second["target"]["destination"]["excerpt"], "Before");
+    assert_eq!(second["target"]["destination"]["chat_type"], "group");
+    assert_eq!(second["target"]["destination"]["topic"], "Synthetic group");
+    assert!(fake.sent().is_empty());
+    let approval = decide_message(&second, true);
+    let receipt = owner_request::<Value>(profile, &approval).await.unwrap();
+    assert_eq!(receipt["state"], "succeeded");
+    assert_eq!(
+        owner_request::<Value>(profile, &approval).await,
+        Err(Failure::ReviewExpired)
+    );
+    assert_eq!(
+        manager.submit(reply("second", "m1")).await.unwrap(),
+        receipt
+    );
+    let third = next().await.unwrap().unwrap();
+    assert_eq!(third["request"]["subject"], "Update");
+    assert_eq!(manager.session_status().pending_messages.unwrap().get(), 1);
+    let permissions = manager.menu_permissions(Default::default()).unwrap();
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(permissions.revision),
+            send: Some(crate::SendMode::Direct),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(next().await.unwrap().is_none());
+    assert!(manager.session_status().pending_messages.is_none());
+    assert_eq!(
+        owner_request::<Value>(profile, &decide_message(&third, true)).await,
+        Err(Failure::ReviewExpired)
+    );
+    assert_eq!(fake.sent().len(), 1);
+    listener.abort();
 }

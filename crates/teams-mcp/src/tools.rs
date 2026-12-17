@@ -21,8 +21,8 @@ use crate::requests::{
     SavedList, ScheduledList, Translate,
 };
 
-#[derive(Clone)]
 pub struct LiveTools {
+    _session: tokio_util::sync::DropGuard,
     manager: Arc<Manager>,
     eof: CancellationToken,
     router: ToolRouter<Self>,
@@ -30,6 +30,15 @@ pub struct LiveTools {
 
 #[tool_router]
 impl LiveTools {
+    pub(crate) fn new(manager: Arc<Manager>, eof: CancellationToken) -> Self {
+        Self {
+            manager,
+            _session: eof.clone().drop_guard(),
+            eof,
+            router: Self::tool_router(),
+        }
+    }
+
     pub async fn run(
         manager: Arc<Manager>,
         input: impl tokio::io::AsyncRead + Send + Unpin + 'static,
@@ -38,11 +47,7 @@ impl LiveTools {
         let eof = CancellationToken::new();
         // Owner shutdown can drop the transport future while stdin is still open.
         let _disconnect = eof.clone().drop_guard();
-        let tools = Self {
-            manager,
-            eof: eof.clone(),
-            router: Self::tool_router(),
-        };
+        let tools = Self::new(manager, eof.clone());
         mcp::serve_io_handler(tools, input, output, eof).await
     }
 
@@ -887,11 +892,17 @@ impl ServerHandler for LiveTools {
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         let mut changes = self.manager.tool_changes();
+        let disconnected = self.eof.clone();
         tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                if context.peer.notify_tool_list_changed().await.is_err() {
-                    break;
-                }
+            tokio::select! {
+                _ = disconnected.cancelled() => {}
+                _ = async {
+                    while changes.changed().await.is_ok() {
+                        if context.peer.notify_tool_list_changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => {}
             }
         });
     }
@@ -904,13 +915,17 @@ impl ServerHandler for LiveTools {
         let mut tools = self.router.list_all();
         let settings = self.manager.settings();
         let (chats, channels, activity) = settings.permissions();
-        let has = |p| settings.grants.iter().any(|g| g.permission == p);
+        let has = |p| {
+            (p == Permission::Send && settings.send_mode.enabled())
+                || settings.grants.iter().any(|g| g.permission == p)
+        };
         tools.retain(|tool| match tool.name.as_ref() {
             "search_people" => has(Permission::People),
             "list_scheduled" => has(Permission::Schedule) || has(Permission::ScheduledRead),
             "get_channel_notifications" => channels,
             "download_file" => has(Permission::Download),
-            "get_operation" => settings.grants.iter().any(|g| g.permission.writes()),
+            "get_operation" => settings.can_write(),
+            "post_to_channel" if settings.send_mode.enabled() => channels,
             "post_to_channel" | "mark_unread" => settings.grants.iter().any(|g| {
                 Some(g.permission) == permission(&tool.name)
                     && g.conversation_id.as_deref().is_some_and(|id| {
@@ -1016,7 +1031,8 @@ fn result_schema(name: &str) -> Value {
             "properties":{"state":{"type":"string"},"login_command":{"type":"string"},
                 "last_verified_at":{"type":["string","null"],"format":"date-time"},
                 "saved_access":{"type":"boolean"},"activity_access":{"enum":["none","scoped","including_general"]},"chat_access":{"enum":["none","selected","all"]},"channel_access":{"enum":["none","selected","all"]},
-                "listening":{"type":"boolean"},"write":{"type":"boolean"},"grants":{"type":"array","items":{"type":"object"}}}});
+                "listening":{"type":"boolean"},"write":{"type":"boolean"},"direct_send":{"type":"boolean"},
+                "send_mode":{"type":"string","enum":["off","review","direct","custom"]},"grants":{"type":"array","items":{"type":"object"}}}});
     }
     let mut schema = json!({
         "type":"object","required":["partial","as_of","source","warnings"],

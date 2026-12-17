@@ -10,6 +10,8 @@ pub type Result<T> = std::result::Result<T, Failure>;
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     ProfileInUse,
+    HttpPortInUse,
+    HttpUnavailable,
     ProfileUnavailable,
     OwnerUnavailable,
     InvalidRequest,

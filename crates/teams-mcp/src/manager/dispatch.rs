@@ -79,16 +79,26 @@ impl Manager {
     }
 
     pub fn review(&self) -> Result<Option<Value>> {
-        let mut local = self.local.lock().unwrap();
-        local.authorize(&Read::Me)?;
-        local.queue.review()
+        self.review_for(None)
     }
 
-    pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {
+    pub fn review_for(&self, only: Option<Permission>) -> Result<Option<Value>> {
+        let mut local = self.local.lock().unwrap();
+        local.authorize(&Read::Me)?;
+        local.queue.review(only)
+    }
+
+    pub async fn decision(
+        self: &Arc<Self>,
+        id: &str,
+        proof: &str,
+        approve: bool,
+        only: Option<Permission>,
+    ) -> Result<Value> {
         let record = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
-            local.queue.decide(id, proof, approve)?
+            local.queue.decide(id, proof, approve, only)?
         };
         self.process(record).await
     }
@@ -445,7 +455,7 @@ impl Manager {
         let (generation, settings) = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
-            if !local.settings.grants.iter().any(|g| g.permission.writes()) {
+            if !local.settings.can_write() {
                 return Err(Failure::AccessDenied);
             }
             local.queue.open(&self.profile)?;

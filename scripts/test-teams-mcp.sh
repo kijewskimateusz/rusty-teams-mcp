@@ -12,16 +12,16 @@ menu_temp="$(mktemp -d)"
 trap 'rm -rf "$menu_temp"' EXIT
 swift=(xcrun swiftc -target arm64-apple-macosx14.0 -parse-as-library)
 "${swift[@]}" -typecheck "$root"/macos/*.swift
-"${swift[@]}" "$root"/macos/{Status,Panel,Tests/MenuTests}.swift -o "$menu_temp/MenuTests"
-"$menu_temp/MenuTests"
+"${swift[@]}" "$root"/macos/{Status,ClientSetup,Permissions,MessageReview,Panel,Tests/MenuTests}.swift -o "$menu_temp/MenuTests"
 cd "${1:-$root}"
 export CARGO_NET_OFFLINE=true
 
 cargo fmt -p mcp -p teams-mcp --check
 cargo build --locked
+"$menu_temp/MenuTests" --helper "${CARGO_TARGET_DIR:-$PWD/target}/debug/teams-mcp"
 dependencies=$(cargo tree --locked --workspace --all-features --edges normal --prefix none)
 if grep -E '^(app|app-.*|agents|gpui.*|calling|.*webrtc.*|axum|rrule|chrono-tz|quick-xml|keyring|zbus|webview|webview2-.*|windows-sys) v' <<< "$dependencies" >&2; then
-    echo "Unexpected desktop, Windows, HTTP server or calendar dependency in the server workspace." >&2
+    echo "Unexpected desktop, Windows, Axum or calendar dependency in the server workspace." >&2
     exit 1
 fi
 

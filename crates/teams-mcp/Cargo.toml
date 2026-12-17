@@ -18,7 +18,7 @@ directories.workspace = true
 futures-util.workspace = true
 graph.workspace = true
 mcp.workspace = true
-rmcp = { version = "=3.5.1", features = ["server", "macros"] }
+rmcp = { version = "=3.5.1", features = ["server", "macros", "transport-streamable-http-server"] }
 serde.workspace = true
 serde_json.workspace = true
 session.workspace = true
@@ -30,7 +30,13 @@ sha2 = "0.10"
 tokio = { workspace = true, features = ["signal"] }
 tokio-util = "0.7"
 libc = "0.2"
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+subtle = "2"
 
 [dev-dependencies]
-rmcp = { version = "=3.5.1", features = ["client", "transport-async-rw"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rmcp = { version = "=3.5.1", features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest"] }
 tokio = { workspace = true, features = ["test-util"] }

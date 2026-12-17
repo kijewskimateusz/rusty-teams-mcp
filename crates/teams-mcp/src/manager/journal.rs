@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::error::{Failure, Result};
 use crate::operations::{Intent, Scope, hash};
-use crate::policy::Window;
+use crate::policy::{Permission, Window};
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
@@ -361,7 +361,19 @@ impl Queue {
         Ok(())
     }
 
-    pub fn review(&mut self) -> Result<Option<Value>> {
+    pub fn pending_messages(&self) -> usize {
+        let now = Utc::now();
+        self.pending
+            .values()
+            .filter(|p| {
+                p.record.state == State::PendingReview
+                    && p.record.scope.permission == Permission::Send
+                    && p.record.deadline > now
+            })
+            .count()
+    }
+
+    pub fn review(&mut self, only: Option<Permission>) -> Result<Option<Value>> {
         if self.db.is_none() {
             return Ok(None);
         }
@@ -369,7 +381,10 @@ impl Queue {
         let proposal = self
             .pending
             .values()
-            .filter(|p| p.record.state == State::PendingReview)
+            .filter(|p| {
+                p.record.state == State::PendingReview
+                    && only.is_none_or(|permission| p.record.scope.permission == permission)
+            })
             .min_by_key(|p| p.record.created_at);
         Ok(proposal.map(|p| {
             json!({
@@ -382,12 +397,26 @@ impl Queue {
         }))
     }
 
-    pub fn decide(&mut self, id: &str, proof: &str, approve: bool) -> Result<Record> {
+    pub fn decide(
+        &mut self,
+        id: &str,
+        proof: &str,
+        approve: bool,
+        only: Option<Permission>,
+    ) -> Result<Record> {
+        // A live panel may still have the preview from an earlier process.
+        if self.db.is_none() {
+            return Err(Failure::ReviewExpired);
+        }
         self.expire()?;
         let job = self
             .pending
             .get(id)
-            .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
+            .filter(|p| {
+                p.record.state == State::PendingReview
+                    && p.proof == proof
+                    && only.is_none_or(|permission| p.record.scope.permission == permission)
+            })
             .ok_or(Failure::ReviewExpired)?;
         if !approve {
             return self.finish_pending(id, State::Rejected, None);
@@ -474,12 +503,14 @@ mod tests {
             .unwrap();
         let queued = reserve(&mut queue, &settings, "queued");
         let proof = queue.pending[&queued.operation_id].proof.clone();
-        queue.decide(&queued.operation_id, &proof, true).unwrap();
+        queue
+            .decide(&queued.operation_id, &proof, true, None)
+            .unwrap();
         let waiting = reserve(&mut queue, &settings, "waiting");
         drop(queue);
         let mut recovered = Queue::default();
         recovered.open(&profile).unwrap();
-        assert!(recovered.review().unwrap().is_none());
+        assert!(recovered.review(None).unwrap().is_none());
         assert!(recovered.pending.is_empty());
         for item in [waiting, queued] {
             assert_eq!(
@@ -540,8 +571,9 @@ mod tests {
             .unwrap()
             .record
             .deadline = past;
+        assert_eq!(queue.pending_messages(), 0);
         assert!(matches!(
-            queue.decide(&pending.operation_id, &proof, true),
+            queue.decide(&pending.operation_id, &proof, true, Some(Permission::Send)),
             Err(Failure::ReviewExpired)
         ));
         assert!(queue.window.is_none() && queue.pending.is_empty());
