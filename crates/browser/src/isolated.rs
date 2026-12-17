@@ -129,6 +129,29 @@ pub struct IsolatedChromium {
     attached: Mutex<Option<Attachment>>,
 }
 
+fn browser_command(program: &Path, directory: &Path, visible: bool, start: &str) -> Command {
+    let mut command = Command::new(program);
+    let mut profile = std::ffi::OsString::from("--user-data-dir=");
+    profile.push(directory);
+    command.arg(profile).args([
+        "--remote-debugging-pipe",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]);
+    if cfg!(target_os = "macos")
+        && program.ends_with("Google Chrome.app/Contents/MacOS/Google Chrome")
+    {
+        // Chrome's optional update clone hard-links its executable. macOS
+        // attributes that App Management request to the launching app.
+        command.arg("--disable-features=MacAppCodeSignClone");
+    }
+    if !visible {
+        command.arg("--headless=new");
+    }
+    command.arg(start);
+    command
+}
+
 impl IsolatedChromium {
     pub fn launch(program: &Path, directory: &Path, visible: bool) -> io::Result<Self> {
         Self::spawn(program, directory, visible, App::Teams.start_url(false))
@@ -151,19 +174,8 @@ impl IsolatedChromium {
         }
         // SAFETY: the duplicated descriptor belongs exclusively to this command.
         let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
-        let mut command = Command::new(program);
-        let mut profile = std::ffi::OsString::from("--user-data-dir=");
-        profile.push(directory);
-        command.arg(profile).args([
-            "--remote-debugging-pipe",
-            "--no-first-run",
-            "--no-default-browser-check",
-        ]);
-        if !visible {
-            command.arg("--headless=new");
-        }
+        let mut command = browser_command(program, directory, visible, start);
         command
-            .arg(start)
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -354,6 +366,46 @@ impl Transport for IsolatedChromium {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn only_managed_chrome_skips_the_app_clone_in_both_launch_modes() {
+        for name in [
+            "Google Chrome",
+            "Chromium",
+            "Microsoft Edge",
+            "Brave Browser",
+        ] {
+            let program =
+                Path::new("/Applications").join(format!("{name}.app/Contents/MacOS/{name}"));
+            for visible in [true, false] {
+                let command = browser_command(
+                    &program,
+                    Path::new("/tmp/test profile"),
+                    visible,
+                    "about:blank",
+                );
+                let args: Vec<_> = command
+                    .as_std()
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    args.contains(&"--disable-features=MacAppCodeSignClone"),
+                    name == "Google Chrome"
+                );
+                assert_eq!(args.contains(&"--headless=new"), !visible);
+                assert!(args.contains(&"--user-data-dir=/tmp/test profile"));
+                assert!(args.contains(&"--remote-debugging-pipe"));
+                assert!(
+                    !args
+                        .iter()
+                        .any(|arg| arg.starts_with("--remote-debugging-port"))
+                );
+                assert_eq!(args.last(), Some(&"about:blank"));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn interactive_prompt_can_outlast_a_normal_request_then_restores_the_deadline() {

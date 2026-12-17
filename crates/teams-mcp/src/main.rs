@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use mcp::Access;
-use teams_mcp::{ActivityAccess, BrowserChoice, Failure, OwnerCommand};
+use teams_mcp::{ActivityAccess, BrowserChoice, Failure, OwnerCommand, RunMode};
 
 #[derive(Parser)]
 #[command(version, about = "Local Microsoft Teams MCP server")]
@@ -104,8 +104,25 @@ enum Command {
     Status,
     /// Verify the Teams session online without returning account data.
     Verify,
-    /// Stop the stdio server without signing out.
+    /// Stop the active server without signing out.
     Stop,
+    /// Wait for a stdio client while the menu holds stdin open.
+    #[command(hide = true)]
+    MenuServer,
+    /// Serve MCP over Streamable HTTP on 127.0.0.1 with Bearer authentication.
+    Http {
+        /// Listening port (default 40615). A successful start saves this port.
+        #[arg(long)]
+        port: Option<std::num::NonZeroU16>,
+        #[arg(long, hide = true)]
+        menu: bool,
+    },
+    /// Print the local Bearer token, creating one if needed. Keep it private.
+    HttpToken {
+        /// Replace the token and disconnect existing HTTP clients.
+        #[arg(long)]
+        regenerate: bool,
+    },
     /// Serve MCP requests over stdin and stdout.
     Stdio {
         /// Use synthetic, read-only data without signing in.
@@ -120,18 +137,24 @@ enum Command {
         #[command(flatten)]
         permissions: Permissions,
     },
+    /// Show local menu permissions as JSON, or apply changes against a known revision.
+    Permissions(teams_mcp::PermissionChange),
     /// Update chat, channel, saved list or Activity access without contacting Microsoft.
     Access {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Change write or directory grants. Writes require terminal review by default.
+    /// Change write or directory grants. Writes require owner review by default.
     Policy {
         #[command(flatten)]
         change: teams_mcp::PolicyChange,
     },
     /// Inspect and approve or reject a single proposal in this terminal.
     Review,
+    #[command(hide = true)]
+    MenuReview,
+    #[command(hide = true)]
+    MenuDecision,
     /// Close this session and remove its local browser data and permissions.
     Logout {
         #[arg(long, required = true)]
@@ -145,13 +168,18 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
             println!("{}", serde_json::to_string(&teams_mcp::status().await?)?);
             return Ok(());
         }
-        Command::Verify => (
-            Some(OwnerCommand::Verify),
-            Some("Teams Web sign-in verified."),
-        ),
+        Command::Verify => (OwnerCommand::Verify, "Teams Web sign-in verified."),
         Command::Stop => return Ok(teams_mcp::stop().await?),
         Command::Stdio { demo: true } => return teams_mcp::serve_demo().await,
-        Command::Stdio { demo: false } => (None, None),
+        Command::Http { port, menu } => {
+            return Ok(teams_mcp::run(RunMode::Http { port, menu }).await?);
+        }
+        Command::HttpToken { regenerate } => {
+            println!("{}", teams_mcp::http_token(regenerate).await?);
+            return Ok(());
+        }
+        Command::MenuServer => return Ok(teams_mcp::run(RunMode::Menu).await?),
+        Command::Stdio { demo: false } => return Ok(teams_mcp::run(RunMode::Stdio).await?),
         Command::Login {
             browser,
             permissions,
@@ -163,15 +191,22 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 saved,
             } = permissions.access()?;
             (
-                Some(OwnerCommand::Login {
+                OwnerCommand::Login {
                     browser,
                     chats,
                     channels,
                     activity,
                     saved,
-                }),
-                Some("Teams Web sign-in verified."),
+                },
+                "Teams Web sign-in verified.",
             )
+        }
+        Command::Permissions(change) => {
+            println!(
+                "{}",
+                serde_json::to_string(&teams_mcp::permissions(change).await?)?
+            );
+            return Ok(());
         }
         Command::Access { permissions } => {
             let AccessChange {
@@ -184,23 +219,28 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
                 return Err(Failure::InvalidRequest.into());
             }
             (
-                Some(OwnerCommand::Access {
+                OwnerCommand::Access {
                     chats,
                     channels,
                     activity,
                     saved,
-                }),
-                Some("Permissions updated."),
+                },
+                "Permissions updated.",
             )
         }
-        Command::Policy { change } => (Some(OwnerCommand::Policy(change)), Some("Policy updated.")),
+        Command::Policy { change } => (OwnerCommand::Policy(change), "Policy updated."),
+        Command::MenuReview | Command::MenuDecision => {
+            println!(
+                "{}",
+                teams_mcp::menu_review(matches!(command, Command::MenuDecision)).await?
+            );
+            return Ok(());
+        }
         Command::Review => return Ok(teams_mcp::review().await?),
-        Command::Logout { .. } => (Some(OwnerCommand::Logout), Some("Local session removed.")),
+        Command::Logout { .. } => (OwnerCommand::Logout, "Local session removed."),
     };
-    teams_mcp::run(command).await?;
-    if let Some(message) = success {
-        eprintln!("{message}");
-    }
+    teams_mcp::run(RunMode::Owner(command)).await?;
+    eprintln!("{success}");
     Ok(())
 }
 

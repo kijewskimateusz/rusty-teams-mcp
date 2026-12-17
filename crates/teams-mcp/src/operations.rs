@@ -280,6 +280,12 @@ impl Scope {
         {
             return Err(Failure::AccessDenied);
         }
+        if self.permission == Permission::Send && settings.send_mode.enabled() {
+            if !crate::requests::allowed(settings, self.id()?) {
+                return Err(Failure::AccessDenied);
+            }
+            return Ok(settings.send_mode == crate::SendMode::Direct);
+        }
         settings
             .grant(self.permission, self.conversation_id.as_deref())
             .map(|g| g.automatic)

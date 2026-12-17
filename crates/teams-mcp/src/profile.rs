@@ -25,6 +25,12 @@ pub struct Identity {
     pub tenant_id: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Verification {
+    account: String,
+    at: i64,
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityAccess {
@@ -32,6 +38,42 @@ pub enum ActivityAccess {
     None,
     Scoped,
     IncludingGeneral,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    #[default]
+    #[value(alias = "false")]
+    Off,
+    Review,
+    #[value(alias = "true")]
+    Direct,
+}
+
+impl SendMode {
+    pub fn enabled(&self) -> bool {
+        *self != Self::Off
+    }
+
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    // Earlier menu builds persisted the owner's explicit opt-in as direct_send.
+    fn stored<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Mode(SendMode),
+            Legacy(bool),
+        }
+        Ok(match Stored::deserialize(input)? {
+            Stored::Mode(value) => value,
+            Stored::Legacy(true) => Self::Direct,
+            Stored::Legacy(false) => Self::Off,
+        })
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -48,7 +90,22 @@ pub struct Settings {
     pub saved: bool,
     #[serde(default)]
     pub grants: Vec<crate::policy::Grant>,
+    #[serde(
+        default,
+        alias = "direct_send",
+        deserialize_with = "SendMode::stored",
+        skip_serializing_if = "SendMode::is_off"
+    )]
+    pub send_mode: SendMode,
     pub mismatch: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub struct MessageDecision {
+    pub operation_id: String,
+    pub proof: String,
+    pub approve: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,6 +114,8 @@ pub enum OwnerCommand {
     Status,
     Verify,
     Stop,
+    RegenerateHttpToken,
+    Permissions(crate::PermissionChange),
     Login {
         browser: Option<BrowserChoice>,
         chats: Option<Access>,
@@ -72,6 +131,8 @@ pub enum OwnerCommand {
     },
     Policy(crate::policy::PolicyChange),
     Review,
+    ReviewMessage,
+    MessageDecision(MessageDecision),
     Decision {
         operation_id: String,
         proof: String,
@@ -81,6 +142,14 @@ pub enum OwnerCommand {
 }
 
 impl Settings {
+    fn verification_key(&self) -> Option<String> {
+        if self.mismatch {
+            return None;
+        }
+        let identity = self.identity.as_ref()?;
+        Some(crate::operations::hash(serde_json::to_vec(identity).ok()?))
+    }
+
     pub fn permissions(&self) -> (bool, bool, bool) {
         let chats = self.chats != Access::None;
         let channels = self.channels != Access::None;
@@ -337,6 +406,33 @@ impl Profile {
         Ok(())
     }
 
+    // Keep display history out of the strict settings schema and the authorization path.
+    pub fn last_verification(&self, settings: &Settings) -> Option<i64> {
+        let account = settings.verification_key()?;
+        let path = self.file("verified");
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 256 {
+            return None;
+        }
+        let cached: Verification = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        (cached.account == account && (1..=chrono::Utc::now().timestamp()).contains(&cached.at))
+            .then_some(cached.at)
+    }
+
+    pub fn remember_verification(&self, settings: &Settings, at: i64) -> Result<()> {
+        let account = settings.verification_key().ok_or(Failure::LoginRequired)?;
+        let file = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&file, &Verification { account, at })
+            .map_err(|_| Failure::ProfileUnavailable)?;
+        file.persist(self.file("verified"))
+            .map_err(|_| Failure::ProfileUnavailable)?;
+        Ok(())
+    }
+
+    pub fn forget_verification(&self) {
+        let _ = fs::remove_file(self.file("verified"));
+    }
+
     pub(crate) fn logout_pending(&self) -> Result<bool> {
         match self.file("logout").symlink_metadata() {
             Ok(meta) if meta.is_file() => Ok(true),
@@ -371,6 +467,8 @@ impl Profile {
             return Err(Failure::LogoutPending);
         }
         for extension in [
+            "verified",
+            "http.json",
             "operations.sqlite3",
             "operations.sqlite3-journal",
             "operations.sqlite3-shm",

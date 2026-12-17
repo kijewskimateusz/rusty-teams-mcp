@@ -1,4 +1,4 @@
-//! Private owner commands. Only an explicit terminal review requests a proposal.
+//! Private owner commands. Only an explicit review requests a proposal.
 //! Browser credentials never cross this channel.
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +10,13 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Failure, Result};
+use crate::http;
 use crate::manager::{Manager, Phase, SessionStatus};
-use crate::profile::{DirectoryKey, OwnerCommand, Profile};
+use crate::policy::Permission;
+use crate::profile::{DirectoryKey, MessageDecision, OwnerCommand, Profile};
 use crate::requests::Read;
+
+pub(crate) mod menu;
 
 mod platform {
     use super::*;
@@ -26,8 +30,17 @@ mod platform {
         short_dir: Option<PathBuf>,
     }
 
-    fn address(profile: &Profile) -> Result<(PathBuf, Option<PathBuf>)> {
-        let path = profile.file("sock");
+    pub enum Endpoint {
+        Owner,
+        Stdio,
+    }
+
+    fn address(profile: &Profile, endpoint: Endpoint) -> Result<(PathBuf, Option<PathBuf>)> {
+        let (extension, short_name) = match endpoint {
+            Endpoint::Owner => ("sock", "owner.sock"),
+            Endpoint::Stdio => ("stdio", "stdio.sock"),
+        };
+        let path = profile.file(extension);
         // sockaddr_un has room for only 103 path bytes plus a NUL on macOS.
         if path.as_os_str().len() <= 103 {
             return Ok((path, None));
@@ -45,7 +58,7 @@ mod platform {
             lock.dev(),
             lock.ino()
         ));
-        Ok((dir.join("owner.sock"), Some(dir)))
+        Ok((dir.join(short_name), Some(dir)))
     }
 
     fn same_user(stream: &UnixStream) -> Result<()> {
@@ -57,8 +70,8 @@ mod platform {
     }
 
     impl Listener {
-        pub fn bind(profile: &Profile) -> Result<Self> {
-            let (path, short_dir) = address(profile)?;
+        pub fn bind(profile: &Profile, endpoint: Endpoint) -> Result<Self> {
+            let (path, short_dir) = address(profile, endpoint)?;
             if let Some(dir) = &short_dir {
                 crate::profile::private_dir(dir)?;
             }
@@ -94,9 +107,9 @@ mod platform {
         }
     }
 
-    pub async fn try_connect(profile: &Profile) -> Result<Option<UnixStream>> {
+    pub async fn try_connect(profile: &Profile, endpoint: Endpoint) -> Result<Option<UnixStream>> {
         use std::io::ErrorKind;
-        let (path, short_dir) = address(profile)?;
+        let (path, short_dir) = address(profile, endpoint)?;
         if let Some(dir) = short_dir
             && !crate::profile::existing_private_dir(&dir)?
         {
@@ -124,7 +137,9 @@ mod platform {
     }
 
     pub async fn connect(profile: &Profile) -> Result<UnixStream> {
-        try_connect(profile).await?.ok_or(Failure::OwnerUnavailable)
+        try_connect(profile, Endpoint::Owner)
+            .await?
+            .ok_or(Failure::OwnerUnavailable)
     }
 }
 
@@ -150,12 +165,15 @@ async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> 
     serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRequest)
 }
 
-pub struct StopReply(tokio::net::UnixStream);
+pub struct StopReply {
+    stream: tokio::net::UnixStream,
+    pub logout: bool,
+}
 
 impl StopReply {
     /// Acknowledge only after the managed browser and the profile lock have been released.
     pub async fn finish(mut self, result: Result<()>) {
-        let _ = send(&mut self.0, &result).await;
+        let _ = send(&mut self.stream, &result).await;
     }
 }
 
@@ -167,7 +185,11 @@ async fn request(
     send(stream, &(profile.key()?, command)).await
 }
 
-async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Option<StopReply> {
+async fn handle(
+    mut stream: tokio::net::UnixStream,
+    manager: Arc<Manager>,
+    http: Option<http::Control>,
+) -> Option<StopReply> {
     let (key, command): (DirectoryKey, OwnerCommand) =
         timeout(Duration::from_secs(3), receive(&mut stream))
             .await
@@ -177,10 +199,11 @@ async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Op
     if key != manager.profile.key().ok()? {
         return None;
     }
-    if matches!(command, OwnerCommand::Stop) {
-        return Some(StopReply(stream));
+    let logout = http.is_some() && matches!(command, OwnerCommand::Logout);
+    if logout || matches!(command, OwnerCommand::Stop) {
+        return Some(StopReply { stream, logout });
     }
-    let _ = respond(stream, manager, command).await;
+    let _ = respond(stream, manager, command, http).await;
     None
 }
 
@@ -188,20 +211,48 @@ async fn respond(
     mut stream: tokio::net::UnixStream,
     manager: Arc<Manager>,
     command: OwnerCommand,
+    http: Option<http::Control>,
 ) -> Result<()> {
     match command {
-        OwnerCommand::Status => return send(&mut stream, &manager.session_status()).await,
+        OwnerCommand::Status => {
+            let mut status = manager.session_status();
+            status.http_port = http.map(|control| control.port.get());
+            return send(&mut stream, &status).await;
+        }
+        OwnerCommand::Permissions(change) => {
+            return send(&mut stream, &manager.menu_permissions(change)).await;
+        }
+        OwnerCommand::RegenerateHttpToken => {
+            let result = http
+                .ok_or(Failure::ProfileInUse)
+                .and_then(|control| control.regenerate(&manager));
+            return send(&mut stream, &result).await;
+        }
         OwnerCommand::Verify => {
             let result = manager.read(Read::Me).await.map(|_| ());
             return send(&mut stream, &result).await;
         }
         OwnerCommand::Review => return send(&mut stream, &manager.review()).await,
+        OwnerCommand::ReviewMessage => {
+            return send(&mut stream, &manager.review_for(Some(Permission::Send))).await;
+        }
+        OwnerCommand::MessageDecision(decision) => {
+            let answer = manager
+                .decision(
+                    &decision.operation_id,
+                    &decision.proof,
+                    decision.approve,
+                    Some(Permission::Send),
+                )
+                .await;
+            return send(&mut stream, &answer).await;
+        }
         OwnerCommand::Decision {
             operation_id,
             proof,
             approve,
         } => {
-            let answer = manager.decision(&operation_id, &proof, approve).await;
+            let answer = manager.decision(&operation_id, &proof, approve, None).await;
             return send(&mut stream, &answer).await;
         }
         _ => {}
@@ -230,15 +281,24 @@ pub async fn forward(profile: &Profile, command: OwnerCommand) -> Result<()> {
 #[serde(tag = "server", rename_all = "snake_case")]
 pub(crate) enum ServerStatus {
     Active(SessionStatus),
-    Inactive { state: Phase },
+    Inactive {
+        state: Phase,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http_port: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_verified_at: Option<i64>,
+    },
     Unavailable,
 }
 
 pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
-    let Some(mut stream) = platform::try_connect(profile).await? else {
+    let Some(mut stream) = platform::try_connect(profile, platform::Endpoint::Owner).await? else {
         profile.ensure_idle()?;
+        let settings = profile.read_settings()?;
         return Ok(ServerStatus::Inactive {
-            state: Phase::initial(&profile.read_settings()?),
+            state: Phase::initial(&settings),
+            http_port: http::saved_port(profile),
+            last_verified_at: profile.last_verification(&settings),
         });
     };
     request(&mut stream, profile, &OwnerCommand::Status).await?;
@@ -249,6 +309,8 @@ pub async fn status() -> Result<impl Serialize> {
     let Some(profile) = Profile::existing()? else {
         return Ok(ServerStatus::Inactive {
             state: Phase::LoginRequired,
+            http_port: None,
+            last_verified_at: None,
         });
     };
     Ok(
@@ -264,7 +326,8 @@ pub async fn stop() -> Result<()> {
         return Ok(());
     };
     timeout(Duration::from_secs(15), async {
-        let Some(mut stream) = platform::try_connect(&profile).await? else {
+        let Some(mut stream) = platform::try_connect(&profile, platform::Endpoint::Owner).await?
+        else {
             return profile.ensure_idle();
         };
         request(&mut stream, &profile, &OwnerCommand::Stop).await?;
@@ -274,14 +337,14 @@ pub async fn stop() -> Result<()> {
     .map_err(|_| Failure::OwnerUnavailable)?
 }
 
-pub async fn serve(manager: Arc<Manager>) -> Result<StopReply> {
-    let mut listener = platform::Listener::bind(&manager.profile)?;
+pub async fn serve(manager: Arc<Manager>, http: Option<http::Control>) -> Result<StopReply> {
+    let mut listener = platform::Listener::bind(&manager.profile, platform::Endpoint::Owner)?;
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             client = listener.accept(), if tasks.len() < 8 => {
                 let stream = client?;
-                tasks.spawn(handle(stream, manager.clone()));
+                tasks.spawn(handle(stream, manager.clone(), http.clone()));
             }
             task = tasks.join_next(), if !tasks.is_empty() => {
                 if let Some(Ok(Some(reply))) = task {
@@ -292,7 +355,7 @@ pub async fn serve(manager: Arc<Manager>) -> Result<StopReply> {
     }
 }
 
-pub(crate) async fn proposal_request<T: DeserializeOwned>(
+pub(crate) async fn owner_request<T: DeserializeOwned>(
     profile: &Profile,
     command: &OwnerCommand,
 ) -> Result<T> {
@@ -342,6 +405,46 @@ fn terminal_image(image: &mut serde_json::Value) -> Result<String> {
     Ok(output)
 }
 
+/// Menu helpers use anonymous pipes. Never accept a decision on the command
+/// line or print a preview and its one-use proof to a terminal or a file.
+pub async fn menu_review(decide: bool) -> Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    use std::io::{Read as _, stdin, stdout};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    fn pipe(stream: impl AsFd) -> Result<()> {
+        let file = std::fs::File::from(stream.as_fd().try_clone_to_owned()?);
+        if !file.metadata()?.file_type().is_fifo() {
+            return Err(Failure::InvalidRequest);
+        }
+        Ok(())
+    }
+    pipe(stdout())?;
+    let profile = Profile::existing()?.ok_or(Failure::OwnerUnavailable)?;
+    if !decide {
+        return timeout(
+            Duration::from_secs(5),
+            owner_request(&profile, &OwnerCommand::ReviewMessage),
+        )
+        .await
+        .map_err(|_| Failure::OwnerUnavailable)?;
+    }
+    pipe(stdin())?;
+    let mut bytes = Vec::new();
+    stdin().take(1025).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 {
+        return Err(Failure::InvalidRequest);
+    }
+    let input: MessageDecision =
+        serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRequest)?;
+    match owner_request::<Value>(&profile, &OwnerCommand::MessageDecision(input)).await {
+        Ok(receipt) => Ok(json!({"state": receipt["state"]})),
+        Err(Failure::ReviewExpired) => Ok(json!({"state":"expired"})),
+        Err(Failure::TargetChanged | Failure::VersionConflict) => Ok(json!({"state":"changed"})),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn review() -> Result<()> {
     use serde_json::Value;
     use std::io::IsTerminal;
@@ -349,7 +452,7 @@ pub async fn review() -> Result<()> {
         return Err(Failure::TerminalRequired);
     }
     let profile = Profile::open()?;
-    let pending: Option<Value> = proposal_request(&profile, &OwnerCommand::Review).await?;
+    let pending: Option<Value> = owner_request(&profile, &OwnerCommand::Review).await?;
     let Some(mut pending) = pending else {
         eprintln!("There are no pending requests.");
         return Ok(());
@@ -405,7 +508,7 @@ pub async fn review() -> Result<()> {
     } else {
         return Ok(());
     };
-    let result: Value = proposal_request(
+    let result: Value = owner_request(
         &profile,
         &OwnerCommand::Decision {
             operation_id,

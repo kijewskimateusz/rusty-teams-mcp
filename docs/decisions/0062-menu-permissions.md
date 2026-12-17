@@ -1,0 +1,36 @@
+---
+status: proposed
+date: 2026-12-17
+---
+
+# ADR 0062 — Manage access and direct sending from the menu
+
+## Context
+
+The owner wants to control access from the [macOS menu](0058-menu-bar.md)
+and opt into sending messages without reviewing each one. The CLI can already
+grant access to specific conversations. Sending complete lists from an old
+panel could overwrite newer choices or grant access to the wrong account.
+
+## Decision
+
+Use an owner-only command on the existing local control channel. Return
+category summaries and a digest of the account-bound settings. Apply edits
+under the profile lock, reject stale revisions and preserve omitted settings.
+A running server invalidates outstanding work and announces tool changes.
+No MCP tool manages these permissions.
+
+Extend the [write policy](0048-mcp-reviewed-writes.md) with a single persistent
+review exception for the send operation. Direct sending starts disabled.
+The owner explicitly enables it for the readable chats and channels shared by
+all clients. Check the target against read access on submission and dispatch.
+Keep recipient, identity, retry and journal checks. Each other operation
+continues to require its own grants.
+
+## Consequences
+
+The menu shows existing CLI selections without requesting their IDs.
+Direct sending and individual CLI send rules are mutually exclusive.
+Changing the conversation scope resets direct sending unless the owner
+selects it again for that scope. A CLI send rule returns to individual
+grants. A policy reset, account mismatch or logout clears the exception.

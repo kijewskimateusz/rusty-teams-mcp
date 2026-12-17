@@ -78,5 +78,10 @@ implements the manual release process for the Apple Silicon package.
 | [0057](0057-release-draft-verification.md) | Proposed for this fork — Verify the tested archive before handing over a release draft |
 | [0058](0058-menu-bar.md) | Proposed for this fork — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
+| [0060](0060-menu-server-start.md) | Proposed for this fork — Start one stdio session from the menu |
+| [0061](0061-streamable-http.md) | Proposed for this fork — Offer Streamable HTTP on loopback |
+| [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
+| [0063](0063-menu-message-review.md) | Proposed for this fork — Review outgoing messages in the macOS menu |
+| [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

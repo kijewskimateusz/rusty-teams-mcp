@@ -1,5 +1,6 @@
 //! Explicit owner grants, independent of the client's read grants.
 use chrono::{DateTime, Utc};
+use mcp::Access;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Failure, Result};
@@ -103,7 +104,26 @@ impl Grant {
 }
 
 impl Settings {
+    pub fn can_write(&self) -> bool {
+        self.send_mode.enabled() || self.grants.iter().any(|g| g.permission.writes())
+    }
+
+    /// A read change must never silently expand the sending scope.
+    pub fn restrict_sending(&mut self, previous: &Self) {
+        if self.chats != previous.chats || self.channels != previous.channels {
+            self.send_mode = crate::SendMode::Off;
+        }
+    }
+
     pub fn validate_grants(&self) -> Result<()> {
+        if self.send_mode.enabled()
+            && (self.identity.is_none()
+                || self.mismatch
+                || (self.chats == Access::None && self.channels == Access::None)
+                || self.grants.iter().any(|g| g.permission == Permission::Send))
+        {
+            return Err(Failure::AccessDenied);
+        }
         if self.grants.len() > 256 || self.grants.iter().any(|g| !g.applies(self)) {
             return Err(Failure::AccessDenied);
         }
@@ -146,6 +166,7 @@ impl Settings {
             return Err(Failure::InvalidRequest);
         }
         if deny_all {
+            self.send_mode = crate::SendMode::Off;
             self.grants.clear();
             return Ok(None);
         }
@@ -176,6 +197,10 @@ impl Settings {
                 grants: additions,
                 until: Utc::now() + chrono::Duration::minutes(duration.into()),
             }));
+        }
+        // An explicit CLI send rule switches back to exact conversation grants.
+        if allow.contains(&Permission::Send) || deny.contains(&Permission::Send) {
+            self.send_mode = crate::SendMode::Off;
         }
         self.grants.retain(|g| {
             g.conversation_id != conversation

@@ -2,17 +2,19 @@
 
 The [standalone fork](MCP-PLAN.md) supports only
 [macOS on Apple Silicon](docs/decisions/0056-apple-silicon-only.md).
-It uses interactive Teams Web sign-in, a client-managed stdio process and on-demand
+It uses interactive Teams Web sign-in, stdio or local Streamable HTTP and on-demand
 requests to Microsoft. The [server guide](crates/teams-mcp/README.md) describes
 access limits and the behavior of each tool.
 
 ## First release
 
 - Each installation uses [one Teams session](docs/decisions/0059-single-session.md)
-  and accepts one live stdio connection at a time. The owner manages access,
-  review and logout through local commands. The offline demo is independent.
+  over one stdio connection or [local Streamable HTTP](docs/decisions/0061-streamable-http.md)
+  with a configurable port and Bearer token. The owner manages access
+  and reviews messages from the menu or CLI. Other writes and logout use
+  the CLI. The offline demo is independent.
 - The optional [macOS menu](crates/teams-mcp/README.md#menu-bar) shows local
-  server and session status, offers explicit verification and sign-in, and
+  server and session status, starts the server, offers verification and sign-in, and
   stops the server on quit. It has no conversation view.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
@@ -24,6 +26,26 @@ access limits and the behavior of each tool.
   [read-only check](scripts/check-teams-mcp-reads.py) reproduced a service
   loss report during registration and verified search paging on macOS.
 - Verify additional writes only on permitted test destinations.
+
+### Manage permissions from the macOS menu
+
+- **[Permissions](crates/teams-mcp/README.md#menu-permissions)** controls
+  access to chats, channels, Activity and saved messages for all connected
+  clients. All four settings start off.
+- **Send messages** has three modes. **Off** is the default. **Require
+  approval** queues each message, post or reply for up to ten minutes.
+  **Send without review** allows immediate delivery. Both sending modes
+  apply only to readable conversations. Changing the chat or channel
+  selection resets sending unless the owner confirms the new scope.
+- **[Message Approvals](docs/decisions/0063-menu-message-review.md)** shows
+  a pending count when the panel opens or refreshes. The owner can inspect
+  the recipient and outgoing message, expand long text, approve or decline
+  the send, or leave it pending.
+  The menu and CLI share the same one-use approvals and delivery checks.
+  Other operations retain their own grants and terminal review.
+- The owner can keep existing CLI selections. The backend applies only the
+  edited categories, rejects stale changes and refreshes the available tools
+  without restarting the server.
 
 ## Stage 9
 
@@ -65,10 +87,15 @@ A merge to `main` runs tests only.
 
 Stage 12 is on hold. Guest organizations and Teams Free remain outside the pilot.
 
+Individual chat and channel selection stays available in the CLI. Possible
+future menu work includes selecting conversations by Teams link, previewing
+the full scope of a thread link, expiring read grants and separate permissions
+per client.
+
 ## Out of scope
 
-A desktop conversation UI, calls, media playback, calendar management, an
-always-running sync service and an MCP HTTP endpoint are outside this fork.
+A desktop conversation UI, calls, media playback, calendar management and an
+always-running sync service are outside this fork.
 Meeting chats remain ordinary conversations. The original desktop product's
 [roadmap](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73/ROADMAP.md)
 describes the upstream project before the fork.

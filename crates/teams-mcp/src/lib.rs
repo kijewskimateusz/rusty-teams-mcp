@@ -3,6 +3,7 @@ mod browser_session;
 mod control;
 mod demo;
 mod error;
+mod http;
 mod manager;
 mod operations;
 mod policy;
@@ -15,12 +16,14 @@ use std::sync::Arc;
 
 use mcp::Access;
 
-pub use control::{review, status, stop};
+pub use control::{menu_review, review, status, stop};
 pub use error::Failure;
+pub use http::http_token;
 use manager::Manager;
+pub use manager::permissions::{PermissionChange, PermissionSnapshot, permissions};
 pub use policy::{Permission, PolicyChange};
 use profile::Profile;
-pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, validate_access};
+pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, SendMode, validate_access};
 
 /// Run a fresh, isolated MCP session without opening an account or a browser.
 pub async fn serve_demo() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -43,21 +46,35 @@ async fn interrupted() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-pub async fn run(command: Option<OwnerCommand>) -> error::Result<()> {
-    let checking = matches!(command, Some(OwnerCommand::Verify));
+pub enum RunMode {
+    Stdio,
+    Menu,
+    Http {
+        port: Option<std::num::NonZeroU16>,
+        menu: bool,
+    },
+    Owner(OwnerCommand),
+}
+
+pub async fn run(mode: RunMode) -> error::Result<()> {
+    let checking = matches!(mode, RunMode::Owner(OwnerCommand::Verify));
     let profile = if checking {
         Profile::existing()?.ok_or(Failure::LoginRequired)?
     } else {
         Profile::open()?
     };
     let Some(lock) = profile.try_lock()? else {
-        return match command {
-            Some(command) => control::forward(&profile, command).await,
-            None => Err(Failure::ProfileInUse),
+        return match mode {
+            RunMode::Owner(command) => control::forward(&profile, command).await,
+            RunMode::Menu | RunMode::Http { .. } => Err(Failure::ProfileInUse),
+            RunMode::Stdio => tokio::select! {
+                result = control::menu::attach(&profile) => result,
+                _ = interrupted() => Ok(()),
+            },
         };
     };
     // Confirmed local logout must also work if the profile settings are damaged.
-    if matches!(command, Some(OwnerCommand::Logout)) {
+    if matches!(mode, RunMode::Owner(OwnerCommand::Logout)) {
         profile.start_logout()?;
         return profile.finish_logout();
     }
@@ -66,21 +83,46 @@ pub async fn run(command: Option<OwnerCommand>) -> error::Result<()> {
     }
     let manager = Manager::new(profile, Arc::new(web::launch))?;
     let mut stop = None;
-    let result = if let Some(command) = command {
+    let result = if let RunMode::Owner(command) = mode {
         tokio::select! {
             result = manager.standalone(command) => result,
             _ = interrupted() => Err(Failure::LoginCancelled),
         }
     } else {
-        let (input, output) = rmcp::transport::stdio();
+        let http = match mode {
+            RunMode::Http { port, menu } => {
+                Some((http::Server::bind(&manager.profile, port).await?, menu))
+            }
+            _ => None,
+        };
+        let control = http.as_ref().map(|(server, _)| server.control.clone());
+        let client = async {
+            if let Some((server, menu)) = http {
+                return server.serve(manager.clone(), menu).await;
+            }
+            if matches!(mode, RunMode::Menu) {
+                return control::menu::serve(manager.clone()).await;
+            }
+            let (input, output) = rmcp::transport::stdio();
+            tools::LiveTools::run(manager.clone(), input, output)
+                .await
+                .map_err(|_| Failure::ProtocolError)
+        };
+        // Bind the owner socket before announcing readiness to the menu.
         tokio::select! {
             biased;
-            result = control::serve(manager.clone()) => result.map(|reply| stop = Some(reply)),
-            result = tools::LiveTools::run(manager.clone(),input,output) => result.map_err(|_| Failure::ProtocolError),
+            result = control::serve(manager.clone(), control) => result.map(|reply| stop = Some(reply)),
+            result = client => result,
             _ = interrupted() => Ok(()),
         }
     };
-    let shutdown = manager.shutdown().await;
+    // Stop accepting HTTP requests before clearing the account and its token.
+    let logout = if stop.as_ref().is_some_and(|reply| reply.logout) {
+        manager.standalone(OwnerCommand::Logout).await
+    } else {
+        Ok(())
+    };
+    let shutdown = logout.and(manager.shutdown().await);
     drop(lock);
     if let Some(reply) = stop {
         reply.finish(shutdown).await;

@@ -12,4 +12,4 @@ pub use source::{
 };
 pub use stdio::{StdioError, serve_io_handler, serve_stdio};
 
-const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 24 * 1024 * 1024;

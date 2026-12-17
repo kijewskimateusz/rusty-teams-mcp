@@ -1,6 +1,7 @@
 mod dispatch;
 mod events;
 pub(crate) mod journal;
+pub(crate) mod permissions;
 pub(crate) use events::GapReason;
 pub use events::WaitForEvent;
 
@@ -50,10 +51,14 @@ impl Phase {
     }
 }
 
-/// The menu never receives the account, conversation grants or review queue.
+/// Ordinary status carries only a count. Fetch a preview separately on owner request.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_messages: Option<std::num::NonZeroUsize>,
     pub state: Phase,
     pub last_verified_at: Option<i64>,
 }
@@ -201,12 +206,18 @@ impl Manager {
     pub fn session_status(&self) -> SessionStatus {
         let local = self.local.lock().unwrap();
         SessionStatus {
+            http_port: None,
+            pending_messages: std::num::NonZeroUsize::new(local.queue.pending_messages()),
             state: if local.settings.identity.is_none() && local.phase != Phase::Authenticating {
                 Phase::LoginRequired
             } else {
                 local.phase
             },
-            last_verified_at: local.last_verified.map(|date| date.timestamp()),
+            last_verified_at: match local.phase {
+                Phase::Unverified => self.profile.last_verification(&local.settings),
+                Phase::Ready => local.last_verified.map(|date| date.timestamp()),
+                _ => None,
+            },
         }
     }
 
@@ -226,7 +237,9 @@ impl Manager {
             "channel_access": label(&local.settings.channels),
             "activity_access": local.settings.activity,
             "saved_access": local.settings.saved,
-            "write": local.settings.grants.iter().any(|g|g.permission.writes()),
+            "write": local.settings.can_write(),
+            "direct_send":local.settings.send_mode == crate::SendMode::Direct,
+            "send_mode":local.settings.send_scope(),
             "grants":local.settings.grants,
             "automatic_until":automatic.map(|w|w.until),
             "automatic_grants":automatic.map(|w|&w.grants),
@@ -322,6 +335,9 @@ impl Manager {
                         | Failure::CursorExpired
                         | Failure::InvalidRequest
                 ) {
+                    if matches!(read, Read::Me) {
+                        self.profile.forget_verification();
+                    }
                     self.record_failure(error, false)?;
                     let _ = active.idle(true).await;
                 } else {
@@ -386,6 +402,7 @@ impl Manager {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
         if session_lost {
+            self.profile.forget_verification();
             // End temporary grants and pending reviews, preserving completed receipts.
             local.queue.revoke();
             if let Some(window) = local.window.take() {
@@ -415,6 +432,7 @@ impl Manager {
             local.settings.chats = Access::None;
             local.settings.channels = Access::None;
             local.settings.grants.clear();
+            local.settings.send_mode = crate::SendMode::Off;
             local.settings.activity = ActivityAccess::None;
             local.settings.saved = false;
             local.settings.mismatch = true;
@@ -505,6 +523,7 @@ impl Manager {
                 if let Some(activity) = activity {
                     settings.activity = activity;
                 }
+                settings.restrict_sending(&local.settings);
                 validate_access(&settings.chats, &settings.channels)?;
                 settings.prune_grants();
                 self.profile.save(&settings)?;
@@ -536,6 +555,7 @@ impl Manager {
                 {
                     let mut local = self.local.lock().unwrap();
                     local.invalidate();
+                    self.profile.forget_verification();
                     local.phase = Phase::Authenticating;
                     local.failure = None;
                 }
@@ -560,6 +580,7 @@ impl Manager {
                         if let Some(access) = channels { settings.channels = access; }
                         if let Some(saved) = saved { settings.saved = saved; }
                         if let Some(access) = activity { settings.activity = access; }
+                        settings.restrict_sending(&self.local.lock().unwrap().settings);
                         settings.prune_grants();
                         self.profile.save(&settings)?;
                         Ok(())
@@ -584,7 +605,11 @@ impl Manager {
             OwnerCommand::Status
             | OwnerCommand::Verify
             | OwnerCommand::Stop
+            | OwnerCommand::Permissions(_)
+            | OwnerCommand::RegenerateHttpToken
             | OwnerCommand::Review
+            | OwnerCommand::ReviewMessage
+            | OwnerCommand::MessageDecision(_)
             | OwnerCommand::Decision { .. } => Err(Failure::OwnerUnavailable),
             OwnerCommand::Logout | OwnerCommand::Policy(_) | OwnerCommand::Access { .. } => {
                 unreachable!()
@@ -613,8 +638,25 @@ impl Manager {
         Ok(())
     }
 
-    pub async fn shutdown(&self) -> Result<()> {
+    /// Drop temporary approvals, proposals, listeners and reads on HTTP token rotation.
+    pub fn disconnect_clients(&self) {
         self.local.lock().unwrap().invalidate();
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        {
+            let mut local = self.local.lock().unwrap();
+            local.invalidate();
+            // While running, the owner socket supplies the current verification.
+            // Save it once, under the profile lock, for a later local snapshot.
+            if local.phase == Phase::Ready
+                && let Some(date) = local.last_verified
+            {
+                let _ = self
+                    .profile
+                    .remember_verification(&local.settings, date.timestamp());
+            }
+        }
         let _listener = self.listener.lock().await;
         self.active.lock().await.stop().await
     }
