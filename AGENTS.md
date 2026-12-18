@@ -1,11 +1,22 @@
 # AGENTS.md
 
-teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio and an isolated Teams Web session.
+teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio or local Streamable HTTP and one isolated Teams Web session.
 
 ## Read first
 
 - `GUARDRAILS.md`: where the app must match Teams and where it may differ. It wins over everything else.
 - `CONTRIBUTING.md` before you start: scope, when to open an issue first, PR rules.
+
+## Agent skills
+
+To restore the local skills from `skills-lock.json` in a fresh checkout, run `npx --yes skills@1.11.0 install --frozen-lockfile -a codex`.
+
+These project rules override the defaults in `.agents/skills/`. Pass the relevant rules to every reviewer and subagent. When a skill calls another skill and your agent has no Skill tool, read and follow `.agents/skills/<name>/SKILL.md`.
+
+- Use the shared [glossary](GLOSSARY.md) and [domain guide](docs/agents/domain.md). For `grill-with-docs`, `domain-modeling` and architecture work, record decisions only in `docs/decisions/`. Mark replaced records as superseded and link to their successors. Never delete them or create `docs/adr/`.
+- Use [GitHub Issues for this fork](docs/agents/issue-tracker.md). The tracker is already configured. Only a maintainer can accept a feature.
+- For `diagnosing-bugs` and `tdd`, use synthetic fixtures. Never request, capture or replay a real account's traffic, HAR, logs or screenshots, even with secrets redacted. The stdio demo is read-only. Test writes with `cargo test --locked -p teams-mcp --lib browser_session::changes::`.
+- For `code-review` before a PR leaves draft, use the [review rules below](#before-the-pr-leaves-draft) and the [tracker guide](docs/agents/issue-tracker.md#review). Both reviewers must examine the committed diff even when there is no spec.
 
 ## Commands
 
