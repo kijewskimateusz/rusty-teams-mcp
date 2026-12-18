@@ -277,10 +277,12 @@ enum MenuTests {
         precondition(model.current.pendingMessages == 2 && requests == ["status"])
         let page = MessageReviewPage()
         await page.load(model)
-        let first = page.preview!
+        guard let first = page.preview else {
+            preconditionFailure("Expected a message preview with fractional seconds. \(page.outcome)")
+        }
         precondition(first.recipient == .init(kind: .person, name: "Alex Lee"))
         precondition(String(first.message.characters) == first.request.text)
-        precondition(first.expires.timeIntervalSince1970 > 0)
+        precondition(abs(first.expires.timeIntervalSince1970 - 1_797_496_260.123456789) < 0.001)
         page.expanded = true
         page.close()
         precondition(!page.expanded)
@@ -300,6 +302,7 @@ enum MenuTests {
             .replacingOccurrences(of: "proposal-1", with: "proposal-2")
             .replacingOccurrences(of: ".123456789Z", with: "Z").utf8)
         await page.load(model)
+        precondition(page.preview?.expires.timeIntervalSince1970 == 1_797_496_260)
         await page.decide(first, approve: true, model: model)
         precondition(page.preview?.operationId == "proposal-2" && decisions.count == 1)
         await page.decide(page.preview!, approve: false, model: model)
@@ -318,8 +321,10 @@ enum MenuTests {
         preview = Data("null".utf8)
         await page.load(model)
         precondition(page.preview == nil && model.current.pendingMessages == nil)
-        for invalid in ["{}", "malformed", String(decoding: sampleMessage, as: UTF8.self)
-            .replacingOccurrences(of: "reply_to_message", with: "delete_message")] {
+        let sample = String(decoding: sampleMessage, as: UTF8.self)
+        for invalid in ["{}", "malformed",
+                        sample.replacingOccurrences(of: "2026-12-17T08:31:00.123456789Z", with: "08:31:00.123456789"),
+                        sample.replacingOccurrences(of: "reply_to_message", with: "delete_message")] {
             preview = Data(invalid.utf8)
             await page.load(model)
             precondition(page.preview == nil && !page.outcome.isEmpty)

@@ -63,7 +63,9 @@ struct MessagePreview: Decodable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .custom { input in
             let raw = try input.singleValueContainer().decode(String.self)
-            if let date = try? Date(raw, strategy: .iso8601.time(includingFractionalSeconds: true)) {
+            // Older Foundation versions require separate formats for fractional and whole seconds.
+            let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let date = try? Date(raw, strategy: fractional) {
                 return date
             }
             return try Date(raw, strategy: .iso8601)
