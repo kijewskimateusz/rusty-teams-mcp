@@ -71,6 +71,24 @@
       "skillPath": "skills/engineering/tdd/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
+    },
+    "to-spec": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "eb934b5eda9523c7853a2741544bd4721ee1bea471f5a04f8397827f67bdbdda",
+      "installMode": "copy",
+      "ref": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "skillPath": "skills/engineering/to-spec/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "to-tickets": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "47fd8213fdeb06518742443d9acee53deeded22572a88d8528dfca523234503b",
+      "installMode": "copy",
+      "ref": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "skillPath": "skills/engineering/to-tickets/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
     }
   },
   "version": 2
