@@ -1,0 +1,44 @@
+# Teams MCP
+
+The server gives local clients access to one work or school account. The
+same terms apply in the macOS menu, the terminal and the MCP tools.
+
+## Language
+
+### Identity and access
+
+- **Owner** — The local user who controls sign-in, permissions and write decisions through the menu or terminal. Avoid “team owner” for this role.
+- **MCP client** — An application that calls the server's tools. A client can request a write but cannot grant itself access or approve a write through MCP.
+- **Teams session** — The isolated Teams Web sign-in for one account and organization. All connected **MCP clients** share it.
+- **Profile** — The installation's private local data for the **Teams session**, including browser data, settings, grants and the **operation journal**. Stopping the server keeps the profile, while logging out clears it.
+- **MCP session** — A client's protocol session with the server. Multiple HTTP sessions can share one **Teams session** and the same permissions.
+- **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
+- **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
+- **Sending mode** — The owner's choice for messages, channel posts and replies across the **conversation scope**. Individual send grants appear as custom CLI rules.
+- **Direct sending** — The “Send without review” **sending mode** for readable conversations. Other actions such as edits, forwards and scheduled sends have separate grants.
+
+### Conversations and activity
+
+- **Conversation** — A Teams chat or channel. Personal notes and meeting chats count as chats.
+- **Thread** — A channel post and the replies belonging to it. A channel can contain many threads.
+- **Thread root** — The post that starts a **thread**. A reply has its own message ID and belongs to the original root, even when it quotes another reply.
+- **Message address** — The **conversation** and message ID, plus the **thread root** for a channel message. When addressing the root itself, the two message IDs coincide.
+- **Activity** — The signed-in user's notification feed. Access to conversation alerts follows the **conversation scope**, while general alerts require a separate opt-in.
+- **Read horizon** — The point through which Teams considers a conversation read for a participant. Fetching messages leaves it unchanged.
+- **Unread bookmark** — A personal marker that flags a chat as unread, optionally from a specific message. It can coexist with a later **read horizon**.
+- **Saved message** — A private reference to a message in the signed-in user's saved list. Reading the list and changing it require separate permissions.
+- **Pin** — A message highlighted for other participants in a **conversation**. In channels only a **thread root** can be pinned.
+- **Thread follow** — The signed-in user's notification preference for a single **thread**, independent of the channel's notification settings.
+
+### Writes and delivery
+
+- **Operation** — One requested write tracked by the server, from proposal through outcome. The server assigns an operation ID for checking its status.
+- **Proposal** — The specific action, target, recipients and content presented to the **owner** for review.
+- **Pending review** (`pending_review`) — The state of an **operation** awaiting the owner's decision. Closing the preview leaves the proposal pending until a decision or expiry.
+- **Approval** — The owner's one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
+- **Review exception** — An explicit owner choice to skip individual approvals for permitted writes. It can be temporary or persistent and never expands the **conversation scope**.
+- **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
+- **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.
+- **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.
+- **Cache pending** (`cache_pending`) — A flag indicating that Teams acknowledged a write and a fresh read has yet to confirm it. The write's outcome is known.
+- **Scheduled message** — A private draft accepted by Teams for later delivery. Acceptance confirms the schedule, while delivery can happen after the local server stops.
