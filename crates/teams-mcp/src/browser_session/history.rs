@@ -757,3 +757,46 @@ async fn picker_cursors_are_isolated_and_identity_changes_fail_closed() {
     assert_eq!(manager.status()["state"], "identity_mismatch");
     assert_eq!(manager.status()["chat_access"], "none");
 }
+
+#[tokio::test]
+async fn picker_invalidates_client_snippets_after_a_clear_or_remote_denial() {
+    use crate::manager::directory::{Directory, DirectoryRequest};
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&temp).await;
+    let query = || DirectoryRequest {
+        revision: manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision,
+        directory: Directory::Chats,
+        cursor: None,
+    };
+    let cached = || manager.read(search(Mode::Cache, "First"));
+    manager.read(page()).await.unwrap();
+    assert_eq!(cached().await.unwrap()["hits"][0]["message_id"], "m1");
+    fake.answer(
+        "/conversations?",
+        json!({"conversations":[
+            {"id":CHAT, "threadProperties":{"productThreadType":"Chat"},
+             "properties":{"clearHistoryTime":"1780012345000"}}
+        ]}),
+    );
+    manager.menu_directory(query()).await.unwrap();
+    assert_eq!(cached().await.unwrap()["hits"], json!([]));
+    manager.read(page()).await.unwrap();
+    assert_eq!(cached().await.unwrap()["hits"][0]["message_id"], "m1");
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/conversations?".into(), 403, json!({})));
+    assert_eq!(
+        manager.menu_directory(query()).await,
+        Err(Failure::AccessDenied)
+    );
+    assert_eq!(cached().await, Err(Failure::CacheUnavailable));
+    manager.read(Read::Me).await.unwrap();
+    assert_eq!(cached().await.unwrap()["hits"], json!([]));
+    fake.done();
+}

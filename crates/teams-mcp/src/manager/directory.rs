@@ -1,6 +1,4 @@
 //! Directory pages for the local owner only. No MCP tool invokes this path.
-use std::time::Duration;
-
 use mcp::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,27 +51,20 @@ impl Manager {
             let page = local.picker.prepare(&read, &settings)?;
             (settings, local.generation.clone(), read, page)
         };
-        let result = tokio::time::timeout(
-            Duration::from_secs(100),
-            self.fetch(&mut active, &settings, &read, &mut page),
-        )
-        .await
-        .unwrap_or(Err(Failure::RequestTimeout));
-        if let Err(failure) = result
-            && failure.ends_session()
-            && !generation.is_cancelled()
-        {
-            self.discard_session(&mut active, failure).await?;
-            return Err(failure);
-        }
-        let _ = active.idle(true).await;
+        self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
+            .await?;
         let mut local = self.local.lock().unwrap();
         if generation.is_cancelled() {
             return Err(Failure::VersionConflict);
         }
         local.authorize(&Read::Me)?;
-        result?;
         local.verified();
+        if matches!(query.directory, Directory::Chats) {
+            let super::Local {
+                cache, settings, ..
+            } = &mut *local;
+            cache.observe_visibility(&page, |id| settings.chats.allows(id));
+        }
         let data = local.picker.finish(&read, page)?;
         let key = match query.directory {
             Directory::Chats => "chats",

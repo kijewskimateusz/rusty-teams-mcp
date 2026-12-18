@@ -274,22 +274,33 @@ impl Cache {
         Ok(page)
     }
 
-    fn remember(&mut self, page: &Page) -> Result<()> {
+    pub(crate) fn observe_visibility(&mut self, page: &Page, allowed: impl Fn(&str) -> bool) {
         // A newly observed history clear invalidates even search snapshots
         // made before the clear. Never return their buffered snippets.
-        if page.hidden.iter().any(|id| self.unread.contains_key(id))
-            || page
-                .cleared
-                .iter()
-                .any(|(id, until)| self.cleared.get(id).is_none_or(|old| old < until))
+        if page
+            .hidden
+            .iter()
+            .any(|id| allowed(id) && self.unread.contains_key(id))
+            || page.cleared.iter().any(|(id, until)| {
+                allowed(id) && self.cleared.get(id).is_none_or(|old| old < until)
+            })
         {
             self.reset_index();
             self.cursors.clear();
             if self.cleared.len() + page.cleared.len() > MAX_ROWS {
                 self.cleared.clear();
             }
-            self.cleared.extend(page.cleared.clone());
+            self.cleared.extend(
+                page.cleared
+                    .iter()
+                    .filter(|(id, _)| allowed(id))
+                    .map(|(id, until)| (id.clone(), *until)),
+            );
         }
+    }
+
+    fn remember(&mut self, page: &Page) -> Result<()> {
+        self.observe_visibility(page, |_| true);
         if page.rows.is_empty() {
             return Ok(());
         }

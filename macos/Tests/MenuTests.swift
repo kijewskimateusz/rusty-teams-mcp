@@ -102,8 +102,20 @@ enum MenuTests {
         precondition(page.draft.selectedChats == ["48:notes"])
         await page.choose(.chats, model: model)
         precondition(page.picker?.results.first?.id == "48:notes")
-        page.picker = nil
+        page.cancelPicker()
         precondition(!page.dirty)
+        // A temporary change of mode must not resurrect the saved list over the draft.
+        await page.choose(.chats, model: model)
+        page.picker?.selected = ["19:alpha@thread.v2"]
+        page.finishPicking()
+        page.setScope(\.chats, .all)
+        await page.choose(.chats, model: model)
+        precondition(page.picker?.selected == ["19:alpha@thread.v2"])
+        page.cancelPicker()
+        await page.load(model)
+        await page.choose(.chats, model: model)
+        precondition(page.picker?.selected == ["48:notes"])
+        page.cancelPicker()
         page.draft.saved = true
         page.draft.activity = .scoped
         await page.save(model)
@@ -171,11 +183,13 @@ enum MenuTests {
 
     @MainActor static func testPicker() async throws {
         let initial = Data(#"{"chats":"none","channels":"none","activity":"none","saved":false,"send":"off","revision":"current"}"#.utf8)
+        var slow = false
         let model = MenuModel { arguments, data in
             switch arguments.first {
             case "status": return Data(#"{"server":"active","state":"ready"}"#.utf8)
             case "menu-permissions": return initial
             case "menu-directory":
+                if slow { try await Task.sleep(for: .seconds(30)) }
                 let query = try JSONDecoder().decode([String:String].self, from: data!)
                 precondition(query == ["revision":"current", "directory":"channels"])
                 return Data(#"{"items":[{"id":"19:s@thread.tacv2","team":"Platform","title":"General","kind":"channel"}],"partial":false}"#.utf8)
@@ -199,6 +213,13 @@ enum MenuTests {
         page.picker?.selected.removeAll()
         page.finishPicking()
         precondition(!page.dirty && page.draft.channels == .none)
+
+        slow = true
+        let loading = Task { await page.choose(.channels, model: model) }
+        while model.busy == nil { await Task.yield() }
+        page.cancelPicker()
+        await loading.value
+        precondition(page.picker == nil && model.busy == nil && !page.dirty)
 
         var picker = ConversationSelection(directory: .chats, selected: ["19:missing@thread.v2"])
         picker.append(sampleChats)

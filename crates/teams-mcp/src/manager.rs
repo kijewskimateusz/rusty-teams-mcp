@@ -310,47 +310,59 @@ impl Manager {
             }
             (local.settings.clone(), page)
         };
+        self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
+            .await?;
+        let mut local = self.local.lock().unwrap();
+        // Revocation and publishing a verified page must be atomic, even
+        // if the owner immediately restores the same permissions.
+        if generation.is_cancelled() {
+            return Err(Failure::AccessDenied);
+        }
+        local.verified();
+        local.cache.finish(&read, page)
+    }
+
+    // Owner and client directory reads must invalidate the same stale session
+    // and message cache on remote denial, even though paging is isolated.
+    async fn fetch_checked(
+        &self,
+        active: &mut Active,
+        settings: &Settings,
+        read: &Read,
+        page: &mut requests::Page,
+        generation: &CancellationToken,
+    ) -> Result<()> {
         let result = timeout(
             Duration::from_secs(100),
-            self.fetch(&mut active, &settings, &read, &mut page),
+            self.fetch(active, settings, read, page),
         )
         .await
         .unwrap_or(Err(Failure::RequestTimeout));
-        match result {
-            Ok(()) => {
-                // Freezing an unsupported or proxied tab is optional.
-                let _ = active.idle(true).await;
-                let mut local = self.local.lock().unwrap();
-                // Revocation and publishing a verified page must be atomic, even
-                // if the owner immediately restores the same permissions.
-                if generation.is_cancelled() {
-                    return Err(Failure::AccessDenied);
+        if let Err(error) = result
+            && !generation.is_cancelled()
+        {
+            if matches!(
+                error,
+                Failure::AccessDenied
+                    | Failure::RateLimited
+                    | Failure::CapabilityUnavailable
+                    | Failure::NotFound
+                    | Failure::ThreadRootRequired
+                    | Failure::CursorExpired
+                    | Failure::InvalidRequest
+            ) {
+                if matches!(read, Read::Me) {
+                    self.profile.forget_verification();
                 }
-                local.verified();
-                local.cache.finish(&read, page)
-            }
-            Err(error) => {
-                if matches!(
-                    error,
-                    Failure::AccessDenied
-                        | Failure::RateLimited
-                        | Failure::CapabilityUnavailable
-                        | Failure::NotFound
-                        | Failure::ThreadRootRequired
-                        | Failure::CursorExpired
-                        | Failure::InvalidRequest
-                ) {
-                    if matches!(read, Read::Me) {
-                        self.profile.forget_verification();
-                    }
-                    self.record_failure(error, false)?;
-                    let _ = active.idle(true).await;
-                } else {
-                    self.discard_session(&mut active, error).await?;
-                }
-                Err(error)
+                self.record_failure(error, false)?;
+            } else {
+                self.discard_session(active, error).await?;
+                return Err(error);
             }
         }
+        // Freezing an unsupported or proxied tab is optional.
+        let _ = active.idle(true).await;
+        result
     }
 
     async fn fetch(
@@ -407,7 +419,6 @@ impl Manager {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
         if session_lost {
-            local.picker = Cache::default();
             self.profile.forget_verification();
             // End temporary grants and pending reviews, preserving completed receipts.
             local.queue.revoke();
@@ -424,6 +435,7 @@ impl Manager {
                 | Failure::ThreadRootRequired
         ) {
             local.cache.invalidate_changes(None);
+            local.picker = Cache::default();
         }
         local.phase = match error {
             Failure::IdentityMismatch => Phase::IdentityMismatch,

@@ -110,7 +110,11 @@ final class Helper {
         }
         running = (process, task)
         defer { if running?.process === process { running = nil } }
-        let result = try await task.value
+        let result = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            if command == "menu-directory", process.isRunning { process.terminate() }
+        }
         if starting {
             server = process
         } else if process.terminationStatus != 0 {

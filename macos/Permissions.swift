@@ -63,6 +63,8 @@ final class PermissionPage: ObservableObject {
     @Published private(set) var saved = false
 
     @Published var picker: ConversationSelection?
+    private var directoryTask: Task<Void, Never>?
+    private var selections: [ConversationDirectory: Set<String>] = [:]
 
     var dirty: Bool { original != nil && original != draft }
 
@@ -83,23 +85,35 @@ final class PermissionPage: ObservableObject {
 
     func choose(_ directory: ConversationDirectory, model: MenuModel) async {
         guard picker == nil, model.busy == nil else { return }
-        let ids = draft[keyPath: directory.ids] ?? original?[keyPath: directory.ids] ?? []
+        let ids = selections[directory] ?? draft[keyPath: directory.ids] ?? []
         picker = ConversationSelection(directory: directory, selected: ids)
         await loadMore(model)
     }
 
     func loadMore(_ model: MenuModel) async {
         guard let picker, let original, model.current.server == .active, model.busy == nil else { return }
-        do {
-            let page = try await model.directory(picker.directory, revision: original.revision, cursor: picker.cursor)
-            self.picker?.append(page)
-        } catch {
-            self.picker?.failed = true
+        let task = Task {
+            do {
+                try Task.checkCancellation()
+                let page = try await model.directory(picker.directory, revision: original.revision, cursor: picker.cursor)
+                if !Task.isCancelled { self.picker?.append(page) }
+            } catch {
+                if !Task.isCancelled { self.picker?.failed = true }
+            }
         }
+        directoryTask = task
+        await task.value
+    }
+
+    func cancelPicker() {
+        directoryTask?.cancel()
+        directoryTask = nil
+        picker = nil
     }
 
     func finishPicking() {
         guard let picker else { return }
+        selections[picker.directory] = picker.selected
         if picker.selected.isEmpty {
             setScope(picker.directory.scope, .none)
         } else {
@@ -120,6 +134,9 @@ final class PermissionPage: ObservableObject {
     private func request(_ model: MenuModel, changes: MenuPermissions.Changes) async {
         do {
             let result = try await model.permissions(changes)
+            selections.removeAll()
+            if let chats = result.selectedChats { selections[.chats] = chats }
+            if let channels = result.selectedChannels { selections[.channels] = channels }
             original = result
             draft = result
             failed = false

@@ -101,7 +101,7 @@ extension Panel {
         let clear = picker.selected.isEmpty && permissions.draft[keyPath: picker.directory.scope] == .selected
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Button("Cancel") { permissions.picker = nil }
+                Button("Cancel") { permissions.cancelPicker() }
                     .buttonStyle(.link)
                 Spacer()
                 Text(picker.directory.title).font(.system(size: 14, weight: .semibold))
@@ -157,6 +157,7 @@ extension Panel {
         }
         .controlSize(.small)
         .font(.system(size: 13))
+        .onDisappear { permissions.cancelPicker() }
     }
 
     private func conversationRow(_ row: ConversationChoice, picker: ConversationSelection) -> some View {
