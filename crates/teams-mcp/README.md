@@ -180,14 +180,23 @@ message content and recipient details when you open **Message Approvals**.
 
 After signing in, open **Permissions**. The settings apply to every local MCP
 client, including all clients with the HTTP token. You can edit them while the
-server is running or stopped. The panel reads local settings only.
+server is running or stopped. Opening Permissions reads local settings only.
 
 - **Teams chats** covers private, group and meeting chats, including notes.
   **Teams channels** covers every thread in the allowed channels.
 - **Activity** and **Saved messages** follow those conversation limits.
   An existing CLI grant for general Activity alerts is shown separately.
-- **Selected** preserves a list configured by CLI. Choosing **All** or **Off**
-  replaces that list. Losing read access removes dependent grants.
+- With the server running, choose **Selected** or **Edit** to browse the Teams
+  directory. Search loaded names, team names and IDs, or paste a Teams chat,
+  channel or message link to find its conversation. **Load More** fetches
+  another page. Browsing leaves client access unchanged.
+- Choose up to 100 chats and 100 channels. **Selected only** includes choices
+  made in the CLI. Unresolved names appear as IDs, including while the server
+  is stopped. A message link selects the entire conversation once checked.
+- Choose **Done** to return to the draft, then **Save Changes** to apply it.
+  Clear the last checkbox and choose **Turn Off** to revoke access. **All**
+  or **Off** replaces the selection on save. Losing read access removes
+  dependent grants.
 
 **Send messages** applies to messages, channel posts and replies in the chats
 and channels clients can read. Set read access first, then choose a mode.
@@ -774,8 +783,8 @@ teams-mcp access --deny-chats
 `--allow-all-chats` covers supported private, group and meeting chats.
 `--allow-all-channels` grants all supported channels visible to the account.
 Use these options only if the MCP client should see that full scope.
-Use [Permissions](#menu-permissions) for broad access, or the terminal for
-specific selections and logout. Other programs running as your OS user share that trust boundary.
+Use [Permissions](#menu-permissions) or the terminal to select conversations.
+Use the terminal to log out. Other programs running as your OS user share that trust boundary.
 
 ```sh
 teams-mcp logout --confirm

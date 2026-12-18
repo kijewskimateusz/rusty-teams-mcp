@@ -99,6 +99,11 @@ enum MenuTests {
         await page.load(model)
         precondition(page.open && !page.failed && !page.dirty)
         precondition(page.draft.chats == .selected && page.draft.send == .off)
+        precondition(page.draft.selectedChats == ["48:notes"])
+        await page.choose(.chats, model: model)
+        precondition(page.picker?.results.first?.id == "48:notes")
+        page.picker = nil
+        precondition(!page.dirty)
         page.draft.saved = true
         page.draft.activity = .scoped
         await page.save(model)
@@ -123,6 +128,16 @@ enum MenuTests {
         precondition(page.enablingSend)
         await page.save(model)
         precondition(page.saved && page.draft.send == .direct && !page.dirty)
+        var selection = ConversationSelection(directory: .chats, selected: ["48:notes"])
+        selection.append(sampleChats)
+        selection.selected.insert("19:alpha@thread.v2")
+        page.picker = selection
+        page.finishPicking()
+        precondition(page.dirty && page.draft.send == .off)
+        page.draft.send = .direct
+        precondition(page.enablingSend)
+        await page.save(model)
+        precondition(page.saved && page.draft.selectedChats == selection.selected && page.draft.send == .direct)
         stale.draft.saved = false
         await stale.save(model)
         precondition(stale.failed && !stale.saved)
@@ -143,6 +158,66 @@ enum MenuTests {
         await page.save(model)
         precondition(page.saved && !page.dirty)
         precondition(!FileManager.default.fileExists(atPath: home.appendingPathComponent("p-work.browser").path))
+    }
+
+    static let sampleChats = ConversationBatch(items: [
+        .init(id: "19:alpha@thread.v2", title: "Platform planning", team: nil, kind: "group"),
+        .init(id: "19:ada@unq.gbl.spaces", title: "Ada Example", team: nil, kind: "oneOnOne"),
+        .init(id: "19:design@thread.v2", title: "Design review", team: nil, kind: "meeting"),
+        .init(id: "19:beta@thread.v2", title: "Release coordination", team: nil, kind: "group"),
+        .init(id: "48:notes", title: "Notes", team: nil, kind: "notes"),
+        .init(id: "19:ops@thread.v2", title: "Operations", team: nil, kind: "group")
+    ], cursor: "more", partial: true)
+
+    @MainActor static func testPicker() async throws {
+        let initial = Data(#"{"chats":"none","channels":"none","activity":"none","saved":false,"send":"off","revision":"current"}"#.utf8)
+        let model = MenuModel { arguments, data in
+            switch arguments.first {
+            case "status": return Data(#"{"server":"active","state":"ready"}"#.utf8)
+            case "menu-permissions": return initial
+            case "menu-directory":
+                let query = try JSONDecoder().decode([String:String].self, from: data!)
+                precondition(query == ["revision":"current", "directory":"channels"])
+                return Data(#"{"items":[{"id":"19:s@thread.tacv2","team":"Platform","title":"General","kind":"channel"}],"partial":false}"#.utf8)
+            default: preconditionFailure("Unexpected helper command")
+            }
+        }
+        await model.refresh()
+        let page = PermissionPage()
+        await page.load(model)
+        await page.choose(.channels, model: model)
+        page.picker?.search = "plat"
+        precondition(page.picker?.results.first?.title == "General")
+        page.picker?.search = "https://teams.microsoft.com/l/channel/19%3As%40thread.tacv2/General"
+        precondition(page.picker?.results.count == 1 && !page.dirty)
+        page.picker?.selected.insert("19:s@thread.tacv2")
+        page.finishPicking()
+        let changes = page.draft.changes(from: page.original!)
+        precondition(changes.selectedChannels == ["19:s@thread.tacv2"] && changes.channels == nil)
+        precondition(changes.chats == nil && changes.selectedChats == nil)
+        await page.choose(.channels, model: model)
+        page.picker?.selected.removeAll()
+        page.finishPicking()
+        precondition(!page.dirty && page.draft.channels == .none)
+
+        var picker = ConversationSelection(directory: .chats, selected: ["19:missing@thread.v2"])
+        picker.append(sampleChats)
+        picker.append(sampleChats)
+        precondition(picker.results.count == 7 && picker.cursor == "more")
+        picker.selectedOnly = true
+        precondition(picker.results.map(\.id) == ["19:missing@thread.v2"])
+        picker.append(.init(items: [.init(id: "19:missing@thread.v2", title: "Łódź", team: nil, kind: "group")],
+                            cursor: nil, partial: false))
+        precondition(picker.results.first?.title == "Łódź" && picker.cursor == nil)
+        picker.selectedOnly = false
+        picker.search = "https://teams.cloud.microsoft/l/message/19:alpha@thread.v2/123?context=chat"
+        precondition(picker.results.map(\.id) == ["19:alpha@thread.v2"])
+        picker.search = "https://example.com/l/chat/19:alpha@thread.v2/conversations"
+        precondition(picker.results.isEmpty)
+        for index in 1...100 { picker.setChecked("19:sample\(index)@thread.v2", true) }
+        precondition(picker.selected.count == 100)
+        picker.setChecked("19:missing@thread.v2", false)
+        precondition(picker.selected.count == 99)
     }
 
     static let queued = Data(#"{"server":"active","state":"ready","pending_messages":2,"last_verified_at":1797424200}"#.utf8)
@@ -288,6 +363,7 @@ enum MenuTests {
 
     @MainActor static func main() async throws {
         try testClientSetup()
+        try await testPicker()
         try await testReview()
         let active = Data(#"{"server":"active","state":"ready","last_verified_at":1797424200}"#.utf8)
         let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)
@@ -420,6 +496,7 @@ enum MenuTests {
                 ("queued", queued, false), ("review", queued, false), ("review-long", queued, false),
                 ("review-long-expanded", queued, false), ("review-image", queued, false),
                 ("review-group", queued, false), ("review-group-expanded", queued, false),
+                ("permissions-picker", active, false),
                 ("permissions-review", active, false), ("permissions", active, false), ("permissions-custom", active, false),
                 ("permissions-enable", active, false), ("permissions-empty", active, false),
                 ("login", first, false), ("inactive", inactive, false),
@@ -437,8 +514,10 @@ enum MenuTests {
                 let page = PermissionPage()
                 if name.hasPrefix("permissions") {
                     let state = switch name {
+                    case "permissions-picker":
+                        #"{"chats":"selected","selected_chats":["19:alpha@thread.v2","19:design@thread.v2"],"channels":"none","activity":"none","saved":false,"send":"off","revision":"demo"}"#
                     case "permissions-custom":
-                        #"{"chats":"selected","channels":"selected","activity":"including_general","saved":false,"send":"custom","revision":"demo"}"#
+                        #"{"chats":"selected","selected_chats":["48:notes"],"channels":"selected","selected_channels":["19:s@thread.tacv2"],"activity":"including_general","saved":false,"send":"custom","revision":"demo"}"#
                     case "permissions-empty":
                         #"{"chats":"none","channels":"none","activity":"none","saved":false,"send":"off","revision":"demo"}"#
                     default:
@@ -446,6 +525,10 @@ enum MenuTests {
                     }
                     reply = Data(state.utf8)
                     await page.load(model)
+                    if name == "permissions-picker" {
+                        page.picker = ConversationSelection(directory: .chats, selected: page.draft.selectedChats!)
+                        page.picker?.append(sampleChats)
+                    }
                     if name == "permissions-review" { page.draft.send = .review }
                     if name == "permissions-enable" { page.draft.send = .direct }
                 }

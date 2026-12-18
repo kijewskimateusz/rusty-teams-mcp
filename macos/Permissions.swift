@@ -17,19 +17,38 @@ struct MenuPermissions: Decodable, Equatable {
     var saved: Bool
     var send: Sending
 
+    var selectedChats, selectedChannels: Set<String>?
+
     var canSend: Bool { chats != .none || channels != .none }
 
-    func changes(from initial: Self) -> [String] {
-        var args: [String] = []
-        if chats != initial.chats { args += ["--chats", String(chats == .all)] }
-        if channels != initial.channels { args += ["--channels", String(channels == .all)] }
-        if activity != initial.activity { args += ["--activity", String(activity != .none)] }
-        if saved != initial.saved { args += ["--saved", String(saved)] }
-        // Reconfirm sending when the read scope changes in the same edit.
-        if send != initial.send || (send.enabled && (chats != initial.chats || channels != initial.channels)) {
-            args += ["--send", send.rawValue]
+    func scopeChanged(from initial: Self) -> Bool {
+        chats != initial.chats || channels != initial.channels ||
+            selectedChats != initial.selectedChats || selectedChannels != initial.selectedChannels
+    }
+
+    struct Changes: Encodable {
+        var revision: String?
+        var chats, channels, activity, saved: Bool?
+        var selectedChats, selectedChannels: Set<String>?
+        var send: String?
+    }
+
+    func changes(from initial: Self) -> Changes {
+        var edits = Changes(revision: initial.revision)
+        if chats != initial.chats || selectedChats != initial.selectedChats {
+            if chats == .selected { edits.selectedChats = selectedChats }
+            else { edits.chats = chats == .all }
         }
-        return args.isEmpty ? [] : ["--revision", initial.revision] + args
+        if channels != initial.channels || selectedChannels != initial.selectedChannels {
+            if channels == .selected { edits.selectedChannels = selectedChannels }
+            else { edits.channels = channels == .all }
+        }
+        if activity != initial.activity { edits.activity = activity != .none }
+        if saved != initial.saved { edits.saved = saved }
+        if send != initial.send || (send.enabled && scopeChanged(from: initial)) {
+            edits.send = send.rawValue
+        }
+        return edits
     }
 }
 
@@ -43,24 +62,54 @@ final class PermissionPage: ObservableObject {
     @Published private(set) var failed = false
     @Published private(set) var saved = false
 
+    @Published var picker: ConversationSelection?
+
     var dirty: Bool { original != nil && original != draft }
 
     var enablingSend: Bool {
-        draft.send == .direct && (original?.send != .direct || original?.chats != draft.chats
-                                  || original?.channels != draft.channels)
+        draft.send == .direct && (original?.send != .direct || original.map { draft.scopeChanged(from: $0) } == true)
     }
 
     func setScope(_ key: WritableKeyPath<MenuPermissions, MenuPermissions.Scope>,
-                  _ scope: MenuPermissions.Scope) {
-        guard draft[keyPath: key] != scope else { return }
+                  _ scope: MenuPermissions.Scope, ids: Set<String>? = nil) {
+        let selection = key == \.chats ? \MenuPermissions.selectedChats : \MenuPermissions.selectedChannels
+        guard draft[keyPath: key] != scope || draft[keyPath: selection] != ids else { return }
         draft[keyPath: key] = scope
+        draft[keyPath: selection] = ids
         if draft.send.enabled {
             draft.send = original?.send == .custom ? .custom : .off
         }
     }
 
+    func choose(_ directory: ConversationDirectory, model: MenuModel) async {
+        guard picker == nil, model.busy == nil else { return }
+        let ids = draft[keyPath: directory.ids] ?? original?[keyPath: directory.ids] ?? []
+        picker = ConversationSelection(directory: directory, selected: ids)
+        await loadMore(model)
+    }
+
+    func loadMore(_ model: MenuModel) async {
+        guard let picker, let original, model.current.server == .active, model.busy == nil else { return }
+        do {
+            let page = try await model.directory(picker.directory, revision: original.revision, cursor: picker.cursor)
+            self.picker?.append(page)
+        } catch {
+            self.picker?.failed = true
+        }
+    }
+
+    func finishPicking() {
+        guard let picker else { return }
+        if picker.selected.isEmpty {
+            setScope(picker.directory.scope, .none)
+        } else {
+            setScope(picker.directory.scope, .selected, ids: picker.selected)
+        }
+        self.picker = nil
+    }
+
     func load(_ model: MenuModel) async {
-        await request(model, changes: [])
+        await request(model, changes: .init())
     }
 
     func save(_ model: MenuModel) async {
@@ -68,13 +117,13 @@ final class PermissionPage: ObservableObject {
         await request(model, changes: draft.changes(from: original))
     }
 
-    private func request(_ model: MenuModel, changes: [String]) async {
+    private func request(_ model: MenuModel, changes: MenuPermissions.Changes) async {
         do {
             let result = try await model.permissions(changes)
             original = result
             draft = result
             failed = false
-            saved = !changes.isEmpty
+            saved = changes.revision != nil
         } catch {
             failed = true
             saved = false
@@ -163,11 +212,10 @@ extension Panel {
     private func readCard(_ original: MenuPermissions) -> some View {
         card {
             Text("Read access").fontWeight(.semibold)
-            scopeControl("Teams chats", \.chats, original)
-            scopeControl("Teams channels", \.channels, original)
-            if (original.chats == .selected && permissions.draft.chats != .selected)
-                || (original.channels == .selected && permissions.draft.channels != .selected) {
-                detail("Changing a selection replaces its CLI list and removes any grants that lose read access.")
+            scopeControl(.chats)
+            scopeControl(.channels)
+            if permissions.draft.scopeChanged(from: original) {
+                detail("Saving removes grants for conversations that lose read access.")
             } else {
                 detail("Includes private, group and meeting chats and all threads in allowed channels.")
             }
@@ -184,27 +232,31 @@ extension Panel {
         }
     }
 
-    @ViewBuilder private func scopeControl(_ title: String,
-                                           _ key: WritableKeyPath<MenuPermissions, MenuPermissions.Scope>,
-                                           _ original: MenuPermissions) -> some View {
-        if original[keyPath: key] == .selected {
-            Text(title)
-            Picker(title, selection: Binding(
-                get: { permissions.draft[keyPath: key] },
-                set: { permissions.setScope(key, $0) }
-            )) {
-                Text("Off").tag(MenuPermissions.Scope.none)
-                Text("Selected").tag(MenuPermissions.Scope.selected)
-                Text("All").tag(MenuPermissions.Scope.all)
+    @ViewBuilder private func scopeControl(_ directory: ConversationDirectory) -> some View {
+        let key = directory.scope
+        let choose: () -> Void = { Task { await permissions.choose(directory, model: model) } }
+        HStack {
+            Text(directory.title)
+            Spacer()
+            if let ids = permissions.draft[keyPath: directory.ids] {
+                Button("Edit (\(ids.count))") { choose() }
+                    .buttonStyle(.link)
+                    .accessibilityLabel("Edit \(ids.count) selected \(directory.rawValue)")
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-        } else {
-            switchRow(title, Binding(
-                get: { permissions.draft[keyPath: key] == .all },
-                set: { permissions.setScope(key, $0 ? .all : .none) }
-            ))
         }
+        Picker(directory.title, selection: Binding(
+            get: { permissions.draft[keyPath: key] },
+            set: { scope in
+                if scope == .selected { choose() }
+                else { permissions.setScope(key, scope) }
+            }
+        )) {
+            Text("Off").tag(MenuPermissions.Scope.none)
+            Text("Selected").tag(MenuPermissions.Scope.selected)
+            Text("All").tag(MenuPermissions.Scope.all)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
     }
 
     private func sendCard(_ original: MenuPermissions) -> some View {
@@ -226,8 +278,7 @@ extension Panel {
             } else {
                 switch permissions.draft.send {
                 case .off:
-                    if original.send.enabled && (original.chats != permissions.draft.chats ||
-                                                 original.channels != permissions.draft.channels) {
+                    if original.send.enabled && permissions.draft.scopeChanged(from: original) {
                         detail("Read access changed. Choose a sending mode for the new conversations.")
                     } else {
                         detail("Clients cannot send messages, channel posts or replies.")

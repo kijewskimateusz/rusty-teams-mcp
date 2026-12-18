@@ -1,3 +1,4 @@
+pub(crate) mod directory;
 mod dispatch;
 mod events;
 pub(crate) mod journal;
@@ -73,6 +74,8 @@ struct Local {
     generation: CancellationToken,
     reads: HashMap<Read, Pending>,
     cache: Cache,
+    // Picker continuations must never be accepted by an MCP request.
+    picker: Cache,
     window: Option<Arc<events::Window>>,
     queue: journal::Queue,
 }
@@ -87,6 +90,7 @@ impl Local {
             generation: CancellationToken::new(),
             reads: HashMap::new(),
             cache: Cache::default(),
+            picker: Cache::default(),
             window: None,
             queue: journal::Queue::default(),
         }
@@ -100,6 +104,7 @@ impl Local {
         }
         self.generation = CancellationToken::new();
         self.reads.clear();
+        self.picker = Cache::default();
         // Keep only deletion markers across access changes within this account.
         self.cache.invalidate_changes(None);
     }
@@ -402,6 +407,7 @@ impl Manager {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
         if session_lost {
+            local.picker = Cache::default();
             self.profile.forget_verification();
             // End temporary grants and pending reviews, preserving completed receipts.
             local.queue.revoke();
@@ -606,6 +612,7 @@ impl Manager {
             | OwnerCommand::Verify
             | OwnerCommand::Stop
             | OwnerCommand::Permissions(_)
+            | OwnerCommand::MenuDirectory(_)
             | OwnerCommand::RegenerateHttpToken
             | OwnerCommand::Review
             | OwnerCommand::ReviewMessage

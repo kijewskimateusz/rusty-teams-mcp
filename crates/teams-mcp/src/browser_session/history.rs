@@ -628,3 +628,132 @@ async fn channel_details_and_members_are_fetched_only_on_request() {
     );
     fake.done();
 }
+
+#[tokio::test]
+async fn picker_directory_is_private_even_with_chat_access_off() {
+    use crate::manager::directory::{Directory, DirectoryRequest};
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&temp).await;
+    let first = manager.menu_permissions(Default::default()).unwrap();
+    let snapshot = manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(first.revision),
+            chats: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let query = |directory| DirectoryRequest {
+        revision: snapshot.revision.clone(),
+        directory,
+        cursor: None,
+    };
+    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    tokio::task::yield_now().await;
+    let chats: Value = crate::control::owner_request(
+        &manager.profile,
+        &OwnerCommand::MenuDirectory(query(Directory::Chats)),
+    )
+    .await
+    .unwrap();
+    let rows = chats["items"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["id"] == OTHER && r["title"] == "Forbidden")
+    );
+    assert!(rows.iter().any(|r| r["id"] == "48:notes"));
+    assert!(
+        rows.iter()
+            .all(|r| r.as_object().unwrap().len() == 4 && r["id"] != "48:notifications")
+    );
+    assert_eq!(
+        manager.read(Read::Chats(List::default())).await,
+        Err(Failure::AccessDenied)
+    );
+    let channels = manager
+        .menu_directory(query(Directory::Channels))
+        .await
+        .unwrap();
+    assert!(
+        channels["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["team"] == "Platform" && r["title"] == "General")
+    );
+    assert!(channels.to_string().contains("Denied channel"));
+    let client = manager.read(Read::Channels(List::default())).await.unwrap();
+    assert!(!client.to_string().contains("Denied channel"));
+    assert_eq!(fake.0.lock().unwrap().pages(), 0);
+    assert_eq!(
+        manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision,
+        snapshot.revision
+    );
+
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(snapshot.revision.clone()),
+            channels: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        manager.menu_directory(query(Directory::Chats)).await,
+        Err(Failure::VersionConflict)
+    );
+    listener.abort();
+}
+
+#[tokio::test]
+async fn picker_cursors_are_isolated_and_identity_changes_fail_closed() {
+    use crate::manager::directory::{Directory, DirectoryRequest};
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&temp).await;
+    let revision = manager
+        .menu_permissions(Default::default())
+        .unwrap()
+        .revision;
+    let query = |cursor| DirectoryRequest {
+        revision: revision.clone(),
+        directory: Directory::Chats,
+        cursor,
+    };
+    fake.answer(
+        "/conversations?",
+        json!({"conversations":[
+        {"id":CHAT, "threadProperties":{"productThreadType":"Chat","topic":"First"}}
+    ],"_metadata":{"backwardLink":format!("{}?token=picker", catalog())}}),
+    );
+    let first = manager.menu_directory(query(None)).await.unwrap();
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    assert_eq!(
+        manager
+            .read(Read::Chats(List {
+                cursor: Some(cursor.clone()),
+                ..Default::default()
+            }))
+            .await,
+        Err(Failure::CursorExpired)
+    );
+    fake.answer(
+        "token=picker",
+        json!({"conversations":[
+            {"id":OTHER, "threadProperties":{"productThreadType":"Chat","topic":"Second"}}
+        ]}),
+    );
+    let second = manager.menu_directory(query(Some(cursor))).await.unwrap();
+    assert_eq!(second["items"][0]["id"], OTHER);
+    assert!(second["cursor"].is_null());
+    fake.done();
+    fake.0.lock().unwrap().changed_tenant = true;
+    assert_eq!(
+        manager.menu_directory(query(None)).await,
+        Err(Failure::IdentityMismatch)
+    );
+    assert_eq!(manager.status()["state"], "identity_mismatch");
+    assert_eq!(manager.status()["chat_access"], "none");
+}

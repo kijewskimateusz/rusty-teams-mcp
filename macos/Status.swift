@@ -210,15 +210,31 @@ final class MenuModel: ObservableObject {
         failedAction = succeeded ? nil : action
     }
 
-    func permissions(_ changes: [String]) async throws -> MenuPermissions {
+    func permissions(_ changes: MenuPermissions.Changes) async throws -> MenuPermissions {
         guard !refreshing, busy == nil, !stopping, current.action == .verify else {
             throw CocoaError(.fileReadUnknown)
         }
         busy = .permissions
         defer { busy = nil }
-        let data = try await request(["permissions"] + changes, nil)
-        if !changes.isEmpty { await loadStatus() }
-        return try JSONDecoder().decode(MenuPermissions.self, from: data)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let data = try await request(["menu-permissions"], encoder.encode(changes))
+        if changes.revision != nil { await loadStatus() }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(MenuPermissions.self, from: data)
+    }
+
+    func directory(_ directory: ConversationDirectory, revision: String, cursor: String?) async throws -> ConversationBatch {
+        guard !refreshing, busy == nil, !stopping, current.server == .active, current.action == .verify else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        busy = .permissions
+        defer { busy = nil }
+        var input = ["directory": directory.rawValue, "revision": revision]
+        input["cursor"] = cursor
+        let data = try await request(["menu-directory"], JSONEncoder().encode(input))
+        return try JSONDecoder().decode(ConversationBatch.self, from: data)
     }
 
     func reviewMessage() async throws -> MessagePreview? {

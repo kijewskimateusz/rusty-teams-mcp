@@ -222,6 +222,9 @@ async fn respond(
         OwnerCommand::Permissions(change) => {
             return send(&mut stream, &manager.menu_permissions(change)).await;
         }
+        OwnerCommand::MenuDirectory(query) => {
+            return send(&mut stream, &manager.menu_directory(query).await).await;
+        }
         OwnerCommand::RegenerateHttpToken => {
             let result = http
                 .ok_or(Failure::ProfileInUse)
@@ -405,21 +408,43 @@ fn terminal_image(image: &mut serde_json::Value) -> Result<String> {
     Ok(output)
 }
 
-/// Menu helpers use anonymous pipes. Never accept a decision on the command
-/// line or print a preview and its one-use proof to a terminal or a file.
+/// Keep private menu data out of process arguments, terminals and files.
+fn pipe(stream: impl std::os::fd::AsFd) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let file = std::fs::File::from(stream.as_fd().try_clone_to_owned()?);
+    if !file.metadata()?.file_type().is_fifo() {
+        return Err(Failure::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn menu_input<T: DeserializeOwned>(limit: u64) -> Result<T> {
+    use std::io::{Read as _, stdin};
+    pipe(stdin())?;
+    let mut bytes = Vec::new();
+    stdin().take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Failure::InvalidRequest);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRequest)
+}
+
+pub async fn menu_permissions(directory: bool) -> Result<serde_json::Value> {
+    pipe(std::io::stdout())?;
+    if directory {
+        let query = menu_input(1024)?;
+        let profile = Profile::existing()?.ok_or(Failure::LoginRequired)?;
+        return owner_request(&profile, &OwnerCommand::MenuDirectory(query)).await;
+    }
+    // Up to 100 IDs of 512 bytes each in both categories.
+    let mut change: crate::PermissionChange = menu_input(128 * 1024)?;
+    change.include_selections = true;
+    serde_json::to_value(crate::permissions(change).await?).map_err(|_| Failure::InvalidRequest)
+}
+
 pub async fn menu_review(decide: bool) -> Result<serde_json::Value> {
     use serde_json::{Value, json};
-    use std::io::{Read as _, stdin, stdout};
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::FileTypeExt;
-    fn pipe(stream: impl AsFd) -> Result<()> {
-        let file = std::fs::File::from(stream.as_fd().try_clone_to_owned()?);
-        if !file.metadata()?.file_type().is_fifo() {
-            return Err(Failure::InvalidRequest);
-        }
-        Ok(())
-    }
-    pipe(stdout())?;
+    pipe(std::io::stdout())?;
     let profile = Profile::existing()?.ok_or(Failure::OwnerUnavailable)?;
     if !decide {
         return timeout(
@@ -429,14 +454,7 @@ pub async fn menu_review(decide: bool) -> Result<serde_json::Value> {
         .await
         .map_err(|_| Failure::OwnerUnavailable)?;
     }
-    pipe(stdin())?;
-    let mut bytes = Vec::new();
-    stdin().take(1025).read_to_end(&mut bytes)?;
-    if bytes.len() > 1024 {
-        return Err(Failure::InvalidRequest);
-    }
-    let input: MessageDecision =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRequest)?;
+    let input: MessageDecision = menu_input(1024)?;
     match owner_request::<Value>(&profile, &OwnerCommand::MessageDecision(input)).await {
         Ok(receipt) => Ok(json!({"state": receipt["state"]})),
         Err(Failure::ReviewExpired) => Ok(json!({"state":"expired"})),

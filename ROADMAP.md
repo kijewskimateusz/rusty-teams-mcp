@@ -43,7 +43,8 @@ access limits and the behavior of each tool.
   the send, or leave it pending.
   The menu and CLI share the same one-use approvals and delivery checks.
   Other operations retain their own grants and terminal review.
-- The owner can keep existing CLI selections. The backend applies only the
+- The owner can edit CLI selections, search loaded conversations or paste
+  a Teams link in the menu. The backend applies only the
   edited categories, rejects stale changes and refreshes the available tools
   without restarting the server.
 
@@ -87,10 +88,8 @@ A merge to `main` runs tests only.
 
 Stage 12 is on hold. Guest organizations and Teams Free remain outside the pilot.
 
-Individual chat and channel selection stays available in the CLI. Possible
-future menu work includes selecting conversations by Teams link, previewing
-the full scope of a thread link, expiring read grants and separate permissions
-per client.
+Possible future menu work includes expiring read grants and separate
+permissions per client.
 
 ## Out of scope
 

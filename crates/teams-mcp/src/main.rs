@@ -154,6 +154,10 @@ enum Command {
     #[command(hide = true)]
     MenuReview,
     #[command(hide = true)]
+    MenuPermissions,
+    #[command(hide = true)]
+    MenuDirectory,
+    #[command(hide = true)]
     MenuDecision,
     /// Close this session and remove its local browser data and permissions.
     Logout {
@@ -229,6 +233,13 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
             )
         }
         Command::Policy { change } => (OwnerCommand::Policy(change), "Policy updated."),
+        Command::MenuPermissions | Command::MenuDirectory => {
+            println!(
+                "{}",
+                teams_mcp::menu_permissions(matches!(command, Command::MenuDirectory)).await?
+            );
+            return Ok(());
+        }
         Command::MenuReview | Command::MenuDecision => {
             println!(
                 "{}",
