@@ -1,4 +1,5 @@
-//! Owner-only menu settings. Never send account, conversation or grant IDs to the panel.
+//! Owner-only menu settings. Only the private picker helper requests selected IDs.
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use mcp::Access;
@@ -30,6 +31,15 @@ pub struct PermissionChange {
     /// Replace send rules. Allow messages, posts and replies in readable conversations.
     #[arg(long)]
     pub send: Option<SendMode>,
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) include_selections: bool,
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_chats: Option<BTreeSet<String>>,
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_channels: Option<BTreeSet<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,10 +87,14 @@ pub struct PermissionSnapshot {
     activity: ActivityAccess,
     saved: bool,
     send: SendScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_chats: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_channels: Option<BTreeSet<String>>,
 }
 
 impl PermissionSnapshot {
-    fn read(settings: &Settings) -> Result<Self> {
+    pub(super) fn read(settings: &Settings, include_selections: bool) -> Result<Self> {
         if settings.mismatch {
             return Err(Failure::IdentityMismatch);
         }
@@ -89,6 +103,10 @@ impl PermissionSnapshot {
         }
         // Include the account binding and all CLI selections in the concurrency check.
         let bytes = serde_json::to_vec(settings).map_err(|_| Failure::ProfileUnavailable)?;
+        let selected = |access: &Access| match access {
+            Access::Selected(ids) if include_selections => Some(ids.clone()),
+            _ => None,
+        };
         Ok(Self {
             revision: crate::operations::hash(bytes),
             chats: (&settings.chats).into(),
@@ -96,6 +114,8 @@ impl PermissionSnapshot {
             activity: settings.activity,
             saved: settings.saved,
             send: settings.send_scope(),
+            selected_chats: selected(&settings.chats),
+            selected_channels: selected(&settings.channels),
         })
     }
 }
@@ -107,8 +127,10 @@ impl PermissionChange {
         profile: &Profile,
         settings: &mut Settings,
     ) -> Result<(PermissionSnapshot, bool)> {
-        let before = PermissionSnapshot::read(settings)?;
+        let before = PermissionSnapshot::read(settings, self.include_selections)?;
         if self.send.is_none()
+            && self.selected_chats.is_none()
+            && self.selected_channels.is_none()
             && [self.chats, self.channels, self.activity, self.saved]
                 .iter()
                 .all(Option::is_none)
@@ -119,13 +141,22 @@ impl PermissionChange {
             return Err(Failure::VersionConflict);
         }
         let mut next = settings.clone();
-        let access = |enabled| if enabled { Access::All } else { Access::None };
-        if let Some(chats) = self.chats {
-            next.chats = access(chats);
+        fn update(
+            scope: &mut Access,
+            all: Option<bool>,
+            ids: Option<BTreeSet<String>>,
+        ) -> Result<()> {
+            *scope = match (all, ids) {
+                (Some(_), Some(_)) => return Err(Failure::InvalidRequest),
+                (Some(true), None) => Access::All,
+                (Some(false), None) => Access::None,
+                (None, Some(ids)) => Access::Selected(ids),
+                (None, None) => return Ok(()),
+            };
+            Ok(())
         }
-        if let Some(channels) = self.channels {
-            next.channels = access(channels);
-        }
+        update(&mut next.chats, self.chats, self.selected_chats)?;
+        update(&mut next.channels, self.channels, self.selected_channels)?;
         if let Some(activity) = self.activity {
             next.activity = if activity {
                 ActivityAccess::Scoped
@@ -147,7 +178,7 @@ impl PermissionChange {
         validate_access(&next.chats, &next.channels)?;
         next.prune_grants();
         next.validate_grants()?;
-        let after = PermissionSnapshot::read(&next)?;
+        let after = PermissionSnapshot::read(&next, self.include_selections)?;
         let changed = before.revision != after.revision;
         if changed {
             profile.save(&next)?;

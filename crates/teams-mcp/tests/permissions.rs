@@ -304,3 +304,76 @@ async fn review_mode_survives_restart_and_supersedes_legacy_direct_sending() {
     server.close().await;
     assert_eq!(permissions(root, &[]).await, disabled);
 }
+
+async fn picker(root: &Path, edits: Value) -> Output {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut child = cli(root)
+        .arg("menu-permissions")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(edits.to_string().as_bytes())
+        .await
+        .unwrap();
+    child.wait_with_output().await.unwrap()
+}
+
+#[tokio::test]
+async fn picker_edits_are_atomic_revision_bound_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = &dir.path().join("data");
+    fixture(root).await;
+    let initial = permissions(root, &[]).await;
+    let first = picker(
+        root,
+        json!({
+            "revision":revision(&initial), "selected_chats":["48:notes"],
+            "selected_channels":["19:private@thread.tacv2"], "send":"direct"
+        }),
+    )
+    .await;
+    assert!(first.status.success());
+    let saved: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(saved["selected_chats"], json!(["48:notes"]));
+    assert_eq!(
+        saved["selected_channels"],
+        json!(["19:private@thread.tacv2"])
+    );
+    assert_eq!(saved["send"], "direct");
+    let server = Server::start(root).await;
+    let too_many: Vec<_> = (0..101).map(|i| format!("19:{i}@thread.v2")).collect();
+    for invalid in [
+        json!({"revision":revision(&initial),"chats":true}),
+        json!({"selected_chats":["48:notes"]}),
+        json!({"revision":revision(&saved),"selected_chats":[]}),
+        json!({"revision":revision(&saved),"selected_channels":["48:notes"]}),
+        json!({"revision":revision(&saved),"selected_chats":["19:test@thread.tacv2"]}),
+        json!({"revision":revision(&saved),"selected_chats":too_many}),
+        json!({"revision":revision(&saved),"selected_chats":["48:notes"],"chats":true}),
+    ] {
+        let result = picker(root, invalid).await;
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert_eq!(permissions(root, &[]).await["revision"], saved["revision"]);
+    }
+    let next = picker(
+        root,
+        json!({
+            "revision":revision(&saved),"selected_chats":["19:new@thread.v2"]
+        }),
+    )
+    .await;
+    let next: Value = serde_json::from_slice(&next.stdout).unwrap();
+    assert_eq!(next["selected_chats"], json!(["19:new@thread.v2"]));
+    assert_eq!(next["selected_channels"], saved["selected_channels"]);
+    assert_eq!(next["send"], "off");
+    assert_eq!(permissions(root, &[]).await["revision"], next["revision"]);
+    server.close().await;
+    assert!(!root.join("p-work.browser").exists());
+}

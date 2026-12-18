@@ -1,0 +1,180 @@
+import SwiftUI
+
+enum ConversationDirectory: String {
+    case chats, channels
+
+    var title: String { self == .chats ? "Teams chats" : "Teams channels" }
+    var scope: WritableKeyPath<MenuPermissions, MenuPermissions.Scope> {
+        self == .chats ? \.chats : \.channels
+    }
+    var ids: WritableKeyPath<MenuPermissions, Set<String>?> {
+        self == .chats ? \.selectedChats : \.selectedChannels
+    }
+}
+
+struct ConversationBatch: Decodable {
+    let items: [ConversationChoice]
+    let cursor: String?
+    let partial: Bool
+}
+
+struct ConversationChoice: Decodable, Identifiable {
+    let id: String
+    let title, team: String?
+    let kind: String
+
+    var subtitle: String {
+        switch kind {
+        case "channel": team ?? "Channel"
+        case "meeting": "Meeting chat"
+        case "group": "Group chat"
+        case "oneOnOne": "Private chat"
+        case "notes": "Personal notes"
+        default: "Name unavailable"
+        }
+    }
+}
+
+struct ConversationSelection {
+    let directory: ConversationDirectory
+    var selected: Set<String>
+    var search = ""
+    var selectedOnly = false
+    var failed = false
+    private(set) var cursor: String?
+    private(set) var partial = false
+    private let existing: Set<String>
+    private var items: [ConversationChoice] = []
+
+    init(directory: ConversationDirectory, selected: Set<String>) {
+        self.directory = directory
+        self.selected = selected
+        self.existing = selected
+    }
+
+    mutating func append(_ batch: ConversationBatch) {
+        var seen = Set(items.map(\.id))
+        items += batch.items.filter { seen.insert($0.id).inserted }
+        cursor = batch.cursor
+        partial = batch.partial
+        failed = false
+    }
+
+    // Treat a pasted Teams link as an exact local filter. Never follow it or grant access on paste.
+    static func linkID(_ value: String) -> String? {
+        guard let url = URLComponents(string: value), url.scheme == "https",
+              let host = url.host?.lowercased(), ["teams.microsoft.com", "teams.cloud.microsoft"].contains(host),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        let parts = url.percentEncodedPath.split(separator: "/")
+        guard parts.count >= 3, parts[0] == "l", ["chat", "channel", "message"].contains(parts[1]) else { return nil }
+        return String(parts[2]).removingPercentEncoding
+    }
+
+    mutating func setChecked(_ id: String, _ checked: Bool) {
+        if checked {
+            if selected.count < 100 { selected.insert(id) }
+        } else {
+            selected.remove(id)
+        }
+    }
+
+    var results: [ConversationChoice] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link = Self.linkID(query)
+        let known = Set(items.map(\.id))
+        // Preserve CLI selections even when a name is missing or on a later page.
+        let missing = existing.subtracting(known).sorted().map {
+            ConversationChoice(id: $0, title: nil, team: nil, kind: "unknown")
+        }
+        return (items + missing).filter { row in
+            guard !selectedOnly || selected.contains(row.id) else { return false }
+            if let link { return row.id == link }
+            return query.isEmpty || [row.title ?? "", row.team ?? "", row.id, row.subtitle]
+                .contains { $0.localizedStandardContains(query) }
+        }
+    }
+}
+
+extension Panel {
+    func conversationPicker(_ picker: ConversationSelection) -> some View {
+        let rows = picker.results
+        let clear = picker.selected.isEmpty && permissions.draft[keyPath: picker.directory.scope] == .selected
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Button("Cancel") { permissions.cancelPicker() }
+                    .buttonStyle(.link)
+                Spacer()
+                Text(picker.directory.title).font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button(clear ? "Turn Off" : "Done") { permissions.finishPicking() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy != nil || (picker.selected.isEmpty && !clear))
+            }
+            TextField("Search or paste a Teams link", text: Binding(
+                get: { picker.search }, set: { permissions.picker?.search = $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+            HStack {
+                Text("\(picker.selected.count) of 100 selected").foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Selected only", isOn: Binding(
+                    get: { picker.selectedOnly }, set: { permissions.picker?.selectedOnly = $0 }
+                )).toggleStyle(.checkbox)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { row in
+                        conversationRow(row, picker: picker)
+                        Divider()
+                    }
+                }
+            }
+            .frame(height: 235)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                if rows.isEmpty && model.busy == nil {
+                    Text("No matches in loaded \(picker.directory.rawValue)").foregroundStyle(.secondary)
+                }
+            }
+            if model.busy != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    detail("Loading \(picker.directory.rawValue)…")
+                }
+            } else if model.current.server != .active {
+                detail("Start the MCP server to browse names and add conversations.")
+            } else if picker.failed {
+                detail("Couldn’t load the list. Retry or reopen Permissions to refresh your session.")
+                Button("Try Again") { Task { await permissions.loadMore(model) } }
+            } else if picker.cursor != nil {
+                Button("Load More") { Task { await permissions.loadMore(model) } }
+            } else if picker.partial {
+                detail("Teams returned an incomplete list. Existing selections are preserved.")
+            }
+            detail(picker.directory == .channels
+                ? "Access includes every thread in a checked channel. Apply with Save Changes in Permissions."
+                : "Access includes the full chat history. Apply with Save Changes in Permissions.")
+        }
+        .controlSize(.small)
+        .font(.system(size: 13))
+        .onDisappear { permissions.cancelPicker() }
+    }
+
+    private func conversationRow(_ row: ConversationChoice, picker: ConversationSelection) -> some View {
+        let checked = picker.selected.contains(row.id)
+        return Toggle(isOn: Binding(get: { checked }, set: { enabled in
+            permissions.picker?.setChecked(row.id, enabled)
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: row.title ?? row.id).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: row.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .toggleStyle(.checkbox)
+        .disabled(!checked && picker.selected.count >= 100)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .help(row.id)
+    }
+}

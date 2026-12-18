@@ -10,6 +10,7 @@ struct Panel: View {
     var body: some View {
         Group {
             if review.open { reviewPage }
+            else if let picker = permissions.picker { conversationPicker(picker) }
             else if permissions.open { permissionsPage }
             else { dashboard }
         }

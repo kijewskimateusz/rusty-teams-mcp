@@ -107,7 +107,9 @@ on first use. To try the protocol without an account, change the arguments to
 
 After signing in, open **Permissions** in the macOS menu. Choose which chats,
 channels, Activity entries and saved messages MCP clients can read. New accounts
-start with everything off. Existing CLI selections appear as **Selected**.
+start with everything off. With the server running, choose **Selected** or
+**Edit** to search by name or paste a Teams link. Check the conversations
+you want to share, choose **Done**, then **Save Changes**.
 
 Under **Send messages**, choose how all clients can send messages, channel
 posts and replies in conversations they can read.
@@ -125,6 +127,7 @@ Changing chat or channel access resets sending. You can choose a mode again
 for the new scope before saving. [Read about scope and CLI rules](crates/teams-mcp/README.md#menu-permissions).
 
 <img src="macos/Tests/permissions-demo.png" alt="Menu permissions with Require approval selected" width="336">
+<img src="macos/Tests/picker-demo.png" alt="Selecting individual chats in the macOS menu" width="336">
 <img src="macos/Tests/review-demo.png" alt="Reviewing a long message to a group with Show more, Decline and Approve" width="336">
 
 ## Sign in and read your own notes

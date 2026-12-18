@@ -12,7 +12,7 @@ menu_temp="$(mktemp -d)"
 trap 'rm -rf "$menu_temp"' EXIT
 swift=(xcrun swiftc -target arm64-apple-macosx14.0 -parse-as-library)
 "${swift[@]}" -typecheck "$root"/macos/*.swift
-"${swift[@]}" "$root"/macos/{Status,ClientSetup,Permissions,MessageReview,Panel,Tests/MenuTests}.swift -o "$menu_temp/MenuTests"
+"${swift[@]}" "$root"/macos/{Status,ClientSetup,Permissions,ConversationPicker,MessageReview,Panel,Tests/MenuTests}.swift -o "$menu_temp/MenuTests"
 cd "${1:-$root}"
 export CARGO_NET_OFFLINE=true
 

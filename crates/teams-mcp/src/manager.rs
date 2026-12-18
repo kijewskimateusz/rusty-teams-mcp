@@ -1,3 +1,4 @@
+pub(crate) mod directory;
 mod dispatch;
 mod events;
 pub(crate) mod journal;
@@ -73,6 +74,8 @@ struct Local {
     generation: CancellationToken,
     reads: HashMap<Read, Pending>,
     cache: Cache,
+    // Picker continuations must never be accepted by an MCP request.
+    picker: Cache,
     window: Option<Arc<events::Window>>,
     queue: journal::Queue,
 }
@@ -87,6 +90,7 @@ impl Local {
             generation: CancellationToken::new(),
             reads: HashMap::new(),
             cache: Cache::default(),
+            picker: Cache::default(),
             window: None,
             queue: journal::Queue::default(),
         }
@@ -100,6 +104,7 @@ impl Local {
         }
         self.generation = CancellationToken::new();
         self.reads.clear();
+        self.picker = Cache::default();
         // Keep only deletion markers across access changes within this account.
         self.cache.invalidate_changes(None);
     }
@@ -305,47 +310,59 @@ impl Manager {
             }
             (local.settings.clone(), page)
         };
+        self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
+            .await?;
+        let mut local = self.local.lock().unwrap();
+        // Revocation and publishing a verified page must be atomic, even
+        // if the owner immediately restores the same permissions.
+        if generation.is_cancelled() {
+            return Err(Failure::AccessDenied);
+        }
+        local.verified();
+        local.cache.finish(&read, page)
+    }
+
+    // Owner and client directory reads must invalidate the same stale session
+    // and message cache on remote denial, even though paging is isolated.
+    async fn fetch_checked(
+        &self,
+        active: &mut Active,
+        settings: &Settings,
+        read: &Read,
+        page: &mut requests::Page,
+        generation: &CancellationToken,
+    ) -> Result<()> {
         let result = timeout(
             Duration::from_secs(100),
-            self.fetch(&mut active, &settings, &read, &mut page),
+            self.fetch(active, settings, read, page),
         )
         .await
         .unwrap_or(Err(Failure::RequestTimeout));
-        match result {
-            Ok(()) => {
-                // Freezing an unsupported or proxied tab is optional.
-                let _ = active.idle(true).await;
-                let mut local = self.local.lock().unwrap();
-                // Revocation and publishing a verified page must be atomic, even
-                // if the owner immediately restores the same permissions.
-                if generation.is_cancelled() {
-                    return Err(Failure::AccessDenied);
+        if let Err(error) = result
+            && !generation.is_cancelled()
+        {
+            if matches!(
+                error,
+                Failure::AccessDenied
+                    | Failure::RateLimited
+                    | Failure::CapabilityUnavailable
+                    | Failure::NotFound
+                    | Failure::ThreadRootRequired
+                    | Failure::CursorExpired
+                    | Failure::InvalidRequest
+            ) {
+                if matches!(read, Read::Me) {
+                    self.profile.forget_verification();
                 }
-                local.verified();
-                local.cache.finish(&read, page)
-            }
-            Err(error) => {
-                if matches!(
-                    error,
-                    Failure::AccessDenied
-                        | Failure::RateLimited
-                        | Failure::CapabilityUnavailable
-                        | Failure::NotFound
-                        | Failure::ThreadRootRequired
-                        | Failure::CursorExpired
-                        | Failure::InvalidRequest
-                ) {
-                    if matches!(read, Read::Me) {
-                        self.profile.forget_verification();
-                    }
-                    self.record_failure(error, false)?;
-                    let _ = active.idle(true).await;
-                } else {
-                    self.discard_session(&mut active, error).await?;
-                }
-                Err(error)
+                self.record_failure(error, false)?;
+            } else {
+                self.discard_session(active, error).await?;
+                return Err(error);
             }
         }
+        // Freezing an unsupported or proxied tab is optional.
+        let _ = active.idle(true).await;
+        result
     }
 
     async fn fetch(
@@ -418,6 +435,7 @@ impl Manager {
                 | Failure::ThreadRootRequired
         ) {
             local.cache.invalidate_changes(None);
+            local.picker = Cache::default();
         }
         local.phase = match error {
             Failure::IdentityMismatch => Phase::IdentityMismatch,
@@ -606,6 +624,7 @@ impl Manager {
             | OwnerCommand::Verify
             | OwnerCommand::Stop
             | OwnerCommand::Permissions(_)
+            | OwnerCommand::MenuDirectory(_)
             | OwnerCommand::RegenerateHttpToken
             | OwnerCommand::Review
             | OwnerCommand::ReviewMessage

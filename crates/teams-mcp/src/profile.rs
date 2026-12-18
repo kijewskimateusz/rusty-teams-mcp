@@ -116,6 +116,7 @@ pub enum OwnerCommand {
     Stop,
     RegenerateHttpToken,
     Permissions(crate::PermissionChange),
+    MenuDirectory(crate::manager::directory::DirectoryRequest),
     Login {
         browser: Option<BrowserChoice>,
         chats: Option<Access>,
