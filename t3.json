@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Install agent skills",
-      "command": "npx --yes skills@1.11.0 install --frozen-lockfile -a codex",
+      "command": "npx --yes skills@1.12.2 install --frozen-lockfile -a codex",
       "icon": "configure",
       "runOnWorktreeCreate": true,
       "async": false
