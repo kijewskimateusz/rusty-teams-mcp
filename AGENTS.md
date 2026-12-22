@@ -9,7 +9,7 @@ teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio or local
 
 ## Agent skills
 
-To restore the local skills from `skills-lock.json` in a fresh checkout, run `npx --yes skills@1.11.0 install --frozen-lockfile -a codex`.
+To restore the local skills from `skills-lock.json` in a fresh checkout, run `npx --yes skills@1.12.2 install --frozen-lockfile -a codex`.
 
 These project rules override the defaults in `.agents/skills/`. Pass the relevant rules to every reviewer and subagent. When a skill calls another skill and your agent has no Skill tool, read and follow `.agents/skills/<name>/SKILL.md`.
 
