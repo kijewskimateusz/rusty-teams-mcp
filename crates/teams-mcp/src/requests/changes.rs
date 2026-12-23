@@ -6,7 +6,6 @@ mod send;
 mod transfer;
 
 use chatsvc::{ChatListing, ConversationRef, ConversationState, ReadHorizon};
-use chrono::Utc;
 use graph::{MessageExtras, OutgoingMention};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -43,6 +42,31 @@ impl Prepared {
     }
 }
 
+impl super::Account {
+    fn sender_name(&self) -> Result<&str> {
+        self.name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(Failure::SenderNameUnavailable)
+    }
+
+    pub(crate) fn check_sender(&self, action: &Intent, scope: &Scope) -> Result<()> {
+        use Intent::*;
+        let needs_name = match action {
+            ScheduleMessage(_) | UpdateScheduled(_) => true,
+            UploadFile(_) => !valid_channel(scope.id()?),
+            WriteMessage(_) | ReplyToMessage(_) | PostToChannel(_) => {
+                !valid_channel(scope.id()?) || scope.root().is_some()
+            }
+            _ => false,
+        };
+        if needs_name {
+            self.sender_name()?;
+        }
+        Ok(())
+    }
+}
+
 impl Reader<'_> {
     pub async fn people(&self, query: &str) -> Result<Value> {
         let users = self.graph().search_people(query).await?;
@@ -58,10 +82,7 @@ impl Reader<'_> {
                 })
             })
             .collect();
-        Ok(json!({
-            "items":items,"next_cursor":null,"source":"server","as_of":Utc::now(),
-            "partial":true,"warnings":["directory_candidates_only"],
-        }))
+        Ok(json!({"items":items,"next_cursor":null}))
     }
 
     async fn create_target(&self, input: &Create) -> Result<Prepared> {
@@ -201,6 +222,7 @@ impl Reader<'_> {
         use Intent::*;
         let scope = action.scope();
         scope.authorize(self.settings)?;
+        self.account.check_sender(action, &scope)?;
         if let CreateChat(input) = action {
             return self.create_target(input).await;
         }

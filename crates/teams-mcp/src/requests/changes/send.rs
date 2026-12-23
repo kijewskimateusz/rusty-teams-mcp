@@ -49,6 +49,7 @@ impl Reader<'_> {
         p: &Prepared,
         record: &mut Record,
         generation: &CancellationToken,
+        stage: &mut crate::manager::Stage,
     ) -> Result<Receipt> {
         use Intent::*;
         let me = &self.account.identity.user_id;
@@ -158,7 +159,7 @@ impl Reader<'_> {
                 receipt.message_id = Some(result.message_id);
             }
             UploadFile(_) => {
-                let (sent, attachment) = self.send_file(p, record, generation).await?;
+                let (sent, attachment) = self.send_file(p, record, generation, stage).await?;
                 receipt.expected_attachment = Some(attachment);
                 if !valid_id(&sent) {
                     return Err(Failure::DeliveryUnknown);
@@ -316,12 +317,7 @@ impl Reader<'_> {
             return Ok(sent.id);
         }
         let target = conversation(scope)?;
-        let name = self
-            .account
-            .name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or(Failure::IdentityUnverified)?;
+        let name = self.account.sender_name()?;
         let quote = p
             .row
             .as_ref()

@@ -25,7 +25,7 @@ impl Fake {
     fn push(&self, batch: Value) {
         self.0.lock().unwrap().batches.push_back(batch);
     }
-    async fn until(&self, ready: impl Fn(&Script) -> bool) {
+    pub(super) async fn until(&self, ready: impl Fn(&Script) -> bool) {
         tokio::time::timeout(Duration::from_secs(3), async {
             while !ready(&self.0.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -440,4 +440,25 @@ async fn deletion_suppresses_cached_and_lagging_message_bodies() {
     assert_eq!(lagging["messages"].as_array().unwrap().len(), 1);
     assert_eq!(lagging["messages"][0]["message_id"], "m2");
     assert!(!lagging.to_string().contains("First"));
+}
+
+#[tokio::test]
+async fn observer_outage_keeps_the_browser_but_loss_of_the_tab_ends_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    for (status, code) in [(503, Failure::Offline), (429, Failure::RateLimited)] {
+        fake.push(json!([{"channel":"status","kind":"error","detail":format!("registrar_http_{status}")}]));
+        let error = manager.call_wait(wait(json!({}))).await.unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(!error.session_lost);
+        assert_eq!(manager.status()["state"], "degraded");
+        assert_eq!(fake.0.lock().unwrap().stopped, 0);
+    }
+    fake.push(Value::Null);
+    let error = manager.call_wait(wait(json!({}))).await.unwrap_err();
+    assert_eq!(error.code, Failure::BrowserTabUnavailable);
+    assert!(error.session_lost);
+    assert_eq!(manager.status()["state"], "offline");
+    assert_eq!(fake.0.lock().unwrap().stopped, 1);
 }

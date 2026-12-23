@@ -141,7 +141,10 @@ impl Reader<'_> {
             .graph()
             .hosted_content(url)
             .await
-            .map_err(|_| Failure::CapabilityUnavailable)?;
+            .map_err(|error| match error {
+                teams_core::Error::Graph(inner) => Failure::from(inner),
+                _ => Failure::CapabilityUnavailable,
+            })?;
         if photo.bytes.len() > 16 * 1024 * 1024 {
             return Err(Failure::ResponseTooLarge);
         }

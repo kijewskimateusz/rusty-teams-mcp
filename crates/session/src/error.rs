@@ -19,6 +19,8 @@ pub enum Error {
         message: String,
         body: Box<Value>,
     },
+    #[error("Runtime.evaluate timed out")]
+    EvaluationTimeout,
     #[error("browser protocol error: {0}")]
     Cdp(String),
     #[error("tab connection lost during a write ({0}); check whether it was sent before retrying")]

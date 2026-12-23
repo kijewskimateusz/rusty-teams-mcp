@@ -7,7 +7,7 @@ pub(crate) use events::GapReason;
 pub use events::WaitForEvent;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Failure, Result};
+use crate::error::{CallError, CallResult, Failure, Result};
 use crate::profile::{
     ActivityAccess, BrowserChoice, OwnerCommand, Profile, Settings, validate_access,
 };
@@ -38,9 +38,21 @@ pub(crate) enum Phase {
     Degraded,
     Offline,
     IdentityMismatch,
+    IdentityUnverified,
 }
 
 impl Phase {
+    pub(crate) fn after_loss(error: Failure) -> Self {
+        match error {
+            Failure::IdentityMismatch => Self::IdentityMismatch,
+            Failure::IdentityUnverified => Self::IdentityUnverified,
+            Failure::LoginRequired | Failure::LoginCancelled | Failure::LoginTimeout => {
+                Self::LoginRequired
+            }
+            _ => Self::Offline,
+        }
+    }
+
     pub(crate) fn initial(settings: &Settings) -> Self {
         if settings.mismatch {
             Self::IdentityMismatch
@@ -62,9 +74,21 @@ pub(crate) struct SessionStatus {
     pub pending_messages: Option<std::num::NonZeroUsize>,
     pub state: Phase,
     pub last_verified_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<Failure>,
 }
 
-type Pending = WeakShared<BoxFuture<'static, Result<Value>>>;
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Lookup {
+    Page(Read),
+    Operation(String),
+}
+
+type Pending = WeakShared<BoxFuture<'static, CallResult<Value>>>;
+
+/// An access change cancels all readers. A session loss only fences writes
+/// and event waits. Other authorized reads may resume when they get the tab.
+type SessionLoss = Arc<OnceLock<Failure>>;
 
 struct Local {
     settings: Settings,
@@ -72,8 +96,10 @@ struct Local {
     last_verified: Option<DateTime<Utc>>,
     failure: Option<Failure>,
     generation: CancellationToken,
-    reads: HashMap<Read, Pending>,
+    loss: SessionLoss,
+    reads: HashMap<Lookup, Pending>,
     cache: Cache,
+    cache_denied: bool,
     // Picker continuations must never be accepted by an MCP request.
     picker: Cache,
     window: Option<Arc<events::Window>>,
@@ -88,8 +114,10 @@ impl Local {
             last_verified: None,
             failure: None,
             generation: CancellationToken::new(),
+            loss: SessionLoss::default(),
             reads: HashMap::new(),
             cache: Cache::default(),
+            cache_denied: false,
             picker: Cache::default(),
             window: None,
             queue: journal::Queue::default(),
@@ -109,10 +137,23 @@ impl Local {
         self.cache.invalidate_changes(None);
     }
 
+    fn degrade(&mut self, code: Failure) {
+        self.failure = Some(code);
+        self.phase = Phase::Degraded;
+    }
+
     fn verified(&mut self) {
         self.phase = Phase::Ready;
+        self.cache_denied = false;
         self.last_verified = Some(Utc::now());
         self.failure = None;
+    }
+
+    fn check(&self, generation: &CancellationToken) -> Result<()> {
+        if generation.is_cancelled() {
+            return Err(Failure::AccessDenied);
+        }
+        self.authorize(&Read::Me)
     }
 
     fn authorize(&self, read: &Read) -> Result<()> {
@@ -129,7 +170,7 @@ impl Local {
             return Err(Failure::LoginRequired);
         }
         read.authorize(&self.settings)?;
-        if read.cache_only() && self.phase != Phase::Ready {
+        if read.cache_only() && (self.phase != Phase::Ready || self.cache_denied) {
             return Err(Failure::CacheUnavailable);
         }
         Ok(())
@@ -142,14 +183,26 @@ struct Active {
     session: Option<session::Session>,
     idle: bool,
     listening: bool,
+    stopping: Option<tokio::task::JoinHandle<Result<()>>>,
 }
 
 impl Active {
-    async fn stop(&mut self) -> Result<()> {
+    fn begin_stop(&mut self) {
         self.session = None;
         self.idle = false;
-        if let Some(host) = &self.host {
-            host.stop().await?;
+        if self.stopping.is_none()
+            && let Some(host) = self.host.clone()
+        {
+            self.stopping = Some(tokio::spawn(async move { host.stop().await }));
+        }
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        self.begin_stop();
+        if let Some(stopping) = &mut self.stopping {
+            let result = stopping.await;
+            self.stopping = None;
+            result.map_err(|_| Failure::BrowserInUse)??;
         }
         self.host = None;
         Ok(())
@@ -168,7 +221,8 @@ impl Active {
     }
 
     async fn idle(&mut self, idle: bool) -> Result<()> {
-        if !(idle && self.listening)
+        if self.session.is_some()
+            && !(idle && self.listening)
             && self.idle != idle
             && let Some(host) = &self.host
         {
@@ -176,6 +230,43 @@ impl Active {
             self.idle = idle;
         }
         Ok(())
+    }
+}
+
+// The shared future owns this guard until verification succeeds. Dropping
+// its final waiter starts cleanup even if no subsequent request ever arrives.
+// Active::stop joins that cleanup before a new launch or profile unlock.
+struct Resume<'a>(&'a mut Active);
+
+impl Drop for Resume<'_> {
+    fn drop(&mut self) {
+        if self.0.session.is_none() {
+            self.0.begin_stop();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Verification,
+    Feature,
+}
+
+impl Stage {
+    pub(crate) async fn verify(
+        &mut self,
+        settings: &Settings,
+        session: &session::Session,
+    ) -> Result<Account> {
+        *self = Self::Verification;
+        let account = requests::verify(session).await?;
+        Manager::check_identity(settings, &account)?;
+        *self = Self::Feature;
+        Ok(account)
+    }
+
+    pub(crate) fn loses_session(self, code: Failure) -> bool {
+        self == Self::Verification || code.ends_session()
     }
 }
 
@@ -194,7 +285,12 @@ pub struct Manager {
 
 impl Manager {
     pub fn new(profile: Profile, launch: Arc<Launch>) -> Result<Arc<Self>> {
-        let local = Local::new(profile.load()?);
+        let mut local = Local::new(profile.load()?);
+        if local.phase == Phase::Unverified {
+            local.last_verified = profile
+                .last_verification(&local.settings)
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
+        }
         let tool_changes = watch::channel(local.settings.permissions()).0;
         Ok(Arc::new(Self {
             profile,
@@ -213,16 +309,9 @@ impl Manager {
         SessionStatus {
             http_port: None,
             pending_messages: std::num::NonZeroUsize::new(local.queue.pending_messages()),
-            state: if local.settings.identity.is_none() && local.phase != Phase::Authenticating {
-                Phase::LoginRequired
-            } else {
-                local.phase
-            },
-            last_verified_at: match local.phase {
-                Phase::Unverified => self.profile.last_verification(&local.settings),
-                Phase::Ready => local.last_verified.map(|date| date.timestamp()),
-                _ => None,
-            },
+            state: local.phase,
+            last_verified_at: local.last_verified.map(|date| date.timestamp()),
+            last_error: local.failure,
         }
     }
 
@@ -250,8 +339,30 @@ impl Manager {
             "automatic_grants":automatic.map(|w|&w.grants),
             "listening":local.window.as_ref().is_some_and(|w|!w.stop.is_cancelled()),
             "last_error": local.failure,
-            "login_command": "teams-mcp login",
+            "login_command": (local.phase == Phase::LoginRequired).then_some("teams-mcp login"),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_for_reads(&self, count: usize) {
+        timeout(Duration::from_secs(3), async {
+            while self
+                .local
+                .lock()
+                .unwrap()
+                .reads
+                .values()
+                .filter_map(Pending::upgrade)
+                // Exclude the temporary reference from upgrade().
+                .filter_map(|read| read.strong_count().map(|n| n - 1))
+                .sum::<usize>()
+                < count
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(test)]
@@ -267,10 +378,38 @@ impl Manager {
         self.tool_changes.send_replace(settings.permissions());
     }
 
-    pub async fn read(self: &Arc<Self>, read: Read) -> Result<Value> {
+    pub async fn call_read(self: &Arc<Self>, read: Read) -> CallResult<Value> {
+        self.lookup(Lookup::Page(read)).await
+    }
+
+    pub async fn call_operation(self: &Arc<Self>, id: &str) -> CallResult<Value> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(Failure::InvalidRequest.into());
+        }
+        self.lookup(Lookup::Operation(id.into())).await
+    }
+
+    async fn lookup(self: &Arc<Self>, read: Lookup) -> CallResult<Value> {
         let (pending, generation) = {
             let mut local = self.local.lock().unwrap();
-            local.authorize(&read)?;
+            match &read {
+                Lookup::Page(read) => {
+                    local.authorize(read)?;
+                    if read.cache_only() {
+                        let mut page = local.cache.prepare(read, &local.settings)?;
+                        page.local_search();
+                        return Ok(local.cache.finish(read, page)?);
+                    }
+                }
+                Lookup::Operation(id) => {
+                    local.authorize(&Read::Me)?;
+                    if !local.settings.can_write() {
+                        return Err(Failure::AccessDenied.into());
+                    }
+                    local.queue.open(&self.profile)?;
+                    local.queue.get(&local.settings, id)?;
+                }
+            }
             let generation = local.generation.clone();
             local.reads.retain(|_, entry| entry.upgrade().is_some());
             let pending = if let Some(previous) = local.reads.get(&read).and_then(Pending::upgrade)
@@ -280,9 +419,14 @@ impl Manager {
                 let manager = self.clone();
                 let request = read.clone();
                 let expected = generation.clone();
-                let pending = async move { manager.execute(request, expected).await }
-                    .boxed()
-                    .shared();
+                let pending = async move {
+                    match request {
+                        Lookup::Page(page) => manager.execute(page, expected).await,
+                        Lookup::Operation(id) => manager.execute_operation(&id, expected).await,
+                    }
+                }
+                .boxed()
+                .shared();
                 local.reads.insert(read, pending.downgrade().unwrap());
                 pending
             };
@@ -290,24 +434,20 @@ impl Manager {
         };
         tokio::select! {
             biased;
-            _ = generation.cancelled() => Err(Failure::AccessDenied),
+            _ = generation.cancelled() => Err(Failure::AccessDenied.into()),
             result = pending => result,
         }
     }
 
-    async fn execute(&self, read: Read, generation: CancellationToken) -> Result<Value> {
+    async fn execute(&self, read: Read, generation: CancellationToken) -> CallResult<Value> {
         let mut active = self.active.lock().await;
         let (settings, mut page) = {
-            let mut local = self.local.lock().unwrap();
+            let local = self.local.lock().unwrap();
             if generation.is_cancelled() {
-                return Err(Failure::AccessDenied);
+                return Err(Failure::AccessDenied.into());
             }
             local.authorize(&read)?;
-            let mut page = local.cache.prepare(&read, &local.settings)?;
-            if read.cache_only() {
-                page.local_search();
-                return local.cache.finish(&read, page);
-            }
+            let page = local.cache.prepare(&read, &local.settings)?;
             (local.settings.clone(), page)
         };
         self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
@@ -316,10 +456,11 @@ impl Manager {
         // Revocation and publishing a verified page must be atomic, even
         // if the owner immediately restores the same permissions.
         if generation.is_cancelled() {
-            return Err(Failure::AccessDenied);
+            return Err(Failure::AccessDenied.into());
         }
+        let data = local.cache.finish(&read, page)?;
         local.verified();
-        local.cache.finish(&read, page)
+        Ok(data)
     }
 
     // Owner and client directory reads must invalidate the same stale session
@@ -331,70 +472,100 @@ impl Manager {
         read: &Read,
         page: &mut requests::Page,
         generation: &CancellationToken,
-    ) -> Result<()> {
-        let result = timeout(
-            Duration::from_secs(100),
-            self.fetch(active, settings, read, page),
-        )
+    ) -> CallResult<()> {
+        let mut stage = Stage::Verification;
+        let result = timeout(Duration::from_secs(100), async {
+            let account = self
+                .connect(active, settings, &mut stage, generation)
+                .await?;
+            let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
+            Reader::new(session, &account, settings)
+                .fetch(read, page)
+                .await?;
+            if !matches!(read, Read::Me) {
+                stage.verify(settings, session).await?;
+            }
+            Ok(())
+        })
         .await
         .unwrap_or(Err(Failure::RequestTimeout));
-        if let Err(error) = result
-            && !generation.is_cancelled()
-        {
-            if matches!(
-                error,
-                Failure::AccessDenied
-                    | Failure::RateLimited
-                    | Failure::CapabilityUnavailable
-                    | Failure::NotFound
-                    | Failure::ThreadRootRequired
-                    | Failure::CursorExpired
-                    | Failure::InvalidRequest
-            ) {
-                if matches!(read, Read::Me) {
-                    self.profile.forget_verification();
-                }
-                self.record_failure(error, false)?;
-            } else {
-                self.discard_session(active, error).await?;
-                return Err(error);
-            }
-        }
-        // Freezing an unsupported or proxied tab is optional.
-        let _ = active.idle(true).await;
-        result
+        self.finish_request(active, stage, result, generation).await
     }
 
-    async fn fetch(
+    async fn connect(
         &self,
         active: &mut Active,
         settings: &Settings,
-        read: &Read,
-        page: &mut requests::Page,
-    ) -> Result<()> {
-        let account = self.connect(active, settings).await?;
-        let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
-        Reader::new(session, &account, settings)
-            .fetch(read, page)
-            .await?;
-        if !matches!(read, Read::Me) {
-            Self::check_identity(settings, &requests::verify(session).await?)?;
-        }
-        Ok(())
-    }
-
-    async fn connect(&self, active: &mut Active, settings: &Settings) -> Result<Account> {
+        stage: &mut Stage,
+        generation: &CancellationToken,
+    ) -> Result<Account> {
         if active.session.is_none() {
             active.stop().await?;
+            self.local.lock().unwrap().check(generation)?;
             let host =
                 active.launch(self, settings.browser.ok_or(Failure::LoginRequired)?, false)?;
-            active.session = Some(web::connect(host, false).await?);
+            let resume = Resume(active);
+            let session = web::connect(host, false).await?;
+            let account = stage.verify(settings, &session).await?;
+            let mut local = self.local.lock().unwrap();
+            local.check(generation)?;
+            resume.0.session = Some(session);
+            // A successful resume counts even when the subsequent lookup fails.
+            local.verified();
+            return Ok(account);
         }
         active.idle(false).await?;
         let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
-        let account = requests::verify(session).await?;
-        Self::check_identity(settings, &account)?;
-        Ok(account)
+        stage.verify(settings, session).await
+    }
+
+    async fn finish_request<T>(
+        &self,
+        active: &mut Active,
+        stage: Stage,
+        result: Result<T>,
+        generation: &CancellationToken,
+    ) -> CallResult<T> {
+        if let Err(&code) = result.as_ref() {
+            if !generation.is_cancelled() && stage.loses_session(code) {
+                let error = self
+                    .discard_session(active, code)
+                    .await
+                    .err()
+                    .unwrap_or(code);
+                return Err(CallError::lost(error));
+            }
+            let mut local = self.local.lock().unwrap();
+            if !generation.is_cancelled() {
+                match code {
+                    Failure::Offline | Failure::RequestTimeout => {
+                        local.degrade(code);
+                    }
+                    Failure::AccessDenied => {
+                        local.cache_denied = true;
+                        local.cache.invalidate_changes(None);
+                        local.picker = Cache::default();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Freezing is optional, but a closed browser invalidates the session.
+        if let Err(code) = active.idle(true).await
+            && code.ends_session()
+            && !generation.is_cancelled()
+        {
+            let error = self
+                .discard_session(active, code)
+                .await
+                .err()
+                .unwrap_or(code);
+            return Err(CallError::lost(error));
+        }
+        if generation.is_cancelled() {
+            return Err(Failure::AccessDenied.into());
+        }
+        Ok(result?)
     }
 
     fn check_identity(settings: &Settings, account: &Account) -> Result<()> {
@@ -410,40 +581,26 @@ impl Manager {
 
     async fn discard_session(&self, active: &mut Active, error: Failure) -> Result<()> {
         // Revoke approvals and persist any mismatch before cancellation can interrupt shutdown.
-        let recorded = self.record_failure(error, true);
+        let recorded = self.record_loss(error);
         let _ = active.stop().await;
         recorded
     }
 
-    fn record_failure(&self, error: Failure, session_lost: bool) -> Result<()> {
+    fn record_loss(&self, error: Failure) -> Result<()> {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
-        if session_lost {
-            self.profile.forget_verification();
-            // End temporary grants and pending reviews, preserving completed receipts.
-            local.queue.revoke();
-            if let Some(window) = local.window.take() {
-                window.fail(error);
-            }
+        self.profile.forget_verification();
+        let _ = std::mem::take(&mut local.loss).set(error);
+        local.queue.revoke();
+        if let Some(window) = local.window.take() {
+            window.fail(error);
         }
-        // Keep no readable page after a lost session or a remote denial.
-        if !matches!(
-            error,
-            Failure::RateLimited
-                | Failure::InvalidRequest
-                | Failure::CursorExpired
-                | Failure::ThreadRootRequired
-        ) {
-            local.cache.invalidate_changes(None);
-            local.picker = Cache::default();
-        }
-        local.phase = match error {
-            Failure::IdentityMismatch => Phase::IdentityMismatch,
-            Failure::LoginRequired | Failure::LoginCancelled | Failure::LoginTimeout => {
-                Phase::LoginRequired
-            }
-            Failure::Offline | Failure::RequestTimeout => Phase::Offline,
-            _ => Phase::Degraded,
+        local.cache.invalidate_changes(None);
+        local.picker = Cache::default();
+        local.phase = if local.settings.identity.is_none() {
+            Phase::LoginRequired
+        } else {
+            Phase::after_loss(error)
         };
         if error == Failure::IdentityMismatch {
             local.cache = Cache::default();
@@ -467,7 +624,11 @@ impl Manager {
 
     pub async fn standalone(self: &Arc<Self>, command: OwnerCommand) -> Result<()> {
         if matches!(command, OwnerCommand::Verify) {
-            return self.read(Read::Me).await.map(|_| ());
+            return self
+                .call_read(Read::Me)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.code);
         }
         self.owner_command(command, CancellationToken::new(), false)
             .await
@@ -575,6 +736,7 @@ impl Manager {
                     local.invalidate();
                     self.profile.forget_verification();
                     local.phase = Phase::Authenticating;
+                    local.last_verified = None;
                     local.failure = None;
                 }
                 *self.login_cancel.lock().unwrap() = Some(cancelled.clone());
@@ -668,7 +830,7 @@ impl Manager {
             local.invalidate();
             // While running, the owner socket supplies the current verification.
             // Save it once, under the profile lock, for a later local snapshot.
-            if local.phase == Phase::Ready
+            if matches!(local.phase, Phase::Ready | Phase::Degraded)
                 && let Some(date) = local.last_verified
             {
                 let _ = self

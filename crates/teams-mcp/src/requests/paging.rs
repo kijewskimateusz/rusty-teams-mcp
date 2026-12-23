@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use chatsvc::substrate_search::SearchSession;
 use chrono::{DateTime, Utc};
@@ -224,10 +225,6 @@ impl Page {
 }
 
 impl Cache {
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     pub fn prepare(&self, read: &Read, settings: &Settings) -> Result<Page> {
         let (limit, token) = read.pagination();
         let state = match token {
@@ -244,6 +241,16 @@ impl Cache {
                 cursor.progress.clone()
             }
         };
+        if let Read::Image(input) = read
+            && Key(
+                input.conversation_id.clone(),
+                input.root().map(str::to_owned),
+                input.message_id.clone(),
+            )
+            .hidden(&self.deleted)
+        {
+            return Err(Failure::NotFound);
+        }
         if let Read::Message(item) | Read::Link(item) = read
             && item.thread_root_id.is_none()
             && crate::profile::valid_channel(&item.conversation_id)

@@ -21,6 +21,38 @@ use crate::profile::{OwnerCommand, Profile};
 use crate::requests::{History, List, Read};
 use crate::web::Host;
 
+// Existing endpoint fixtures assert the sanitized code. Router tests also
+// check the per-call session_lost field.
+impl Manager {
+    async fn read(self: &Arc<Self>, input: Read) -> Result<Value> {
+        self.call_read(input).await.map_err(|error| error.code)
+    }
+
+    async fn wait(self: &Arc<Self>, input: crate::manager::WaitForEvent) -> Result<Value> {
+        self.call_wait(input).await.map_err(|error| error.code)
+    }
+
+    async fn submit(self: &Arc<Self>, action: crate::operations::Intent) -> Result<Value> {
+        self.call_submit(action).await.map_err(|error| error.code)
+    }
+
+    async fn operation(self: &Arc<Self>, id: &str) -> Result<Value> {
+        self.call_operation(id).await.map_err(|error| error.code)
+    }
+
+    async fn extra_read(
+        self: &Arc<Self>,
+        query: Option<String>,
+        image: Option<crate::operations::Image>,
+    ) -> Result<Value> {
+        match (query, image) {
+            (Some(q), None) => self.read(Read::People(q)).await,
+            (None, Some(image)) => self.read(Read::Image(image)).await,
+            _ => Err(Failure::InvalidRequest),
+        }
+    }
+}
+
 const CHAT: &str = "19:alpha@thread.v2";
 const OTHER: &str = "19:other@thread.v2";
 
@@ -38,11 +70,13 @@ struct Script {
     search_pages: Vec<Value>,
     idle: Vec<bool>,
     waiting: bool,
+    loading: bool,
     closed: bool,
     redirect: bool,
     changed_tenant: bool,
     changed_user: bool,
     switch_during_read: bool,
+    hold_identity: Option<Arc<Notify>>,
     hold_message: Option<Arc<Notify>>,
     hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
@@ -71,6 +105,9 @@ impl Script {
             return json!({"unregistered":200});
         }
         if expression.contains("freshResources") {
+            if self.loading {
+                return json!({"freshResources":[]});
+            }
             if self.waiting {
                 return json!({"asksForSignIn":true});
             }
@@ -132,7 +169,7 @@ impl Script {
             .is_some_and(|(path, _, _)| url.contains(path.as_str()))
         {
             let (_, status, body) = self.answers.pop_front().unwrap();
-            return json!({"results":[{"status":status,"body":body}]});
+            return json!({"results":[{"status":status,"body":body,"retryAfter":"1"}]});
         }
         let user = if self.changed_user {
             "user-b"
@@ -236,9 +273,14 @@ impl Transport for Fake {
                     let (value, hold) = {
                         let mut script = fake.0.lock().unwrap();
                         let value = script.evaluate(expression);
-                        let hold = if value["results"][0]["body"]["messages"].is_array() {
+                        let hold = if expression.contains("/v1.0/me?") {
+                            script.hold_identity.take()
+                        } else if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
-                        } else if value["results"][0]["body"]["OriginalArrivalTime"].is_string() {
+                        } else if expression.contains(r#""method":"POST""#)
+                            && expression.contains("/messages")
+                        {
+                            // Pause after the send even when the acknowledgement is lost.
                             script.hold_send.take()
                         } else {
                             None
@@ -646,7 +688,7 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
         snapshot().await,
         json!({"server":"active","state":"unverified","last_verified_at":checked})
     );
-    assert!(manager.status()["last_verified_at"].is_null());
+    assert!(manager.status()["last_verified_at"].is_string());
     assert_eq!(fake.0.lock().unwrap().calls.len(), before);
     crate::control::forward(&manager.profile, OwnerCommand::Verify)
         .await
@@ -785,4 +827,27 @@ async fn standalone_sign_in_has_no_implicit_chat_grant() {
     assert_eq!(identity["user_id"], "user-a");
     assert_eq!(identity["tenant_id"], "tenant-a");
     next.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn history_outage_keeps_the_verified_browser_until_verification_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.manager(&dir);
+    server
+        .owner(login(), CancellationToken::new())
+        .await
+        .unwrap();
+    fake.0.lock().unwrap().status = Some(503);
+    assert_eq!(server.read(page()).await, Err(Failure::Offline));
+    assert_eq!(server.status()["state"], "degraded");
+    assert_eq!(fake.0.lock().unwrap().stopped, 0);
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/me?".into(), 503, json!({})));
+    assert_eq!(server.read(page()).await, Err(Failure::Offline));
+    assert_eq!(server.status()["state"], "offline");
+    assert_eq!(fake.0.lock().unwrap().stopped, 1);
 }

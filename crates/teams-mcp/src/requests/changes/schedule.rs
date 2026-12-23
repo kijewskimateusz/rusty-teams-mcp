@@ -134,12 +134,7 @@ impl Reader<'_> {
             service.cancel(&d.id).await?;
             return Ok(Receipt::default());
         }
-        let name = self
-            .account
-            .name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .ok_or(Failure::IdentityUnverified)?;
+        let name = self.account.sender_name()?;
         if matches!(action, Intent::ScheduleMessage(_)) {
             d.client_message_id.clone_from(&record.client_id);
         }

@@ -128,16 +128,13 @@ struct Panel: View {
     }
 
     private var sessionCard: some View {
-        let status = session
+        let status = model.sessionPresentation
         return card {
             row("Microsoft Teams", status.0, status.1)
             detail(status.2)
             if let action = model.current.action {
                 HStack {
                     Spacer()
-                    if model.offerSignIn {
-                        actionButton(.login)
-                    }
                     actionButton(action)
                 }
                 .controlSize(.small)
@@ -153,39 +150,6 @@ struct Panel: View {
         }
         .help(action == .login ? "Open Microsoft sign-in in your browser" :
                 "Verify your account and organization with Microsoft")
-    }
-
-    private var session: (String, Color, String) {
-        if model.busy == .login || model.current.state == .authenticating {
-            return ("Signing in…", .blue, "Finish signing in through your browser.")
-        }
-        if model.busy == .verify {
-            return ("Checking…", .blue, "Waiting for Microsoft to respond.")
-        }
-        switch model.current.state {
-        case .loginRequired:
-            return ("Sign-in required", .secondary, model.failedAction == .login ?
-                    "Sign-in failed. Please try again." : "Sign in with Microsoft in your browser.")
-        case .identityMismatch:
-            return ("Account mismatch", .orange, "The account or organization has changed.")
-        case .offline:
-            return ("Offline", .orange, "Check your internet connection.")
-        case .degraded:
-            return ("Session error", .orange, "Couldn’t verify your Teams session.")
-        case .unverified, .ready:
-            if model.sessionFailed {
-                return ("Unverified", .orange, "Couldn’t verify your Teams session.")
-            }
-            if let date = model.current.lastVerifiedAt {
-                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "en_GB"))
-                    .day().month(.abbreviated).hour().minute())
-                return (model.current.state == .ready ? "Signed in" : "Verified",
-                        .green, "Last verified · \(timestamp)")
-            }
-            return ("Unverified", .secondary, "Check your saved Teams session.")
-        default:
-            return ("Unknown", .secondary, "Sign-in status is unavailable.")
-        }
     }
 
     func menuLink(_ title: String, icon: String, count: Int? = nil,
@@ -237,5 +201,44 @@ struct Panel: View {
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@MainActor
+extension MenuModel {
+    var sessionPresentation: (String, Color, String) {
+        if busy == .login || current.state == .authenticating {
+            return ("Signing in…", .blue, "Finish signing in through your browser.")
+        }
+        if busy == .verify {
+            return ("Checking…", .blue, "Waiting for Microsoft to respond.")
+        }
+        switch current.state {
+        case .loginRequired:
+            return ("Sign-in required", .secondary, failedAction == .login ?
+                    "Sign-in failed. Please try again." : "Sign in with Microsoft in your browser.")
+        case .identityMismatch:
+            return ("Account mismatch", .orange, "Log out locally before changing accounts or organizations.")
+        case .identityUnverified:
+            return ("Identity unverified", .orange, "Couldn’t verify your Teams account")
+        case .offline:
+            return ("Offline", .orange, "Teams is temporarily unreachable")
+        case .degraded:
+            return ("Limited availability", .orange, "Some Teams features are unavailable")
+        case .unverified, .ready:
+            if sessionFailed {
+                return ("Unverified", .orange, "Couldn’t verify your Teams session.")
+            }
+            if let date = current.lastVerifiedAt {
+                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "en_GB"))
+                    .day().month(.abbreviated).hour().minute())
+                return (current.state == .ready ? "Signed in" : "Unverified",
+                        current.state == .ready ? .green : .secondary, "Last verified · \(timestamp)")
+            }
+            if current.state == .ready { return ("Signed in", .green, "Your Teams session is ready.") }
+            return ("Unverified", .secondary, "Check your saved Teams session.")
+        default:
+            return ("Unknown", .secondary, "Sign-in status is unavailable.")
+        }
     }
 }

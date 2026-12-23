@@ -23,6 +23,8 @@ pub enum Failure {
     QueueFull,
     UnsupportedContent,
     DeliveryUnknown,
+    WriteNotStarted,
+    SenderNameUnavailable,
     JournalUnavailable,
     TerminalRequired,
     CursorExpired,
@@ -50,6 +52,34 @@ pub enum Failure {
     RequestCancelled,
     LogoutPending,
     ProtocolError,
+}
+
+/// Captured while the request still owns the tab. Current status can already
+/// describe a different session when the client receives the response.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallError {
+    pub code: Failure,
+    pub session_lost: bool,
+}
+
+pub(crate) type CallResult<T> = std::result::Result<T, CallError>;
+
+impl From<Failure> for CallError {
+    fn from(code: Failure) -> Self {
+        Self {
+            code,
+            session_lost: false,
+        }
+    }
+}
+
+impl CallError {
+    pub fn lost(code: Failure) -> Self {
+        Self {
+            code,
+            session_lost: true,
+        }
+    }
 }
 
 impl Failure {
@@ -99,6 +129,7 @@ impl From<session::Error> for Failure {
                 status: 0 | 500..=599,
                 ..
             } => Self::Offline,
+            EvaluationTimeout | Api { status: 408, .. } => Self::RequestTimeout,
             NoBrowser { .. } => Self::BrowserClosed,
             NoAppTab => Self::BrowserTabUnavailable,
             _ => Self::CapabilityUnavailable,

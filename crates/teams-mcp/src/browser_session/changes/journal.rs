@@ -128,7 +128,7 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             for req in [first, second, &send("fresh", "blocked")] {
                 assert_eq!(
                     call(client, req).await,
-                    json!({"code":"journal_unavailable"})
+                    json!({"code":"journal_unavailable","session_lost":false})
                 );
             }
 
@@ -166,7 +166,10 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             .await
             .unwrap();
             for req in &requests {
-                assert_eq!(call(client, req).await, json!({"code":"access_denied"}));
+                assert_eq!(
+                    call(client, req).await,
+                    json!({"code":"access_denied","session_lost":false})
+                );
             }
         })
         .await;

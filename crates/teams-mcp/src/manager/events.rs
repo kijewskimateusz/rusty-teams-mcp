@@ -16,8 +16,8 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::Manager;
-use crate::error::{Failure, Result};
+use super::{Manager, Stage};
+use crate::error::{CallError, CallResult, Failure, Result};
 use crate::profile::{ActivityAccess, Settings, valid_channel};
 use crate::requests::{Read, allowed, valid_id};
 
@@ -414,8 +414,8 @@ impl Window {
 }
 
 impl Manager {
-    pub async fn wait(self: &Arc<Self>, input: WaitForEvent) -> Result<Value> {
-        let (window, lease, settings, generation, after) = {
+    pub async fn call_wait(self: &Arc<Self>, input: WaitForEvent) -> CallResult<Value> {
+        let (window, lease, settings, generation, after, loss) = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
             input.validate(&local.settings)?;
@@ -436,7 +436,14 @@ impl Manager {
                         .observe(window, settings.clone(), generation.clone()),
                 );
             };
-            (window.clone(), Lease(window), settings, generation, after)
+            (
+                window.clone(),
+                Lease(window),
+                settings,
+                generation,
+                after,
+                local.loss.clone(),
+            )
         };
         let result = tokio::select! {
             biased;
@@ -447,14 +454,18 @@ impl Manager {
         if window.stop.is_cancelled() {
             window.stopped.cancelled().await;
         }
+        if let Some(&error) = loss.get() {
+            return Err(CallError::lost(error));
+        }
         let answer = result?;
         // Never expose buffered identifiers across a switch of account or grant.
         tokio::select! {
             biased;
-            _ = generation.cancelled() => Err(Failure::AccessDenied),
-            result = self.read(Read::Me) => {
+            _ = generation.cancelled() => Err(Failure::AccessDenied.into()),
+            result = self.call_read(Read::Me) => {
                 result?;
-                if generation.is_cancelled() {return Err(Failure::AccessDenied);}
+                if let Some(&error) = loss.get() {return Err(CallError::lost(error));}
+                if generation.is_cancelled() {return Err(Failure::AccessDenied.into());}
                 Ok(answer)
             }
         }
@@ -475,7 +486,13 @@ impl Manager {
             result = self.listen(&window,&settings,&generation,&mut listener)=>result,
         };
         if let Err(error) = result {
-            window.fail(error);
+            let mut active = self.active.lock().await;
+            if !window.stop.is_cancelled() {
+                let _ = self
+                    .finish_request::<()>(&mut active, Stage::Feature, Err(error), &generation)
+                    .await;
+                window.fail(error);
+            }
         }
         if let Some(realtime) = listener {
             realtime.stop().await;
@@ -503,10 +520,24 @@ impl Manager {
         generation: &CancellationToken,
         listener: &mut Option<Realtime>,
     ) -> Result<()> {
-        self.read(Read::Me).await?;
         {
             let mut active = self.active.lock().await;
-            active.idle(false).await?;
+            if window.stop.is_cancelled() || generation.is_cancelled() {
+                return Ok(());
+            }
+            let mut stage = Stage::Verification;
+            let result = tokio::time::timeout(
+                Duration::from_secs(100),
+                self.connect(&mut active, settings, &mut stage, generation),
+            )
+            .await
+            .unwrap_or(Err(Failure::RequestTimeout));
+            if let Err(error) = result {
+                return self
+                    .finish_request(&mut active, stage, Err(error), generation)
+                    .await
+                    .map_err(|error| error.code);
+            }
             active.listening = true;
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let config = RealtimeConfig {
@@ -516,14 +547,10 @@ impl Manager {
                 listen_only: true,
                 ..Default::default()
             };
-            *listener = Some(
-                Realtime::start_with(session, config)
-                    .await
-                    .map_err(|_| Failure::CapabilityUnavailable)?,
-            );
+            *listener = Some(Realtime::start_with(session, config).await?);
         }
         let realtime = listener.as_mut().unwrap();
-        while let Some(event) = realtime.recv().await {
+        while let Some(event) = realtime.recv_checked().await? {
             if generation.is_cancelled() || window.stop.is_cancelled() {
                 return Ok(());
             }
@@ -556,7 +583,20 @@ impl Manager {
                             }
                         });
                     }
-                    StatusKind::Error => return Err(Failure::CapabilityUnavailable),
+                    StatusKind::Error => {
+                        let status = status
+                            .detail
+                            .strip_prefix("registrar_http_")
+                            .and_then(|code| code.parse::<u16>().ok());
+                        return Err(match status {
+                            Some(401) => Failure::LoginRequired,
+                            Some(403) => Failure::AccessDenied,
+                            Some(408) => Failure::RequestTimeout,
+                            Some(429) => Failure::RateLimited,
+                            Some(500..=599) => Failure::Offline,
+                            _ => Failure::CapabilityUnavailable,
+                        });
+                    }
                 },
                 RealtimeEvent::Message(event) => {
                     let at = event.received_at;

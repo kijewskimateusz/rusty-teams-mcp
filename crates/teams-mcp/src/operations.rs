@@ -164,7 +164,7 @@ input!(Operation {
     operation_id: String
 });
 input!(People { query: String });
-input!(Image {conversation_id:String,thread_root_id:Option<String>,message_id:String,image_id:String});
+input!(#[derive(PartialEq, Eq, Hash)] Image {conversation_id:String,thread_root_id:Option<String>,message_id:String,image_id:String});
 
 #[derive(Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case")]
