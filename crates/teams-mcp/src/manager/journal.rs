@@ -18,6 +18,8 @@ const MAX_PENDING: usize = 16;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 const RETENTION_DAYS: i64 = 7;
 const REVIEW_MINUTES: i64 = 10;
+const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,'$.state','expired')
+    WHERE json_extract(record,'$.state') IN ('pending_review','queued')";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +150,7 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Queue {
     db: Option<Connection>,
+    retry_expiry: bool,
     pub pending: BTreeMap<String, Pending>,
     pub window: Option<Window>,
 }
@@ -160,7 +163,11 @@ impl From<rusqlite::Error> for Failure {
 
 impl Queue {
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
-        if self.db.is_some() {
+        if let Some(db) = &self.db {
+            if self.retry_expiry {
+                db.execute(EXPIRE_UNSENT, [])?;
+                self.retry_expiry = false;
+            }
             return self.expire();
         }
         let path = profile.file("operations.sqlite3");
@@ -192,6 +199,9 @@ impl Queue {
     }
 
     fn db(&self) -> Result<&Connection> {
+        if self.retry_expiry {
+            return Err(Failure::JournalUnavailable);
+        }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
     }
 
@@ -219,14 +229,12 @@ impl Queue {
     pub fn revoke(&mut self) {
         self.pending.clear();
         self.window = None;
-        if let Some(db) = &self.db {
-            // Loss of the in-memory proposal always wins, even on a full disk.
-            let _ = db.execute(
-                "UPDATE operations SET record=json_set(record,'$.state','expired')
-                 WHERE json_extract(record,'$.state') IN ('pending_review','queued')",
-                [],
-            );
-        }
+        // Block lookups and reservations until expiry succeeds. A live dispatch
+        // still needs the connection to record its receipt.
+        self.retry_expiry = self
+            .db
+            .as_ref()
+            .is_some_and(|db| db.execute(EXPIRE_UNSENT, []).is_err());
     }
 
     fn lookup(&self, settings: &Settings, by_id: bool, value: &str) -> Result<Option<Record>> {
@@ -343,15 +351,14 @@ impl Queue {
         if saved.is_err() {
             // The on-disk state may precede the last network request. Reopen
             // through crash recovery before accepting a new operation.
-            self.pending.clear();
-            self.window = None;
-            self.db = None;
+            *self = Self::default();
         }
         saved
     }
 
     fn persist(&self, item: &Record) -> Result<()> {
-        if self.db()?.execute(
+        let db = self.db.as_ref().ok_or(Failure::JournalUnavailable)?;
+        if db.execute(
             "UPDATE operations SET record=?1 WHERE id=?2 AND account=?3",
             params![encode(item)?, item.operation_id, item.account],
         )? != 1
@@ -374,7 +381,7 @@ impl Queue {
     }
 
     pub fn review(&mut self, only: Option<Permission>) -> Result<Option<Value>> {
-        if self.db.is_none() {
+        if self.pending.is_empty() {
             return Ok(None);
         }
         self.expire()?;
@@ -405,7 +412,7 @@ impl Queue {
         only: Option<Permission>,
     ) -> Result<Record> {
         // A live panel may still have the preview from an earlier process.
-        if self.db.is_none() {
+        if self.pending.is_empty() {
             return Err(Failure::ReviewExpired);
         }
         self.expire()?;

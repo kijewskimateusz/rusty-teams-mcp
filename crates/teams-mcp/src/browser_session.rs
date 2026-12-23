@@ -44,6 +44,7 @@ struct Script {
     changed_user: bool,
     switch_during_read: bool,
     hold_message: Option<Arc<Notify>>,
+    hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
     answers: std::collections::VecDeque<(String, u16, Value)>,
     service: Option<changes::Service>,
@@ -237,6 +238,8 @@ impl Transport for Fake {
                         let value = script.evaluate(expression);
                         let hold = if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
+                        } else if value["results"][0]["body"]["OriginalArrivalTime"].is_string() {
+                            script.hold_send.take()
                         } else {
                             None
                         };

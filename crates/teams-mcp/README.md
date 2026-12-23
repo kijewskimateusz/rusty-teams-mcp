@@ -643,6 +643,12 @@ Use `get_operation` with `{"operation_id":"<returned ID>"}` to check the outcome
 Reusing a key with identical arguments returns the existing operation. Different
 arguments give `idempotency_conflict`. Use a fresh key for a new intent.
 
+Revoking an unsent operation invalidates its approval immediately, even if
+the journal cannot record the change. If you still have access, `get_operation`
+and identical retries return `journal_unavailable` until recovery succeeds.
+Either call then returns the original operation as `expired` without a restart
+or a Teams write.
+
 | State or flag | What to do |
 |---|---|
 | `pending_review` | Review messages in the menu or any write in the terminal. MCP has no approval tool. |
