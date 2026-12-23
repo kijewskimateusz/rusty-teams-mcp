@@ -1,190 +1,142 @@
-//! Owner-only menu settings. Only the private picker helper requests selected IDs.
-use std::collections::BTreeSet;
-use std::time::Duration;
-
+//! Private, revision-bound edits from the menu. Never read or edit the profile
+//! outside the live, verified owner session.
+use super::{Local, Manager, Phase};
+use crate::error::{Failure, Result};
+use crate::policy::Grant;
+use crate::profile::{ActivityAccess, OwnerCommand, Profile, Settings, validate_access};
+use crate::requests::Read;
 use mcp::Access;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex, Weak};
+use tokio_util::sync::CancellationToken;
 
-use super::Manager;
-use crate::error::{Failure, Result};
-use crate::policy::Permission;
-use crate::profile::{ActivityAccess, OwnerCommand, Profile, SendMode, Settings, validate_access};
-
-#[derive(Default, Deserialize, Serialize, clap::Args)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionChange {
-    /// Revision from the last permissions snapshot. Required for edits.
-    #[arg(long)]
     pub revision: Option<String>,
-    /// Read all chats, including meeting chats, or none.
-    #[arg(long)]
-    pub chats: Option<bool>,
-    /// Read all channels or none.
-    #[arg(long)]
-    pub channels: Option<bool>,
-    /// Read Activity for permitted conversations.
-    #[arg(long)]
-    pub activity: Option<bool>,
-    /// Read saved messages in permitted conversations.
-    #[arg(long)]
+    pub chats: Option<Access>,
+    pub channels: Option<Access>,
+    pub send_chats: Option<Access>,
+    pub send_channels: Option<Access>,
+    pub activity: Option<ActivityAccess>,
     pub saved: Option<bool>,
-    /// Replace send rules. Allow messages, posts and replies in readable conversations.
-    #[arg(long)]
-    pub send: Option<SendMode>,
-    #[arg(skip)]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) include_selections: bool,
-    #[arg(skip)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) selected_chats: Option<BTreeSet<String>>,
-    #[arg(skip)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) selected_channels: Option<BTreeSet<String>>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ReadScope {
-    None,
-    Selected,
-    All,
-}
-
-impl From<&Access> for ReadScope {
-    fn from(access: &Access) -> Self {
-        match access {
-            Access::None => Self::None,
-            Access::Selected(_) => Self::Selected,
-            Access::All => Self::All,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum SendScope {
-    Custom,
-    #[serde(untagged)]
-    Mode(SendMode),
-}
-
-impl Settings {
-    pub(super) fn send_scope(&self) -> SendScope {
-        if self.grants.iter().any(|g| g.permission == Permission::Send) {
-            SendScope::Custom
-        } else {
-            SendScope::Mode(self.send_mode)
-        }
-    }
+    pub grant: Option<Grant>,
+    pub revoke: Option<Grant>,
+    pub skip_review: Option<bool>,
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionSnapshot {
     pub revision: String,
-    chats: ReadScope,
-    channels: ReadScope,
+    chats: Access,
+    channels: Access,
+    send_chats: Access,
+    send_channels: Access,
     activity: ActivityAccess,
     saved: bool,
-    send: SendScope,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    selected_chats: Option<BTreeSet<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    selected_channels: Option<BTreeSet<String>>,
+    grants: Vec<Grant>,
+    skip_review: bool,
 }
 
-impl PermissionSnapshot {
-    pub(super) fn read(settings: &Settings, include_selections: bool) -> Result<Self> {
-        if settings.mismatch {
-            return Err(Failure::IdentityMismatch);
-        }
-        if settings.identity.is_none() {
+pub(super) type RequestAccess = Arc<Mutex<Settings>>;
+
+pub(super) struct Request {
+    access: Weak<Mutex<Settings>>,
+    read: Option<(Read, CancellationToken)>,
+}
+pub(super) type Requests = Vec<Request>;
+
+impl Local {
+    pub(super) fn track(&mut self) -> RequestAccess {
+        self.register(None)
+    }
+
+    pub(super) fn track_read(&mut self, read: &Read) -> (RequestAccess, CancellationToken) {
+        let revoked = CancellationToken::new();
+        (
+            self.register(Some((read.clone(), revoked.clone()))),
+            revoked,
+        )
+    }
+
+    fn register(&mut self, read: Option<(Read, CancellationToken)>) -> RequestAccess {
+        self.requests.retain(|r| r.access.strong_count() != 0);
+        let access = Arc::new(Mutex::new(self.settings.clone()));
+        self.requests.push(Request {
+            access: Arc::downgrade(&access),
+            read,
+        });
+        access
+    }
+
+    pub(super) fn verified_owner(&self) -> Result<()> {
+        self.authorize(&crate::requests::Read::Me)?;
+        if !matches!(self.phase, Phase::Ready | Phase::Degraded) || self.last_verified.is_none() {
             return Err(Failure::LoginRequired);
         }
-        // Include the account binding and all CLI selections in the concurrency check.
-        let bytes = serde_json::to_vec(settings).map_err(|_| Failure::ProfileUnavailable)?;
-        let selected = |access: &Access| match access {
-            Access::Selected(ids) if include_selections => Some(ids.clone()),
-            _ => None,
-        };
-        Ok(Self {
-            revision: crate::operations::hash(bytes),
-            chats: (&settings.chats).into(),
-            channels: (&settings.channels).into(),
-            activity: settings.activity,
-            saved: settings.saved,
-            send: settings.send_scope(),
-            selected_chats: selected(&settings.chats),
-            selected_channels: selected(&settings.channels),
-        })
+        Ok(())
     }
-}
 
-impl PermissionChange {
-    /// Apply only changed fields. A failed save must leave the running policy untouched.
-    fn apply(
-        self,
-        profile: &Profile,
-        settings: &mut Settings,
-    ) -> Result<(PermissionSnapshot, bool)> {
-        let before = PermissionSnapshot::read(settings, self.include_selections)?;
-        if self.send.is_none()
-            && self.selected_chats.is_none()
-            && self.selected_channels.is_none()
-            && [self.chats, self.channels, self.activity, self.saved]
-                .iter()
-                .all(Option::is_none)
-        {
-            return Ok((before, false));
+    pub(super) fn revision(&self) -> String {
+        crate::operations::hash(
+            serde_json::to_vec(&(&self.settings, self.edit_id.as_bytes())).unwrap(),
+        )
+    }
+
+    fn snapshot(&self) -> PermissionSnapshot {
+        let s = &self.settings;
+        PermissionSnapshot {
+            revision: self.revision(),
+            chats: s.chats.clone(),
+            channels: s.channels.clone(),
+            send_chats: s.send_chats.clone(),
+            send_channels: s.send_channels.clone(),
+            activity: s.activity,
+            saved: s.saved,
+            grants: s.grants.clone(),
+            skip_review: s.skip_review,
         }
-        if self.revision.ok_or(Failure::InvalidRequest)? != before.revision {
-            return Err(Failure::VersionConflict);
-        }
-        let mut next = settings.clone();
-        fn update(
-            scope: &mut Access,
-            all: Option<bool>,
-            ids: Option<BTreeSet<String>>,
-        ) -> Result<()> {
-            *scope = match (all, ids) {
-                (Some(_), Some(_)) => return Err(Failure::InvalidRequest),
-                (Some(true), None) => Access::All,
-                (Some(false), None) => Access::None,
-                (None, Some(ids)) => Access::Selected(ids),
-                (None, None) => return Ok(()),
-            };
-            Ok(())
-        }
-        update(&mut next.chats, self.chats, self.selected_chats)?;
-        update(&mut next.channels, self.channels, self.selected_channels)?;
-        if let Some(activity) = self.activity {
-            next.activity = if activity {
-                ActivityAccess::Scoped
-            } else {
-                ActivityAccess::None
-            };
-        }
-        if let Some(saved) = self.saved {
-            next.saved = saved;
-        }
-        next.restrict_sending(settings);
-        if let Some(send) = self.send {
-            if send.enabled() && next.chats == Access::None && next.channels == Access::None {
-                return Err(Failure::InvalidRequest);
-            }
-            next.grants.retain(|g| g.permission != Permission::Send);
-            next.send_mode = send;
-        }
+    }
+
+    pub(super) fn apply_settings(&mut self, next: Settings, profile: &Profile) -> Result<()> {
         validate_access(&next.chats, &next.channels)?;
-        next.prune_grants();
         next.validate_grants()?;
-        let after = PermissionSnapshot::read(&next, self.include_selections)?;
-        let changed = before.revision != after.revision;
-        if changed {
-            profile.save(&next)?;
-            *settings = next;
+        if self.settings == next {
+            return Ok(());
         }
-        Ok((after, changed))
+        profile.save(&next)?;
+        self.edit_id = uuid::Uuid::new_v4();
+        self.requests.retain(|request| {
+            let Some(access) = request.access.upgrade() else {
+                return false;
+            };
+            let mut scope = access.lock().unwrap();
+            scope.restrict_to(&next);
+            if let Some((read, revoked)) = &request.read
+                && read.authorize(&scope).is_err()
+            {
+                revoked.cancel();
+                return false;
+            }
+            true
+        });
+        // A later caller may have a broader scope than an identical pending read.
+        self.reads.clear();
+        self.cache.restrict(&next);
+        self.queue.restrict(&next);
+        if let Some((scope, token)) = &self.dispatch
+            && scope.authorize(&next).is_err()
+        {
+            token.cancel();
+        }
+        if let Some(window) = &self.window {
+            window.restrict(&next);
+        }
+        self.settings = next;
+        Ok(())
     }
 }
 
@@ -195,30 +147,70 @@ impl Manager {
             .try_lock()
             .map_err(|_| Failure::LoginInProgress)?;
         let mut local = self.local.lock().unwrap();
-        if local.failure == Some(Failure::LogoutPending) {
-            return Err(Failure::LogoutPending);
+        local.verified_owner()?;
+        let fields = [
+            change.chats.is_some(),
+            change.channels.is_some(),
+            change.send_chats.is_some(),
+            change.send_channels.is_some(),
+            change.activity.is_some(),
+            change.saved.is_some(),
+            change.grant.is_some(),
+            change.revoke.is_some(),
+            change.skip_review.is_some(),
+        ];
+        let count = fields.into_iter().filter(|v| *v).count();
+        if count == 0 && !change.confirmed {
+            return Ok(local.snapshot());
         }
-        let (snapshot, changed) = change.apply(&self.profile, &mut local.settings)?;
-        if changed {
-            local.invalidate();
-            self.announce(&local.settings);
+        if count != 1 || change.confirmed != (change.skip_review == Some(true)) {
+            return Err(Failure::InvalidRequest);
         }
-        Ok(snapshot)
+        if change.revision.as_deref() != Some(&local.revision()) {
+            return Err(Failure::VersionConflict);
+        }
+        let mut next = local.settings.clone();
+        if let Some(scope) = change.chats {
+            next.chats = scope;
+        }
+        if let Some(scope) = change.channels {
+            next.channels = scope;
+        }
+        next.restrict_sending();
+        if let Some(scope) = change.send_chats {
+            next.send_chats = scope;
+        }
+        if let Some(scope) = change.send_channels {
+            next.send_channels = scope;
+        }
+        if let Some(activity) = change.activity {
+            next.activity = activity;
+        }
+        if let Some(saved) = change.saved {
+            next.saved = saved;
+        }
+        next.prune_grants();
+        if let Some(grant) = change.grant
+            && !next.grants.contains(&grant)
+        {
+            next.grants.push(grant);
+        }
+        if let Some(grant) = change.revoke {
+            next.grants.retain(|g| g != &grant);
+        }
+        if let Some(skip) = change.skip_review {
+            next.skip_review = skip;
+        }
+        if local.settings.can_write() && !next.can_write() {
+            next.skip_review = false;
+        }
+        local.apply_settings(next, &self.profile)?;
+        self.announce(&local.settings);
+        Ok(local.snapshot())
     }
 }
 
 pub async fn permissions(change: PermissionChange) -> Result<PermissionSnapshot> {
     let profile = Profile::existing()?.ok_or(Failure::LoginRequired)?;
-    if let Some(_lock) = profile.try_lock()? {
-        let mut settings = profile.read_settings()?;
-        return change
-            .apply(&profile, &mut settings)
-            .map(|(snapshot, _)| snapshot);
-    }
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        crate::control::owner_request(&profile, &OwnerCommand::Permissions(change)),
-    )
-    .await
-    .map_err(|_| Failure::OwnerUnavailable)?
+    crate::control::owner_request(&profile, &OwnerCommand::Permissions(change)).await
 }

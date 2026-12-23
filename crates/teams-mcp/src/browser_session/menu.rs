@@ -1,0 +1,714 @@
+//! Exercise the real private socket, local HTTP, SQLite and synthetic Teams Web.
+use super::*;
+use crate::PermissionChange;
+use crate::control::{forward, owner_request};
+use reqwest::{Client, StatusCode};
+use rmcp::transport::{
+    StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+};
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequestParams, ClientConfig},
+};
+use std::net::TcpListener;
+use tokio::time::timeout;
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+async fn token(manager: &Manager, regenerate: bool) -> String {
+    owner_request(&manager.profile, &OwnerCommand::HttpToken { regenerate })
+        .await
+        .unwrap()
+}
+
+async fn launch(
+    manager: &Arc<Manager>,
+) -> (
+    u16,
+    tokio::task::JoinHandle<Result<Option<crate::control::StopReply>>>,
+) {
+    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    tokio::task::yield_now().await;
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    forward(
+        &manager.profile,
+        OwnerCommand::Start {
+            port: port.try_into().ok(),
+        },
+    )
+    .await
+    .unwrap();
+    (port, owner)
+}
+
+fn client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .connect_timeout(LIMIT)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn authenticate_every_method_and_invalidate_open_sessions_on_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let (port, owner) = launch(&manager).await;
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let http = client();
+    let token = token(&manager, false).await;
+    for req in [
+        http.get(&url),
+        http.post(&url),
+        http.delete(&url),
+        http.post(&url).bearer_auth("wrong"),
+        http.get(&url).bearer_auth(&token).bearer_auth(&token),
+    ] {
+        let response = req.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+    }
+    for req in [
+        http.post(&url).header("host", "evil.example"),
+        http.post(&url).header("origin", "null"),
+        http.post(&url).header("origin", "http://localhost:1"),
+        http.post(&url)
+            .header("origin", format!("http://localhost:{port}"))
+            .header("origin", "http://evil.example"),
+    ] {
+        assert_eq!(
+            req.bearer_auth(&token).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        http.get(format!("{url}?token=wrong"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        http.get(format!("http://127.0.0.1:{port}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "ok"
+    );
+    let initialize = |secret: &str| {
+        http.post(&url)
+        .header("origin", format!("http://127.0.0.1:{port}"))
+        .header("content-type","application/json")
+        .header("accept","application/json, text/event-stream")
+        .bearer_auth(secret)
+        .body(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }}).to_string())
+    };
+    let init = initialize(&token).send().await.unwrap();
+    assert_eq!(init.status(), StatusCode::OK);
+    let id = init.headers()["mcp-session-id"].clone();
+    assert!(init.text().await.unwrap().contains("serverInfo"));
+    let events = |secret: &str| {
+        http.get(&url)
+            .header("accept", "text/event-stream")
+            .header("mcp-session-id", id.clone())
+            .bearer_auth(secret)
+    };
+    let mut stream = events(&token).send().await.unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let replacement = super::menu::token(&manager, true).await;
+    assert!(token != replacement && replacement.len() == 64);
+    timeout(LIMIT, async {
+        while let Ok(Some(_)) = stream.chunk().await {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        initialize(&token).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        events(&replacement).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        initialize(&replacement).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    owner.abort();
+}
+
+async fn change(manager: &Manager, mut change: PermissionChange) {
+    let profile = &manager.profile;
+    let snapshot: crate::PermissionSnapshot =
+        owner_request(profile, &OwnerCommand::Permissions(Default::default()))
+            .await
+            .unwrap();
+    change.revision = Some(snapshot.revision);
+    let _: crate::PermissionSnapshot = owner_request(profile, &OwnerCommand::Permissions(change))
+        .await
+        .unwrap();
+}
+
+async fn check_immediate_scopes(manager: &Manager, clients: &[&rmcp::Peer<rmcp::RoleClient>]) {
+    change(
+        manager,
+        PermissionChange {
+            chats: Some(Access::All),
+            ..Default::default()
+        },
+    )
+    .await;
+    change(
+        manager,
+        PermissionChange {
+            send_chats: Some(Access::All),
+            ..Default::default()
+        },
+    )
+    .await;
+    for (selected, expected) in [
+        (Access::All, "all"),
+        (Access::Selected([CHAT.into()].into()), "selected"),
+        (Access::None, "none"),
+    ] {
+        change(
+            manager,
+            PermissionChange {
+                chats: Some(selected),
+                ..Default::default()
+            },
+        )
+        .await;
+        for client in clients {
+            let status = client
+                .call_tool(CallToolRequestParams::new("session_status"))
+                .await
+                .unwrap()
+                .structured_content
+                .unwrap();
+            assert_eq!(status["chat_access"], expected);
+            assert_eq!(status["send_chats"], expected);
+            assert_eq!(status["channel_access"], "selected");
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().any(|t| t.name == "write_message"),
+                expected != "none"
+            );
+            assert!(tools.iter().any(|t| t.name == "list_channels"));
+            if expected != "all" {
+                let args = json!({"conversation_id":OTHER,"text":"fixture","idempotency_key":"blocked-scope"});
+                let denied = client
+                    .call_tool(
+                        CallToolRequestParams::new("write_message")
+                            .with_arguments(args.as_object().unwrap().clone()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(denied.structured_content.unwrap()["code"], "access_denied");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_clients_share_verified_edits_and_only_effective_publishing_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let (port, owner) = launch(&manager).await;
+    let secret = token(&manager, false).await;
+    let connect = || {
+        ClientConfig::default().serve(StreamableHttpClientTransport::with_client(
+            client(),
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+                .auth_header(secret.clone()),
+        ))
+    };
+    let mut one = connect().await.unwrap();
+    let mut two = connect().await.unwrap();
+    let mut changes = manager.tool_changes();
+    change(
+        &manager,
+        PermissionChange {
+            chats: Some(Access::All),
+            ..Default::default()
+        },
+    )
+    .await;
+    change(
+        &manager,
+        PermissionChange {
+            grant: Some(crate::policy::Grant {
+                permission: crate::Permission::Upload,
+                conversation_id: Some(CHAT.into()),
+            }),
+            ..Default::default()
+        },
+    )
+    .await;
+    change(
+        &manager,
+        PermissionChange {
+            send_chats: Some(Access::Selected([OTHER.into()].into())),
+            ..Default::default()
+        },
+    )
+    .await;
+    changes.borrow_and_update();
+    for peer in [&one, &two] {
+        assert!(
+            !peer
+                .list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|t| t.name == "upload_file")
+        );
+        let args = json!({"name":"file","data_base64":"YQ==","conversation_id":CHAT,"idempotency_key":"blocked"});
+        let reply = peer
+            .call_tool(
+                CallToolRequestParams::new("upload_file")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.structured_content.unwrap()["code"], "access_denied");
+    }
+    change(
+        &manager,
+        PermissionChange {
+            send_chats: Some(Access::All),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    change(
+        &manager,
+        PermissionChange {
+            skip_review: Some(true),
+            confirmed: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    change(
+        &manager,
+        PermissionChange {
+            send_chats: Some(Access::All),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(!changes.has_changed().unwrap());
+    for peer in [&one, &two] {
+        assert!(
+            peer.list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|t| t.name == "upload_file")
+        );
+        let status = peer
+            .call_tool(CallToolRequestParams::new("session_status"))
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(status["send_chats"], "all");
+        assert_eq!(status["skip_review"], true);
+        assert!(!status.to_string().contains(&secret));
+    }
+    check_immediate_scopes(&manager, &[&one, &two]).await;
+    one.close().await.unwrap();
+    two.close().await.unwrap();
+    owner.abort();
+}
+
+pub(super) fn edit(manager: &Manager, mut change: PermissionChange) {
+    change.revision = Some(
+        manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision,
+    );
+    manager.menu_permissions(change).unwrap();
+}
+
+pub(super) fn narrow_restore_expand(manager: &Manager) {
+    for channels in [Access::None, Access::All] {
+        edit(
+            manager,
+            PermissionChange {
+                channels: Some(channels),
+                ..Default::default()
+            },
+        );
+    }
+    edit(
+        manager,
+        PermissionChange {
+            chats: Some(Access::All),
+            ..Default::default()
+        },
+    );
+}
+
+#[tokio::test]
+async fn migration_preserves_large_mixed_rules_and_narrowing_is_irreversible() {
+    use super::history::CHANNEL;
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let original = fake.signed_in(&dir).await;
+    let path = original.profile.file("json");
+    let mut profile = serde_json::to_value(original.settings()).unwrap();
+    original.shutdown().await.unwrap();
+    drop(original);
+    for field in ["send_chats", "send_channels", "skip_review"] {
+        profile.as_object_mut().unwrap().remove(field);
+    }
+    profile["chats"] = json!("all");
+    let mut grants:Vec<_>=(0..140).map(|i|json!({"permission":"send","conversation_id":format!("19:{i}@thread.v2"),"automatic":i%2==0})).collect();
+    grants.push(json!({"permission":"send","conversation_id":CHANNEL,"automatic":true}));
+    grants.push(json!({"permission":"upload","conversation_id":OTHER,"automatic":true}));
+    profile["grants"] = json!(grants);
+    fs::write(&path, profile.to_string()).unwrap();
+    let manager = fake.manager(&dir);
+    assert!(manager.menu_permissions(Default::default()).is_err());
+    manager.read(Read::Me).await.unwrap();
+    let mut ids: std::collections::BTreeSet<_> =
+        (0..140).map(|i| format!("19:{i}@thread.v2")).collect();
+    let settings = manager.settings();
+    assert_eq!(settings.send_chats, Access::Selected(ids.clone()));
+    assert!(settings.sends_to(CHANNEL));
+    assert!(!settings.skip_review && !settings.sends_to(OTHER));
+    ids.pop_first();
+    edit(
+        &manager,
+        PermissionChange {
+            send_chats: Some(Access::Selected(ids.clone())),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        manager.profile.load().unwrap().send_chats,
+        Access::Selected(ids)
+    );
+    edit(
+        &manager,
+        PermissionChange {
+            send_chats: Some(Access::All),
+            ..Default::default()
+        },
+    );
+    assert!(manager.settings().sends_to("19:future@thread.v2"));
+    for ids in [vec![CHAT], vec![CHAT, OTHER]] {
+        edit(
+            &manager,
+            PermissionChange {
+                chats: Some(Access::Selected(
+                    ids.into_iter().map(str::to_owned).collect(),
+                )),
+                ..Default::default()
+            },
+        );
+    }
+    let settings = manager.profile.load().unwrap();
+    assert!(settings.sends_to(CHAT) && settings.sends_to(CHANNEL));
+    assert!(!settings.sends_to(OTHER));
+    assert!(settings.grants.is_empty());
+    assert!(
+        manager
+            .menu_permissions(PermissionChange {
+                revision: Some(
+                    manager
+                        .menu_permissions(Default::default())
+                        .unwrap()
+                        .revision
+                ),
+                send_chats: Some(Access::All),
+                ..Default::default()
+            })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn stale_or_failed_edits_keep_saved_settings_and_live_access_in_sync() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let snapshot = || {
+        manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision
+    };
+    let old = snapshot();
+    edit(
+        &manager,
+        PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
+    let revision = snapshot();
+    for (rev, confirmed) in [(old, true), (revision.clone(), false)] {
+        assert!(
+            manager
+                .menu_permissions(PermissionChange {
+                    revision: Some(rev),
+                    skip_review: Some(true),
+                    confirmed,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+    let path = manager.profile.file("json");
+    let backup = path.with_extension("backup");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let changes = manager.tool_changes();
+    assert!(
+        manager
+            .menu_permissions(PermissionChange {
+                revision: Some(revision.clone()),
+                chats: Some(Access::None),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    assert_eq!(snapshot(), revision);
+    assert!(!changes.has_changed().unwrap());
+    assert!(manager.settings() == manager.profile.load().unwrap());
+    assert!(!manager.settings().skip_review);
+}
+
+struct Observer(tokio::sync::mpsc::UnboundedSender<()>);
+impl rmcp::ClientHandler for Observer {
+    async fn on_tool_list_changed(&self, _: rmcp::service::NotificationContext<rmcp::RoleClient>) {
+        let _ = self.0.send(());
+    }
+}
+
+#[tokio::test]
+async fn verify_while_stopped_then_attach_stdio_and_receive_one_list_change() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let fake = Fake::default();
+    let original = fake.signed_in(&dir).await;
+    original.shutdown().await.unwrap();
+    drop(original);
+    let manager = fake.manager(&dir);
+    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    tokio::task::yield_now().await;
+    let profile = &manager.profile;
+    assert!(
+        forward(profile, OwnerCommand::Start { port: None })
+            .await
+            .is_err()
+    );
+    assert!(
+        owner_request::<String>(profile, &OwnerCommand::HttpToken { regenerate: true })
+            .await
+            .is_err()
+    );
+    assert!(!profile.file("http.json").exists());
+    forward(profile, OwnerCommand::Verify).await.unwrap();
+    let secret = token(&manager, false).await;
+    let bound = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(
+        forward(
+            profile,
+            OwnerCommand::Start {
+                port: bound.local_addr().unwrap().port().try_into().ok()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(secret == token(&manager, false).await);
+    forward(profile, OwnerCommand::Start { port: None })
+        .await
+        .unwrap();
+    // A client redirected from another data directory cannot take the slot.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let other = Profile::at(dir.path().join("other")).unwrap();
+    let mut redirected = tokio::net::UnixStream::connect(profile.file("stdio"))
+        .await
+        .unwrap();
+    let mut handshake = serde_json::to_vec(&other.key().unwrap()).unwrap();
+    handshake.push(b'\n');
+    redirected.write_all(&handshake).await.unwrap();
+    assert!(timeout(LIMIT, redirected.read_u8()).await.unwrap().is_err());
+    let stream = crate::control::menu::connect(profile).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut peer = Observer(tx).serve(stream).await.unwrap();
+    assert!(crate::control::menu::connect(profile).await.is_err());
+    let chats = Access::Selected([CHAT.to_owned()].into());
+    change(
+        &manager,
+        PermissionChange {
+            send_chats: Some(chats.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    timeout(LIMIT, rx.recv()).await.unwrap().unwrap();
+    change(
+        &manager,
+        PermissionChange {
+            send_chats: Some(chats),
+            ..Default::default()
+        },
+    )
+    .await;
+    change(
+        &manager,
+        PermissionChange {
+            skip_review: Some(true),
+            confirmed: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let tools = peer.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "write_message"));
+    for name in ["menu_permissions", "approve", "review", "policy"] {
+        assert!(!tools.iter().any(|t| t.name == name));
+        assert!(
+            peer.call_tool(CallToolRequestParams::new(name))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        timeout(Duration::from_millis(100), rx.recv())
+            .await
+            .is_err()
+    );
+    check_immediate_scopes(&manager, &[&peer]).await;
+    peer.close().await.unwrap();
+    timeout(LIMIT, owner).await.unwrap().unwrap().unwrap();
+    let saved = profile.load().unwrap();
+    assert!(!saved.skip_review && saved.identity.is_some());
+}
+
+#[tokio::test]
+async fn limited_features_allow_edits_but_failed_verification_invalidates_an_open_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    fake.0.lock().unwrap().status = Some(503);
+    assert_eq!(manager.read(page()).await, Err(Failure::Offline));
+    assert_eq!(manager.status()["state"], "degraded");
+    edit(
+        &manager,
+        PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
+    let revision = manager
+        .menu_permissions(Default::default())
+        .unwrap()
+        .revision;
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/v1.0/me?".into(), 403, json!({})));
+    assert!(manager.read(Read::Me).await.is_err());
+    assert!(!manager.session_status().verified);
+    assert!(manager.menu_permissions(Default::default()).is_err());
+    manager.read(Read::Me).await.unwrap();
+    assert!(matches!(
+        manager.menu_permissions(PermissionChange {
+            revision: Some(revision),
+            saved: Some(false),
+            ..Default::default()
+        }),
+        Err(Failure::VersionConflict)
+    ));
+    assert!(manager.settings().saved);
+}
+
+#[tokio::test]
+async fn failed_http_start_keeps_the_installations_default_port_and_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    tokio::task::yield_now().await;
+    let original = token(&manager, false).await;
+    assert!(original.len() == 64 && original.bytes().all(|b| b.is_ascii_hexdigit()));
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().try_into().unwrap();
+    assert_eq!(
+        forward(&manager.profile, OwnerCommand::Start { port: Some(port) }).await,
+        Err(Failure::HttpPortInUse)
+    );
+    let default_port = if cfg!(feature = "nightly") {
+        40616
+    } else {
+        40615
+    };
+    assert_eq!(
+        crate::http::saved_port(&manager.profile),
+        Some(default_port)
+    );
+    assert!(token(&manager, false).await == original);
+    assert!(token(&manager, true).await != original);
+    owner.abort();
+}
+
+#[tokio::test]
+async fn credentials_reject_links_and_insecure_files_even_for_a_verified_owner() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    tokio::task::yield_now().await;
+    let _ = token(&manager, false).await;
+    let path = manager.profile.file("http.json");
+    let original = fs::read(&path).unwrap();
+    let other = dir.path().join("other");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    for condition in ["public", "hardlink", "symlink"] {
+        match condition {
+            "public" => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
+            "hardlink" => {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::hard_link(&path, &other).unwrap();
+            }
+            _ => {
+                fs::remove_file(&path).unwrap();
+                symlink(&other, &path).unwrap();
+            }
+        }
+        for regenerate in [false, true] {
+            assert!(
+                owner_request::<String>(&manager.profile, &OwnerCommand::HttpToken { regenerate })
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(fs::read(&path).unwrap() == original);
+    }
+    owner.abort();
+}

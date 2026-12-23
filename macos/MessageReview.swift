@@ -10,6 +10,16 @@ struct MessagePreview: Decodable {
             case write = "write_message"
             case reply = "reply_to_message"
             case post = "post_to_channel"
+            case react = "add_reaction", removeReaction = "remove_reaction"
+            case create = "create_chat", edit = "edit_message", delete = "delete_message", restore = "restore_message"
+            case forward = "forward_messages", upload = "upload_file"
+            case save = "save_message", unsave = "unsave_message", pin = "pin_message", unpin = "unpin_message"
+            case follow = "follow_thread", unfollow = "unfollow_thread"
+            case read = "mark_read", unread = "mark_unread", notification = "mark_notification_read"
+            case schedule = "schedule_message", update = "update_scheduled", cancel = "cancel_scheduled"
+            case alerts = "set_channel_notifications"
+
+            var isMessage: Bool { self == .write || self == .post || self == .reply }
         }
         let tool: Tool
         let text: String
@@ -57,6 +67,9 @@ struct MessagePreview: Decodable {
     let expires: Date
     let operationId: String
     private let proof: String
+    private(set) var details = ""
+    private(set) var newMembers: [String] = []
+    private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof }
 
     static func decode(_ data: Data) throws -> Self? {
         let decoder = JSONDecoder()
@@ -70,12 +83,53 @@ struct MessagePreview: Decodable {
             }
             return try Date(raw, strategy: .iso8601)
         }
-        guard let item = try decoder.decode(Self?.self, from: data) else { return nil }
-        let destination = item.target.destination
-        guard !destination.recipients.isEmpty, !item.operationId.isEmpty, !item.proof.isEmpty,
-              (destination.imagePreviews?.count ?? 0) == (item.request.images?.count ?? 0) else {
+        guard var envelope = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any],
+              var target = envelope["target"] as? [String: Any],
+              var destination = target["destination"] as? [String: Any],
+              var request = envelope["request"] as? [String: Any],
+              let raw = request["tool"] as? String, let tool = Request.Tool(rawValue: raw) else {
+            if String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "null" { return nil }
             throw CocoaError(.fileReadCorruptFile)
         }
+        let originalRequest = request
+        var reviewedTarget = target
+        var location = destination
+        location.removeValue(forKey: "image_previews")
+        reviewedTarget["destination"] = location
+        // Some actions have no conversation or recipient list. Preserve their
+        // complete reviewed target in the details, including resolved identities.
+        if !tool.isMessage {
+            request["text"] = request["text"] as? String ?? ""
+            destination["conversation_id"] = destination["conversation_id"] as? String ?? ""
+            if !(destination["recipients"] is [String: String?]) { destination["recipients"] = [String: String]() }
+            target["destination"] = destination
+            envelope["target"] = target
+            envelope["request"] = request
+        }
+        var item = try decoder.decode(Self.self, from: JSONSerialization.data(withJSONObject: envelope))
+        let dest = item.target.destination
+        guard (!tool.isMessage || !dest.recipients.isEmpty), !item.operationId.isEmpty, !item.proof.isEmpty,
+              (dest.imagePreviews?.count ?? 0) == (item.request.images?.count ?? 0) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if tool == .create, let members = location["recipients"] as? [[String: Any]] {
+            item.newMembers = members.compactMap {
+                ($0["name"] as? String) ?? ($0["address"] as? String) ?? ($0["user_id"] as? String)
+            }
+        }
+        // Keep literal string values quoted so user content cannot impersonate
+        // a label. Include every field of the original request and target.
+        func fields(_ object: [String: Any]) throws -> String {
+            try object.keys.sorted().map { key in
+                let label = key.replacingOccurrences(of: "_", with: " ").capitalized
+                let data = try JSONSerialization.data(withJSONObject: object[key]!,
+                    options: [.fragmentsAllowed, .prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                return label + "  " + literal(String(decoding: data, as: UTF8.self), multiline: true)
+            }.joined(separator: "\n")
+        }
+        reviewedTarget.removeValue(forKey: "destination")
+        item.details = try fields(originalRequest) + "\n\nDestination\n" + fields(location)
+            + "\n\nSigned in as\n" + fields(reviewedTarget)
         return item
     }
 
@@ -103,6 +157,10 @@ struct MessagePreview: Decodable {
 
     var recipient: Recipient {
         let dest = target.destination
+        if !newMembers.isEmpty {
+            return Recipient(kind: newMembers.count == 1 ? .person : .group, name: newMembers.joined(separator: ", "))
+        }
+        if dest.conversationId.isEmpty { return Recipient(kind: .person, name: "Teams account") }
         if let channel = dest.channel {
             let names = [dest.team, channel.isEmpty ? dest.conversationId : channel].compactMap { $0 }
                 .filter { !$0.isEmpty }
@@ -140,11 +198,11 @@ struct DecisionResult: Decodable {
 
         var explanation: String {
             switch self {
-            case .succeeded: return "Message sent."
-            case .rejected: return "Message declined."
+            case .succeeded: return "Change accepted."
+            case .rejected: return "Change declined."
             case .expired: return "This request expired or was already handled. Check Teams before retrying."
             case .changed: return "The conversation or original message changed. Nothing was sent."
-            case .failed: return "Teams could not send this message."
+            case .failed: return "Teams could not apply this change."
             case .unknown: return "Delivery is uncertain. Check Teams before trying to send again."
             }
         }
@@ -158,11 +216,13 @@ final class MessageReviewPage: ObservableObject {
     @Published private(set) var preview: MessagePreview?
     @Published private(set) var outcome = ""
     @Published var expanded = false
+    @Published var showDetails = false
 
     func close() {
         open = false
         preview = nil
         expanded = false
+        showDetails = false
         outcome = ""
     }
 
@@ -170,9 +230,10 @@ final class MessageReviewPage: ObservableObject {
         guard model.canReview, preview == nil else { return }
         do {
             preview = try await model.reviewMessage()
-            outcome = preview == nil ? "No messages waiting for approval." : ""
+            showDetails = preview?.request.tool.isMessage == false
+            outcome = preview == nil ? "No changes waiting for approval." : ""
         } catch {
-            outcome = "Couldn’t load the message. Refresh the server status and try again."
+            outcome = "Couldn’t load the request. Refresh the server status and try again."
         }
         open = true
     }
@@ -184,11 +245,12 @@ final class MessageReviewPage: ObservableObject {
             outcome = receipt.state.explanation
         } catch {
             outcome = approve ? DecisionResult.State.unknown.explanation :
-                "Couldn’t confirm your decision. Check the pending messages again."
+                "Couldn’t confirm your decision. Check the pending requests again."
         }
         // Never replace a reviewed message under the user's pointer.
         preview = nil
         expanded = false
+        showDetails = false
     }
 }
 
@@ -211,17 +273,23 @@ private func literal(_ text: String, multiline: Bool = false) -> String {
 
 extension Panel {
     var approvalsButton: some View {
-        menuLink("Message Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
+        menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
                  count: model.current.pendingMessages) {
             await review.load(model)
         }
         .disabled(!model.canReview)
-        .help("Review pending messages, channel posts and replies")
+        .help("Review all pending Teams changes")
     }
 
     var reviewPage: some View {
         VStack(alignment: .leading, spacing: 11) {
             if let item = review.preview {
+                HStack {
+                    Button("Back") { review.close() }.buttonStyle(.link)
+                    Spacer()
+                    Text(item.request.tool.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
+                        .font(.headline)
+                }
                 let recipient = item.recipient
                 let name = literal(recipient.name)
                 Label {
@@ -236,20 +304,29 @@ extension Panel {
                 .padding(.horizontal, 4)
                 .accessibilityLabel(recipient.kind.rawValue + ", " + name)
                 .help(name)
-                card {
-                    let message = item.message
-                    if !message.characters.isEmpty { messageText(message) }
-                    if let images = item.target.destination.imagePreviews, !images.isEmpty {
-                        HStack(spacing: 6) {
-                            ForEach(images.indices, id: \.self) { i in
-                                Image(images[i].image, scale: 1, label: Text("Image \(i + 1), first frame"))
-                                    .resizable().scaledToFit()
-                                    .frame(maxWidth: 96, maxHeight: 72)
+                let message = item.message
+                if !message.characters.isEmpty || item.request.images?.isEmpty == false {
+                    card {
+                        if !message.characters.isEmpty { messageText(message) }
+                        if let images = item.target.destination.imagePreviews, !images.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(images.indices, id: \.self) { i in
+                                    Image(images[i].image, scale: 1, label: Text("Image \(i + 1), first frame"))
+                                        .resizable().scaledToFit()
+                                        .frame(maxWidth: 96, maxHeight: 72)
+                                }
                             }
                         }
                     }
+                    .id(item.operationId)
                 }
-                .id(item.operationId)
+                DisclosureGroup("Request and destination", isExpanded: $review.showDetails) {
+                    ScrollView {
+                        Text(verbatim: item.details).font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 154)
+                }
+                Text("Review before \(item.expires.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Decline", role: .destructive) {
@@ -259,7 +336,7 @@ extension Panel {
                         Task { await review.decide(item, approve: true, model: model) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .help("Send this message")
+                    .help("Approve this exact change")
                 }
                 .disabled(!model.canReview)
             } else {
@@ -267,7 +344,7 @@ extension Panel {
                     Text(review.outcome).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
-                        Button(model.current.pendingMessages == nil ? "Check Again" : "Next Message") {
+                        Button(model.current.pendingMessages == nil ? "Check Again" : "Next Request") {
                             Task { await review.load(model) }
                         }
                         .disabled(!model.canReview)

@@ -166,16 +166,12 @@ def check_collections(client):
     print("Thread check skipped, no post found", flush=True)
 
 
-def run(binary, browser, home, collections=False):
+def run(binary, home, collections=False):
     env = {**os.environ, "TEAMS_MCP_HOME": str(home)}
-
-    def owner(action, *args):
-        reply = subprocess.run([binary, action, *args], env=env, capture_output=True,
-                               timeout=350 if action == "login" else 60)
-        if reply.returncode:
-            code = reply.stderr.decode(errors="ignore").strip().removeprefix("teams-mcp: ")
-            raise CheckFailed(action + " failed " + (code if code in ERRORS else "unknown"))
-
+    menu = binary.with_name("TeamsMCPMenu")
+    require(menu.is_file(), "Choose the helper inside the matching Teams MCP app")
+    print("Quit other Teams MCP menus before using the disposable test connection.", flush=True)
+    input("Press Return to start the test menu. ")
     with subprocess.Popen([binary, "stdio"], env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           encoding="utf-8") as process:
@@ -187,27 +183,39 @@ def run(binary, browser, home, collections=False):
             })
             client.rpc("notifications/initialized", {}, notify=True)
             require(client.call("session_status")["state"] == "login_required", "Expected empty session")
-            print("Sign in to the test account in the Microsoft window.", flush=True)
-            owner("login", "--allow-all-chats", "--allow-all-channels",
-                  *(["--allow-saved"] if collections else []),
-                  *(["--browser", browser] if browser else []))
-            print("Signed in", flush=True)
-            if collections:
-                check_collections(client)
-            else:
-                check_reads(client)
-        finally:
-            try:
-                owner("logout", "--confirm")
-                if process.poll() is None:
-                    require(client.call("session_status")["state"] == "login_required", "Logout failed")
-            finally:
-                process.stdin.close()
+            with subprocess.Popen([menu], env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as panel:
                 try:
-                    process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                    print("Use the test menu to sign in and allow reading all chats and channels.")
+                    if collections:
+                        print("Enable Read saved messages as well.")
+                    input("Leave all other permissions off and press Return. ")
+                    status = client.call("session_status")
+                    require(status["state"] in ("ready", "degraded")
+                            and status["chat_access"] == status["channel_access"] == "all"
+                            and status["activity_access"] == "none"
+                            and status["saved_access"] == collections
+                            and not status["grants"] and not status["write"]
+                            and not status["skip_review"], "Unexpected settings")
+                    if collections:
+                        check_collections(client)
+                    else:
+                        check_reads(client)
+                finally:
+                    try:
+                        input("Confirm Remove connection in the test menu, then press Return. ")
+                        if process.poll() is None:
+                            require(client.call("session_status")["state"] == "login_required", "Logout failed")
+                    finally:
+                        if panel.poll() is None:
+                            panel.terminate()
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
             require(all(p.name == "p-work.lock" for p in home.iterdir()), "Session data remained")
             print("Local session removed", flush=True)
 
@@ -218,12 +226,11 @@ if __name__ == "__main__":
                         help="sign in interactively with access to all chats and channels")
     parser.add_argument("--collections", action="store_true",
                         help="also allow the private saved list and run only saved, pins and thread checks")
-    parser.add_argument("--browser", choices=["chrome", "chromium", "edge", "brave"])
     parser.add_argument("binary", type=Path)
     options = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="mcp-check-") as directory:
-            run(options.binary.resolve(), options.browser, Path(directory).resolve(), options.collections)
+            run(options.binary.resolve(), Path(directory).resolve(), options.collections)
     except CheckFailed as error:
         raise SystemExit(str(error)) from None
     except Exception:

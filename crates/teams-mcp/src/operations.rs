@@ -280,16 +280,22 @@ impl Scope {
         {
             return Err(Failure::AccessDenied);
         }
-        if self.permission == Permission::Send && settings.send_mode.enabled() {
-            if !crate::requests::allowed(settings, self.id()?) {
-                return Err(Failure::AccessDenied);
-            }
-            return Ok(settings.send_mode == crate::SendMode::Direct);
+        let publishing = matches!(
+            self.permission,
+            Permission::Send | Permission::Forward | Permission::Upload
+        ) || (self.permission == Permission::Schedule
+            && self.tool != "cancel_scheduled");
+        if publishing && !settings.sends_to(self.id()?) {
+            return Err(Failure::AccessDenied);
         }
-        settings
-            .grant(self.permission, self.conversation_id.as_deref())
-            .map(|g| g.automatic)
-            .ok_or(Failure::AccessDenied)
+        if self.permission != Permission::Send
+            && settings
+                .grant(self.permission, self.conversation_id.as_deref())
+                .is_none()
+        {
+            return Err(Failure::AccessDenied);
+        }
+        Ok(settings.skip_review)
     }
     pub fn id(&self) -> Result<&str> {
         self.conversation_id

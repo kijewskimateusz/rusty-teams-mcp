@@ -39,22 +39,9 @@ fn fail(fake: &Fake, path: &str, status: u16) {
 async fn pending(manager: &Arc<Manager>) -> Value {
     grant(manager, None, &[People], false).await;
     grant(manager, Some(CHAT), &[Send, React], false).await;
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                conversation: Some(CHAT.into()),
-                allow: vec![React],
-                without_review: true,
-                minutes: Some(5),
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
     let pending = manager.submit(write("pending", "Review")).await.unwrap();
     assert_eq!(pending["state"], "pending_review");
-    assert!(manager.status()["automatic_until"].is_string());
+    assert_eq!(manager.status()["skip_review"], false);
     pending
 }
 
@@ -108,7 +95,9 @@ async fn verification_outage_has_the_same_effect_for_every_entry_point() {
         assert_eq!(status["state"], snapshot["state"]);
         assert_eq!(status["last_error"], snapshot["last_error"]);
         assert!(snapshot.get("pending_messages").is_none());
-        assert!(status["automatic_until"].is_null());
+        assert_eq!(status["skip_review"], false);
+        assert!(snapshot.get("verified").is_none());
+        assert!(manager.menu_permissions(Default::default()).is_err());
         assert_eq!(status["chat_access"], "selected");
         assert_eq!(fake.0.lock().unwrap().stopped, 1);
         assert!(fake.sent().is_empty());
@@ -185,6 +174,7 @@ async fn feature_failure_preserves_work_and_only_verified_success_restores_the_c
     let manager = fake.writable(&dir).await;
     fake.service(|s| s.messages.insert("m2".into(), raw("m2", "Second")));
     let item = pending(&manager).await;
+    skip(&manager, true);
     let original = manager.status();
     let client = connect(&manager).await;
     let cache = || {
@@ -215,10 +205,7 @@ async fn feature_failure_preserves_work_and_only_verified_success_restores_the_c
         json!({"code":"offline","session_lost":false})
     );
     assert_eq!(manager.status()["state"], "degraded");
-    assert_eq!(
-        manager.status()["automatic_until"],
-        original["automatic_until"]
-    );
+    assert_eq!(manager.status()["skip_review"], original["skip_review"]);
     assert_eq!(
         manager.review().unwrap().unwrap()["expires"],
         item["review_before"]
@@ -286,7 +273,7 @@ async fn missing_sender_at_the_last_dispatch_check_blocks_only_that_send() {
         manager.review().unwrap().unwrap()["operation_id"],
         other["operation_id"]
     );
-    assert!(manager.status()["automatic_until"].is_string());
+    assert_eq!(manager.status()["skip_review"], false);
 }
 
 #[tokio::test]
@@ -300,6 +287,7 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
     grant(&manager, Some(CHAT), &[Send], true).await;
     let receipt = manager.submit(write("original", "First")).await.unwrap();
     let item = pending(&manager).await;
+    skip(&manager, true);
     let preview = owner_request::<Option<Value>>(&manager.profile, &OwnerCommand::Review)
         .await
         .unwrap()
@@ -326,7 +314,8 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
     assert_eq!(failed, json!({"code":"offline","session_lost":true}));
     assert_eq!(wait, failed);
     assert_eq!(manager.status()["listening"], false);
-    assert!(manager.status()["automatic_until"].is_null());
+    assert_eq!(manager.status()["skip_review"], true);
+    assert!(manager.review().is_err());
     assert_eq!(fake.0.lock().unwrap().stopped, 1);
     let before = fake.calls();
     client.list_all_tools().await.unwrap();
@@ -352,11 +341,11 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
         .await
         .unwrap();
     assert_eq!(manager.status()["state"], "ready");
-    let decision = OwnerCommand::Decision {
+    let decision = OwnerCommand::Decision(crate::profile::WriteDecision {
         operation_id: item["operation_id"].as_str().unwrap().into(),
         proof: preview["proof"].as_str().unwrap().into(),
         approve: true,
-    };
+    });
     assert_eq!(
         owner_request::<Value>(&manager.profile, &decision).await,
         Err(Failure::ReviewExpired)
@@ -455,6 +444,42 @@ async fn identical_image_directory_and_receipt_reads_share_verification() {
 }
 
 #[tokio::test]
+async fn shared_operation_lookup_cannot_regain_access_during_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    let item = pending(&manager).await;
+    let args = json!({"operation_id":item["operation_id"]});
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let first = start_call(&client, "get_operation", args.clone()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    let second = start_call(&client, "get_operation", args.clone()).await;
+    manager.wait_for_reads(2).await;
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    hold.notify_one();
+    for response in [first, second] {
+        assert_eq!(
+            answer(response).await,
+            json!({"code":"access_denied","session_lost":false})
+        );
+    }
+    assert_eq!(
+        call(&client, "get_operation", args).await["state"],
+        "expired"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
 async fn one_client_can_cancel_one_or_all_waiters_during_silent_resume() {
     for cancel_all in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -544,12 +569,11 @@ async fn http_clients_share_one_resume_and_keep_their_own_errors() {
         .local_addr()
         .unwrap()
         .port();
-    let server = crate::http::Server::bind(&manager.profile, std::num::NonZeroU16::new(port))
-        .await
-        .unwrap();
+    let server =
+        crate::http::Server::bind(&manager.profile, std::num::NonZeroU16::new(port)).unwrap();
     let saved: Value =
         serde_json::from_slice(&std::fs::read(manager.profile.file("http.json")).unwrap()).unwrap();
-    let task = tokio::spawn(server.serve(manager.clone(), false));
+    let task = tokio::spawn(server.serve(manager.clone()));
     let client = || async {
         let transport = StreamableHttpClientTransport::with_client(
             reqwest::Client::builder().no_proxy().build().unwrap(),
@@ -754,7 +778,7 @@ async fn tab_and_browser_loss_are_recoverable_but_mismatch_blocks_a_restart() {
 async fn revoked_waiting_reader_never_launches_another_browser() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let manager = saved(&fake, &dir).await;
+    let manager = fake.writable(&dir).await;
     let client = connect(&manager).await;
     let hold = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_identity = Some(hold.clone());
@@ -762,29 +786,25 @@ async fn revoked_waiting_reader_never_launches_another_browser() {
     fake.until(|script| script.hold_identity.is_none()).await;
     let second = start_call(&client, "read_messages", json!({"conversation_id":CHAT})).await;
     manager.wait_for_reads(2).await;
-    manager
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::None),
-                channels: None,
-                activity: None,
-                saved: None,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    for waiting in [first, second] {
-        assert_eq!(
-            answer(waiting).await,
-            json!({"code":"access_denied","session_lost":false})
-        );
-    }
-    fake.until(|script| script.stopped == 2).await;
+    // Edits require a verified owner. Revoking history leaves the unrelated
+    // account check running, even if access is restored before it completes.
+    edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    allow_chat(&manager);
+    assert_eq!(
+        answer(second).await,
+        json!({"code":"access_denied","session_lost":false})
+    );
     hold.notify_one();
-    assert_eq!(fake.0.lock().unwrap().launches, [true, false]);
+    assert_eq!(answer(first).await["user_id"], "user-a");
+    assert_eq!(fake.0.lock().unwrap().launches, [true]);
     assert_eq!(fake.0.lock().unwrap().pages(), 0);
-    assert_eq!(manager.status()["state"], "unverified");
+    assert_eq!(manager.status()["state"], "ready");
 }
 
 #[tokio::test(start_paused = true)]

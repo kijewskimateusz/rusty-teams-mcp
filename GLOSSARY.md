@@ -1,21 +1,21 @@
 # Teams MCP
 
 The server gives local clients access to one work or school account. The
-same terms apply in the macOS menu, the terminal and the MCP tools.
+same terms apply in the macOS menu and the MCP tools.
 
 ## Language
 
 ### Identity and access
 
-- **Owner** — The local user who controls sign-in, permissions and write decisions through the menu or terminal. Avoid “team owner” for this role.
+- **Owner** — The local user who controls sign-in, permissions and write decisions through the macOS menu. Avoid “team owner” for this role.
 - **MCP client** — An application that calls the server's tools. A client can request a write but cannot grant itself access or approve a write through MCP.
 - **Teams session** — The isolated Teams Web sign-in for one account and organization. All connected **MCP clients** share it.
 - **Profile** — The installation's private local data for the **Teams session**, including browser data, settings, grants and the **operation journal**. Stopping the server keeps the profile, while logging out clears it.
 - **MCP session** — A client's protocol session with the server. Multiple HTTP sessions can share one **Teams session** and the same permissions.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
-- **Sending mode** — The owner's choice for messages, channel posts and replies across the **conversation scope**. Individual send grants appear as custom CLI rules.
-- **Direct sending** — The “Send without review” **sending mode** for readable conversations. Other actions such as edits, forwards and scheduled sends have separate grants.
+- **Sending scope** — The readable chats and channels where clients may publish. Forwarding, posting files and creating or updating scheduled messages each need an additional grant at the destination.
+- **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
 
 ### Conversations and activity
 
@@ -36,7 +36,7 @@ same terms apply in the macOS menu, the terminal and the MCP tools.
 - **Proposal** — The specific action, target, recipients and content presented to the **owner** for review.
 - **Pending review** (`pending_review`) — The state of an **operation** awaiting the owner's decision. Closing the preview leaves the proposal pending until a decision or expiry.
 - **Approval** — The owner's one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
-- **Review exception** — An explicit owner choice to skip individual approvals for permitted writes. It can be temporary or persistent and never expands the **conversation scope**.
+- **Global review exception** — The verified owner's confirmed choice to skip individual approvals across clients for all current and future permitted writes. This choice grants no access.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.
 - **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.

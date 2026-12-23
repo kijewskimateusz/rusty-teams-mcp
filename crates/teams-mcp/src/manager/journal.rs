@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use crate::error::{Failure, Result};
 use crate::operations::{Intent, Scope, hash};
-use crate::policy::{Permission, Window};
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
@@ -144,6 +143,7 @@ pub struct Pending {
     pub record: Record,
     pub snapshot: Value,
     proof: String,
+    automatic: bool,
     bytes: usize,
 }
 
@@ -152,7 +152,7 @@ pub struct Queue {
     db: Option<Connection>,
     retry_expiry: bool,
     pub pending: BTreeMap<String, Pending>,
-    pub window: Option<Window>,
+    retry_changes: BTreeMap<String, Record>,
 }
 
 impl From<rusqlite::Error> for Failure {
@@ -167,6 +167,10 @@ impl Queue {
             if self.retry_expiry {
                 db.execute(EXPIRE_UNSENT, [])?;
                 self.retry_expiry = false;
+            }
+            while let Some((id, item)) = self.retry_changes.first_key_value() {
+                self.persist(item)?;
+                self.retry_changes.remove(&id.clone());
             }
             return self.expire();
         }
@@ -199,7 +203,7 @@ impl Queue {
     }
 
     fn db(&self) -> Result<&Connection> {
-        if self.retry_expiry {
+        if self.retry_expiry || !self.retry_changes.is_empty() {
             return Err(Failure::JournalUnavailable);
         }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
@@ -207,9 +211,6 @@ impl Queue {
 
     fn expire(&mut self) -> Result<()> {
         let now = Utc::now();
-        if self.window.as_ref().is_some_and(|w| w.until <= now) {
-            self.window = None;
-        }
         let stale: Vec<_> = self
             .pending
             .iter()
@@ -228,13 +229,39 @@ impl Queue {
 
     pub fn revoke(&mut self) {
         self.pending.clear();
-        self.window = None;
+        self.retry_changes.clear();
         // Block lookups and reservations until expiry succeeds. A live dispatch
         // still needs the connection to record its receipt.
         self.retry_expiry = self
             .db
             .as_ref()
             .is_some_and(|db| db.execute(EXPIRE_UNSENT, []).is_err());
+    }
+
+    // Keep unrelated proposals alive even if persisting a revocation fails.
+    // Retry just the affected records on the next authorized lookup.
+    pub fn restrict(&mut self, settings: &Settings) {
+        let mut changes = Vec::new();
+        self.pending.retain(|_, job| {
+            if job.record.scope.authorize(settings).is_err() {
+                job.record.state = State::Expired;
+                changes.push(job.record.clone());
+                return false;
+            }
+            if job.automatic && !settings.skip_review {
+                job.automatic = false;
+                job.record.state = State::PendingReview;
+                changes.push(job.record.clone());
+            }
+            true
+        });
+        for item in changes {
+            if self.persist(&item).is_err() {
+                self.retry_changes.insert(item.operation_id.clone(), item);
+            } else {
+                self.retry_changes.remove(&item.operation_id);
+            }
+        }
     }
 
     fn lookup(&self, settings: &Settings, by_id: bool, value: &str) -> Result<Option<Record>> {
@@ -284,27 +311,17 @@ impl Queue {
             return Err(Failure::QueueFull);
         }
         let scope = action.scope();
-        let permanent = scope.authorize(settings)?;
+        let automatic = scope.authorize(settings)?;
         let now = Utc::now();
         let mut deadline = now + Duration::minutes(REVIEW_MINUTES);
-        let window = self.window.as_ref().filter(|w| {
-            w.until > now
-                && w.grants.iter().any(|g| {
-                    g.permission == scope.permission && g.conversation_id == scope.conversation_id
-                })
-        });
         if let Some(proof) = &draft {
             deadline = deadline.min(proof.send_at);
+            // Moving a draft later still has to beat the original delivery time.
+            if let Some(current) = snapshot["destination"]["current_send_at"].as_str() {
+                deadline = deadline.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
+            }
         }
-        // A short automatic grant must not silently schedule a later send.
-        let window = window.filter(|w| {
-            matches!(action.as_ref(), Intent::CancelScheduled(_))
-                || draft.as_ref().is_none_or(|d| d.send_at <= w.until)
-        });
-        if !permanent && let Some(w) = window {
-            deadline = deadline.min(w.until);
-        }
-        let state = if permanent || window.is_some() {
+        let state = if automatic {
             State::Queued
         } else {
             State::PendingReview
@@ -338,6 +355,7 @@ impl Queue {
             Pending {
                 action,
                 snapshot,
+                automatic,
                 proof: Uuid::new_v4().simple().to_string(),
                 record: item.clone(),
                 bytes,
@@ -348,6 +366,7 @@ impl Queue {
 
     pub fn save(&mut self, item: &Record) -> Result<()> {
         let saved = self.persist(item);
+        self.retry_changes.remove(&item.operation_id);
         if saved.is_err() {
             // The on-disk state may precede the last network request. Reopen
             // through crash recovery before accepting a new operation.
@@ -372,15 +391,11 @@ impl Queue {
         let now = Utc::now();
         self.pending
             .values()
-            .filter(|p| {
-                p.record.state == State::PendingReview
-                    && p.record.scope.permission == Permission::Send
-                    && p.record.deadline > now
-            })
+            .filter(|p| p.record.state == State::PendingReview && p.record.deadline > now)
             .count()
     }
 
-    pub fn review(&mut self, only: Option<Permission>) -> Result<Option<Value>> {
+    pub fn review(&mut self) -> Result<Option<Value>> {
         if self.pending.is_empty() {
             return Ok(None);
         }
@@ -388,10 +403,7 @@ impl Queue {
         let proposal = self
             .pending
             .values()
-            .filter(|p| {
-                p.record.state == State::PendingReview
-                    && only.is_none_or(|permission| p.record.scope.permission == permission)
-            })
+            .filter(|p| p.record.state == State::PendingReview)
             .min_by_key(|p| p.record.created_at);
         Ok(proposal.map(|p| {
             json!({
@@ -404,13 +416,7 @@ impl Queue {
         }))
     }
 
-    pub fn decide(
-        &mut self,
-        id: &str,
-        proof: &str,
-        approve: bool,
-        only: Option<Permission>,
-    ) -> Result<Record> {
+    pub fn decide(&mut self, id: &str, proof: &str, approve: bool) -> Result<Record> {
         // A live panel may still have the preview from an earlier process.
         if self.pending.is_empty() {
             return Err(Failure::ReviewExpired);
@@ -419,11 +425,7 @@ impl Queue {
         let job = self
             .pending
             .get(id)
-            .filter(|p| {
-                p.record.state == State::PendingReview
-                    && p.proof == proof
-                    && only.is_none_or(|permission| p.record.scope.permission == permission)
-            })
+            .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
             .ok_or(Failure::ReviewExpired)?;
         if !approve {
             return self.finish_pending(id, State::Rejected, None);
@@ -460,7 +462,7 @@ fn encode(item: &Record) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{Grant, Permission, PolicyChange};
+
     use crate::profile::Identity;
 
     fn fixture() -> (tempfile::TempDir, Profile, Settings, Queue) {
@@ -472,11 +474,7 @@ mod tests {
                 tenant_id: "tenant".into(),
             }),
             chats: mcp::Access::All,
-            grants: vec![Grant {
-                permission: Permission::Send,
-                conversation_id: Some("48:notes".into()),
-                automatic: false,
-            }],
+            send_chats: mcp::Access::Selected(["48:notes".into()].into()),
             ..Default::default()
         };
         let mut queue = Queue::default();
@@ -502,6 +500,44 @@ mod tests {
     }
 
     #[test]
+    fn changing_review_only_requeues_automatic_jobs_and_never_renews_a_deadline() {
+        let (_temp, profile, mut settings, mut queue) = fixture();
+        let pending = reserve(&mut queue, &settings, "waiting");
+        let manual = reserve(&mut queue, &settings, "approved");
+        let proof = queue.pending[&manual.operation_id].proof.clone();
+        queue.decide(&manual.operation_id, &proof, true).unwrap();
+        settings.skip_review = true;
+        queue.restrict(&settings);
+        let auto = reserve(&mut queue, &settings, "automatic");
+        assert_eq!(auto.state, State::Queued);
+        for enabled in [false, true] {
+            settings.skip_review = enabled;
+            queue.restrict(&settings);
+            for (record, state) in [
+                (&manual, State::Queued),
+                (&pending, State::PendingReview),
+                (&auto, State::PendingReview),
+            ] {
+                let item = queue.get(&settings, &record.operation_id).unwrap();
+                assert_eq!(item.state, state);
+                assert_eq!(item.deadline, record.deadline);
+            }
+        }
+        assert!(queue.decide(&manual.operation_id, &proof, true).is_err());
+        let mut revoked = settings.clone();
+        revoked.send_chats = mcp::Access::None;
+        queue.restrict(&revoked);
+        queue.restrict(&settings);
+        queue.open(&profile).unwrap();
+        for record in [manual, pending, auto] {
+            assert_eq!(
+                queue.get(&settings, &record.operation_id).unwrap().state,
+                State::Expired
+            );
+        }
+    }
+
+    #[test]
     fn crash_expires_approvals_and_keeps_delivery_uncertain_across_restarts() {
         let (_temp, profile, mut settings, mut queue) = fixture();
         let in_flight = reserve(&mut queue, &settings, "started");
@@ -510,14 +546,12 @@ mod tests {
             .unwrap();
         let queued = reserve(&mut queue, &settings, "queued");
         let proof = queue.pending[&queued.operation_id].proof.clone();
-        queue
-            .decide(&queued.operation_id, &proof, true, None)
-            .unwrap();
+        queue.decide(&queued.operation_id, &proof, true).unwrap();
         let waiting = reserve(&mut queue, &settings, "waiting");
         drop(queue);
         let mut recovered = Queue::default();
         recovered.open(&profile).unwrap();
-        assert!(recovered.review(None).unwrap().is_none());
+        assert!(recovered.review().unwrap().is_none());
         assert!(recovered.pending.is_empty());
         for item in [waiting, queued] {
             assert_eq!(
@@ -548,21 +582,17 @@ mod tests {
     }
 
     #[test]
-    fn deadline_is_checked_on_use_and_a_temporary_grant_never_extends_itself() {
+    fn deadline_is_checked_on_use_for_automatic_and_manual_writes() {
         let (_temp, _profile, mut settings, mut queue) = fixture();
-        let req = PolicyChange {
-            conversation: Some("48:notes".into()),
-            allow: vec![Permission::Send],
-            without_review: true,
-            minutes: Some(2),
-            ..Default::default()
-        };
-        queue.window = settings.policy(req.clone()).unwrap();
+        settings.skip_review = true;
         let automatic = reserve(&mut queue, &settings, "auto");
         assert_eq!(automatic.state, State::Queued);
-        assert_eq!(automatic.deadline, queue.window.as_ref().unwrap().until);
+        assert_eq!(
+            automatic.deadline,
+            automatic.created_at + Duration::minutes(10)
+        );
         let past = Utc::now() - Duration::seconds(1);
-        queue.window.as_mut().unwrap().until = past;
+        settings.skip_review = false;
         queue
             .pending
             .get_mut(&automatic.operation_id)
@@ -580,18 +610,16 @@ mod tests {
             .deadline = past;
         assert_eq!(queue.pending_messages(), 0);
         assert!(matches!(
-            queue.decide(&pending.operation_id, &proof, true, Some(Permission::Send)),
+            queue.decide(&pending.operation_id, &proof, true),
             Err(Failure::ReviewExpired)
         ));
-        assert!(queue.window.is_none() && queue.pending.is_empty());
+        assert!(queue.pending.is_empty());
         for item in [automatic, pending] {
             assert_eq!(
                 queue.get(&settings, &item.operation_id).unwrap().state,
                 State::Expired
             );
         }
-        settings.grants[0].automatic = true;
-        assert!(matches!(settings.policy(req), Err(Failure::AccessDenied)));
     }
 
     #[test]

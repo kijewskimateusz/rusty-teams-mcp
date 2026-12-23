@@ -13,20 +13,28 @@ enum Session: String, Decodable {
 }
 
 enum Action: String {
-    case login, verify, stop, http, permissions
+    case login = "menu-login"
+    case verify = "menu-verify"
+    case stop = "menu-stop"
+    case http = "menu-http"
+    case remove = "menu-remove"
+    case permissions
     case review = "menu-review"
     case decision = "menu-decision"
-    case token = "http-token"
+    case token = "menu-token"
     case start = "menu-server"
 }
 
 struct SessionStatus: Decodable, Equatable {
-    let server: Server
+    var server: Server
     let state: Session?
     let lastVerifiedAt: Date?
     var lastError: String?
     var httpPort: UInt16?
     var pendingMessages: Int?
+    var verified: Bool?
+    var ownerOnly: Bool?
+    var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
 
     static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
@@ -34,7 +42,9 @@ struct SessionStatus: Decodable, Equatable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .secondsSince1970
-        return try decoder.decode(Self.self, from: data)
+        var snapshot = try decoder.decode(Self.self, from: data)
+        if snapshot.ownerOnly == true { snapshot.server = .inactive }
+        return snapshot
     }
 
     var action: Action? {
@@ -65,14 +75,15 @@ final class Helper {
         let command = arguments.first
         // A standalone verification or login may own the lock. Let our helper
         // release it before the stop command checks for the active server.
-        if command == "stop", let running {
+        if command == "menu-stop", let running {
             cancelHelper()
             _ = try? await running.task.value
         }
         let process = Process()
         let pipe = Pipe()
         let inputPipe = input.map { _ in Pipe() }
-        let starting = command == Action.start.rawValue || command == Action.http.rawValue
+        let starting = command == "menu-setup"
+        let http = command == "menu-http"
         process.executableURL = executable
         process.arguments = arguments
         if starting {
@@ -82,8 +93,14 @@ final class Helper {
         } else {
             if let inputPipe { process.standardInput = inputPipe }
             else { process.standardInput = FileHandle.nullDevice }
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
+            // The start command only returns a bounded error code on stderr.
+            if http {
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = pipe
+            } else {
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+            }
         }
         try process.run()
         let task = Task.detached {
@@ -97,11 +114,8 @@ final class Helper {
                 let ready = Data("ready\n".utf8)
                 let prefix = pipe.fileHandleForReading.readData(ofLength: ready.count)
                 guard prefix == ready else {
-                    let message = prefix + (try pipe.fileHandleForReading.readToEnd() ?? Data())
+                    _ = try? pipe.fileHandleForReading.readToEnd()
                     process.waitUntilExit()
-                    if message == Data("teams-mcp: http_port_in_use\n".utf8) {
-                        throw HelperError.portInUse
-                    }
                     throw CocoaError(.executableLoad)
                 }
                 return Data()
@@ -120,6 +134,7 @@ final class Helper {
         if starting {
             server = process
         } else if process.terminationStatus != 0 {
+            if http && result == Data("teams-mcp: http_port_in_use\n".utf8) { throw HelperError.portInUse }
             throw CocoaError(.executableLoad)
         }
         return result
@@ -144,6 +159,8 @@ final class MenuModel: ObservableObject {
         self.request = request
     }
 
+    @Published var browser = "chrome"
+    @Published var confirmingRemoval = false
     var refreshing: Bool { refreshTask != nil }
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
@@ -171,26 +188,34 @@ final class MenuModel: ObservableObject {
 
     private func loadStatus() async {
         // A failed probe must not leave a previously green status on screen.
-        let snapshot = (try? SessionStatus.decode(await request(["status"], nil))) ?? .unavailable
+        let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping, snapshot != current else { return }
         failedAction = nil
         current = snapshot
+        if !current.canEdit { confirmingRemoval = false }
     }
 
     func performAction(_ action: Action, port: UInt16? = nil) async {
-        guard !refreshing, busy == nil, !stopping else { return }
+        await refreshTask?.value
+        guard busy == nil, !stopping else { return }
         var arguments = [action.rawValue]
         switch action {
         case .http:
-            guard current.server == .inactive, let port, port > 0 else { return }
-            arguments += ["--menu", "--port", String(port)]
+            guard current.canEdit, current.server == .inactive, let port, port > 0 else { return }
+            arguments += ["--port", String(port)]
         case .start:
-            guard current.server == .inactive else { return }
+            guard current.canEdit, current.server == .inactive else { return }
         case .stop:
             guard current.server == .active else { return }
         case .login, .verify:
             guard current.action == action else { return }
-            if action == .verify { arguments.append("--menu") }
+            if action == .login && current.state == .loginRequired && browser != "chrome" {
+                arguments += ["--browser", browser]
+            }
+        case .remove:
+            guard confirmingRemoval else { return }
+            confirmingRemoval = false
+            arguments.append("--confirm")
         case .token, .permissions, .review, .decision:
             return
         }
@@ -200,13 +225,10 @@ final class MenuModel: ObservableObject {
         defer { busy = nil }
         let succeeded: Bool
         do {
-            let data = try await request(arguments, nil)
-            if action == .verify {
-                let checked = try SessionStatus.decode(data)
-                guard !stopping else { return }
-                current = checked
-                return
+            if (action == .login || action == .verify) && current.server == .inactive && current.ownerOnly != true {
+                _ = try await request(["menu-setup"], nil)
             }
+            _ = try await request(arguments, nil)
             succeeded = true
         } catch HelperError.portInUse {
             portInUse = port
@@ -220,14 +242,17 @@ final class MenuModel: ObservableObject {
     }
 
     func permissions(_ changes: MenuPermissions.Changes) async throws -> MenuPermissions {
-        guard !refreshing, busy == nil, !stopping, current.action == .verify else {
+        await refreshTask?.value
+        guard busy == nil, !stopping, current.canEdit else {
             throw CocoaError(.fileReadUnknown)
         }
         busy = .permissions
         defer { busy = nil }
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        let data = try await request(["menu-permissions"], encoder.encode(changes))
+        let data: Data
+        do { data = try await request(["menu-permissions"], encoder.encode(changes)) }
+        catch { await loadStatus(); throw error }
         if changes.revision != nil { await loadStatus() }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -235,14 +260,17 @@ final class MenuModel: ObservableObject {
     }
 
     func directory(_ directory: ConversationDirectory, revision: String, cursor: String?) async throws -> ConversationBatch {
-        guard !refreshing, busy == nil, !stopping, current.server == .active, current.action == .verify else {
+        await refreshTask?.value
+        guard busy == nil, !stopping, current.canEdit else {
             throw CocoaError(.fileReadUnknown)
         }
         busy = .permissions
         defer { busy = nil }
         var input = ["directory": directory.rawValue, "revision": revision]
         input["cursor"] = cursor
-        let data = try await request(["menu-directory"], JSONEncoder().encode(input))
+        let data: Data
+        do { data = try await request(["menu-directory"], JSONEncoder().encode(input)) }
+        catch { await loadStatus(); throw error }
         return try JSONDecoder().decode(ConversationBatch.self, from: data)
     }
 
@@ -250,14 +278,16 @@ final class MenuModel: ObservableObject {
         guard canReview else { throw CocoaError(.fileReadUnknown) }
         busy = .review
         defer { busy = nil }
-        let data = try await request([Action.review.rawValue], nil)
+        let data: Data
+        do { data = try await request([Action.review.rawValue], nil) }
+        catch { await loadStatus(); throw error }
         let preview = try MessagePreview.decode(data)
         if preview == nil { current.pendingMessages = nil }
         return preview
     }
 
     var canReview: Bool {
-        !refreshing && busy == nil && !stopping && current.server == .active && current.action == .verify
+        !refreshing && busy == nil && !stopping && current.server == .active && current.canEdit
     }
 
     func decide(_ message: MessagePreview, approve: Bool) async throws -> DecisionResult {
@@ -272,13 +302,15 @@ final class MenuModel: ObservableObject {
     }
 
     func token(regenerate: Bool) async throws -> String {
-        guard !refreshing, busy == nil, !stopping, current.server != .unavailable,
+        guard !refreshing, busy == nil, !stopping, current.canEdit,
               current.server == .inactive || current.httpPort != nil else {
             throw HelperError.invalidToken
         }
         busy = .token
         defer { busy = nil }
-        let data = try await request(regenerate ? ["http-token", "--regenerate"] : ["http-token"], nil)
+        let data: Data
+        do { data = try await request(regenerate ? ["menu-token", "--regenerate"] : ["menu-token"], nil) }
+        catch { await loadStatus(); throw error }
         let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         guard token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit }) else {
             throw HelperError.invalidToken
@@ -290,6 +322,6 @@ final class MenuModel: ObservableObject {
         guard !stopping else { throw CocoaError(.fileReadUnknown) }
         stopping = true
         defer { stopping = false }
-        _ = try await request(["stop"], nil)
+        _ = try await request(["menu-stop"], nil)
     }
 }

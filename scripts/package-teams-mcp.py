@@ -55,7 +55,7 @@ def check_menu(app, binary, info, home):
     if sha256(helper) != sha256(binary):
         raise RuntimeError("The bundled helper differs from the release build")
     snapshot = subprocess.run(
-        [helper, "status"], text=True, capture_output=True, timeout=10, check=True,
+        [helper, "menu-status"], text=True, capture_output=True, timeout=10, check=True,
         env={**os.environ, "TEAMS_MCP_HOME": str(home)},
     )
     expected = {"server": "inactive", "state": "login_required"}
@@ -145,10 +145,10 @@ def check_channel(helper, home, nightly):
     data.mkdir(parents=True)
     env = {**os.environ, "HOME": str(home)}
     env.pop("TEAMS_MCP_HOME", None)
-    subprocess.run([helper, "http-token"], env=env, stdout=subprocess.DEVNULL, check=True, timeout=10)
-    env["TEAMS_MCP_HOME"] = str(data / ("RustyTeamsMcpNightly" if nightly else "RustyTeamsMcp"))
-    status = json.loads(subprocess.check_output([helper, "status"], env=env, timeout=10))
-    if status.get("http_port") != (40616 if nightly else 40615):
+    # EOF closes the menu owner immediately. No sign-in or token is needed.
+    subprocess.run([helper, "menu-setup"], env=env, stdin=subprocess.DEVNULL, check=True, timeout=10)
+    profile = data / ("RustyTeamsMcpNightly" if nightly else "RustyTeamsMcp")
+    if not (profile / "p-work.lock").is_file() or (profile / "p-work.http.json").exists():
         raise RuntimeError("Bundled helper does not match the selected installation")
 
 

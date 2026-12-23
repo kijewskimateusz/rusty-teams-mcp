@@ -6,18 +6,13 @@ use crate::requests::{Item, Notification};
 const FEED: &str = "/conversations/48%3Anotifications";
 
 pub(super) async fn grant(manager: &Manager, access: ActivityAccess) {
-    manager
-        .owner(
-            OwnerCommand::Access {
-                activity: Some(access),
-                saved: None,
-                chats: None,
-                channels: None,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            activity: Some(access),
+            ..Default::default()
+        },
+    );
 }
 
 fn entry(id: &str, kind: &str, thread: &str, time: i64) -> Value {

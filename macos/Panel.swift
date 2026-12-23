@@ -9,7 +9,11 @@ struct Panel: View {
 
     var body: some View {
         Group {
-            if review.open { reviewPage }
+            if !model.current.canEdit { dashboard }
+            else if review.open { reviewPage }
+            else if let row = permissions.actionTarget, let picker = permissions.picker, let saved = permissions.original {
+                actionsPage(row, picker.directory, saved)
+            }
             else if let picker = permissions.picker { conversationPicker(picker) }
             else if permissions.open { permissionsPage }
             else { dashboard }
@@ -18,19 +22,43 @@ struct Panel: View {
         .padding(.vertical, 14)
         .frame(width: 336)
         .disabled(model.stopping)
-        .onChange(of: model.current) { previous, snapshot in setup.sync(from: previous, to: snapshot) }
+        .onChange(of: model.current) { previous, snapshot in
+            setup.sync(from: previous, to: snapshot)
+            if !snapshot.canEdit {
+                permissions.lock()
+                review.close()
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
+                await model.refresh()
+            }
+        }
         .onDisappear { setup.reset() }
     }
 
     private var dashboard: some View {
         VStack(spacing: 11) {
             header
-            serverCard
             sessionCard
-            if model.current.server == .active && model.current.action == .verify {
+            if model.current.canEdit || model.current.server == .active { serverCard }
+            if model.current.server == .active && model.current.canEdit {
                 approvalsButton
             }
-            permissionsButton
+            if model.current.canEdit { permissionsButton }
+            if model.current.state != .loginRequired || model.current.ownerOnly == true || model.current.server == .active || model.current.httpPort != nil {
+                if model.confirmingRemoval {
+                    detail("Delete this Mac’s browser data, settings, grants, journal and HTTP token? Your Teams account and messages stay intact.")
+                    HStack {
+                        Button("Keep connection") { model.confirmingRemoval = false }
+                        Button("Remove connection", role: .destructive) { Task { await model.performAction(.remove) } }
+                    }
+                } else {
+                    Button("Remove connection…", role: .destructive) { model.confirmingRemoval = true }
+                }
+            }
+            if model.failedAction == .remove { detail("Removal failed. Retry to finish clearing local data.") }
             HStack {
                 Button {
                     Task { await model.refresh() }
@@ -99,6 +127,7 @@ struct Panel: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
+                .disabled(!model.current.canEdit)
                 .accessibilityValue(setup.isExpanded ? "Expanded" : "Collapsed")
                 .help("Show connection settings for your MCP client")
                 Spacer()
@@ -120,7 +149,7 @@ struct Panel: View {
             }
             .frame(minHeight: 20)
             .padding(.top, 2)
-            if setup.isExpanded {
+            if setup.isExpanded && model.current.canEdit {
                 Divider()
                 ClientSetupView(model: model, setup: setup)
             }
@@ -132,6 +161,14 @@ struct Panel: View {
         return card {
             row("Microsoft Teams", status.0, status.1)
             detail(status.2)
+            if model.current.state == .loginRequired {
+                Picker("Browser", selection: $model.browser) {
+                    Text("Chrome").tag("chrome")
+                    Text("Chromium").tag("chromium")
+                    Text("Edge").tag("edge")
+                    Text("Brave").tag("brave")
+                }.controlSize(.small)
+            }
             if let action = model.current.action {
                 HStack {
                     Spacer()
@@ -218,7 +255,7 @@ extension MenuModel {
             return ("Sign-in required", .secondary, failedAction == .login ?
                     "Sign-in failed. Please try again." : "Sign in with Microsoft in your browser.")
         case .identityMismatch:
-            return ("Account mismatch", .orange, "Log out locally before changing accounts or organizations.")
+            return ("Account mismatch", .orange, "Remove the connection before changing accounts or organizations.")
         case .identityUnverified:
             return ("Identity unverified", .orange, "Couldn’t verify your Teams account")
         case .offline:
@@ -232,10 +269,10 @@ extension MenuModel {
             if let date = current.lastVerifiedAt {
                 let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "en_GB"))
                     .day().month(.abbreviated).hour().minute())
-                return (current.state == .ready ? "Signed in" : "Unverified",
-                        current.state == .ready ? .green : .secondary, "Last verified · \(timestamp)")
+                return (current.canEdit ? "Signed in" : "Unverified",
+                        current.canEdit ? .green : .secondary, "Last verified · \(timestamp)")
             }
-            if current.state == .ready { return ("Signed in", .green, "Your Teams session is ready.") }
+            if current.canEdit { return ("Signed in", .green, "Your Teams session is ready.") }
             return ("Unverified", .secondary, "Check your saved Teams session.")
         default:
             return ("Unknown", .secondary, "Sign-in status is unavailable.")

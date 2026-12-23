@@ -3,7 +3,7 @@ use mcp::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Manager, permissions::PermissionSnapshot};
+use super::Manager;
 use crate::error::{Failure, Result};
 use crate::requests::{List, Read};
 
@@ -27,8 +27,8 @@ impl Manager {
         let mut active = self.active.lock().await;
         let (settings, generation, read, mut page) = {
             let local = self.local.lock().unwrap();
-            local.authorize(&Read::Me)?;
-            if PermissionSnapshot::read(&local.settings, false)?.revision != query.revision {
+            local.verified_owner()?;
+            if local.revision() != query.revision {
                 return Err(Failure::VersionConflict);
             }
             // Only this directory reader sees the full catalog. Never change live
@@ -55,10 +55,10 @@ impl Manager {
             .await
             .map_err(|error| error.code)?;
         let mut local = self.local.lock().unwrap();
-        if generation.is_cancelled() {
+        if generation.is_cancelled() || query.revision != local.revision() {
             return Err(Failure::VersionConflict);
         }
-        local.authorize(&Read::Me)?;
+        local.verified_owner()?;
         local.verified();
         if matches!(query.directory, Directory::Chats) {
             let super::Local {

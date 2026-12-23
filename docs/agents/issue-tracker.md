@@ -30,11 +30,10 @@ Draft locally unless publication is authorized. Use existing labels. The
 PR gate manages `status: needs info` and `status: needs review` on PRs.
 
 For example, “the picker works” leaves the permission change unspecified.
-A testable criterion is “Given direct sending for chat A, when the owner
-replaces A with B and saves without choosing a new sending mode, sending
-is off and the client cannot send to B.” See the
-[picker decision](../decisions/0065-conversation-picker.md) and
-[permissions tests](../../crates/teams-mcp/tests/permissions.rs).
+A testable criterion is “Given read and send access for chat A, when the
+owner adds read access for B, the client can immediately read B and can
+still send only to A.” See the [menu guide](../../crates/teams-mcp/README.md#menu-permissions)
+and [permissions tests](../../crates/teams-mcp/src/browser_session/menu.rs).
 
 ## Review
 

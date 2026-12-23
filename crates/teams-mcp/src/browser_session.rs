@@ -4,6 +4,7 @@ mod activity;
 mod changes;
 mod events;
 mod history;
+mod menu;
 mod search;
 
 use std::sync::{Arc, Mutex};
@@ -77,6 +78,8 @@ struct Script {
     changed_user: bool,
     switch_during_read: bool,
     hold_identity: Option<Arc<Notify>>,
+    hold_upload: Option<Arc<Notify>>,
+    hold_search: Option<Arc<Notify>>,
     hold_message: Option<Arc<Notify>>,
     hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
@@ -275,6 +278,10 @@ impl Transport for Fake {
                         let value = script.evaluate(expression);
                         let hold = if expression.contains("/v1.0/me?") {
                             script.hold_identity.take()
+                        } else if value["results"][0]["body"]["uploadUrl"].is_string() {
+                            script.hold_upload.take()
+                        } else if expression.contains("/searchservice/api/v2/query") {
+                            script.hold_search.take()
                         } else if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
                         } else if expression.contains(r#""method":"POST""#)
@@ -337,13 +344,17 @@ impl Host for Fake {
 }
 
 fn login() -> OwnerCommand {
-    OwnerCommand::Login {
-        browser: None,
-        channels: None,
-        activity: None,
-        saved: None,
-        chats: Some(Access::Selected([CHAT.to_owned()].into())),
-    }
+    OwnerCommand::Login { browser: None }
+}
+
+fn allow_chat(manager: &Manager) {
+    menu::edit(
+        manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected([CHAT.to_owned()].into())),
+            ..Default::default()
+        },
+    );
 }
 
 fn page() -> Read {
@@ -366,6 +377,7 @@ async fn login_restart_policy_and_concurrent_reads_use_only_the_requested_page()
         .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    allow_chat(&first);
     first.shutdown().await.unwrap();
     drop(first);
     let server = fake.manager(&dir);
@@ -425,6 +437,7 @@ async fn revocation_blocks_an_in_flight_page_even_if_the_same_grant_is_restored(
         .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    allow_chat(&server);
     let hold = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_message = Some(hold.clone());
     let read = tokio::spawn({
@@ -439,21 +452,16 @@ async fn revocation_blocks_an_in_flight_page_even_if_the_same_grant_is_restored(
     }
     assert_eq!(fake.0.lock().unwrap().pages(), 1);
     for chats in [Access::None, Access::Selected([CHAT.to_owned()].into())] {
-        server
-            .owner(
-                OwnerCommand::Access {
-                    chats: Some(chats),
-                    channels: None,
-                    activity: None,
-                    saved: None,
-                },
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+        menu::edit(
+            &server,
+            crate::PermissionChange {
+                chats: Some(chats),
+                ..Default::default()
+            },
+        );
     }
-    hold.notify_one();
     assert_eq!(read.await.unwrap(), Err(Failure::AccessDenied));
+    hold.notify_one();
     server.read(page()).await.unwrap();
     assert_eq!(fake.0.lock().unwrap().pages(), 2);
 }
@@ -464,18 +472,16 @@ async fn notes_and_unnamed_chats_are_distinct_from_channels_and_service_streams(
     let fake = Fake::default();
     let server = fake.manager(&dir);
     server
-        .owner(
-            OwnerCommand::Login {
-                browser: None,
-                channels: None,
-                activity: None,
-                saved: None,
-                chats: Some(Access::All),
-            },
-            CancellationToken::new(),
-        )
+        .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    menu::edit(
+        &server,
+        crate::PermissionChange {
+            chats: Some(Access::All),
+            ..Default::default()
+        },
+    );
     let data = server.read(Read::Chats(List::default())).await.unwrap();
     let chats = data["chats"].as_array().unwrap();
     assert_eq!(chats.len(), 4);
@@ -524,6 +530,7 @@ async fn expired_session_needs_owner_login_in_the_same_server() {
         .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    allow_chat(&first);
     first.shutdown().await.unwrap();
     let server = fake.manager(&dir);
     fake.0.lock().unwrap().waiting = true;
@@ -532,16 +539,7 @@ async fn expired_session_needs_owner_login_in_the_same_server() {
     assert_eq!(fake.0.lock().unwrap().launches, [true, false]);
     fake.0.lock().unwrap().waiting = false;
     server
-        .owner(
-            OwnerCommand::Login {
-                browser: None,
-                channels: None,
-                activity: None,
-                saved: None,
-                chats: None,
-            },
-            CancellationToken::new(),
-        )
+        .owner(login(), CancellationToken::new())
         .await
         .unwrap();
     server.read(page()).await.unwrap();
@@ -562,6 +560,7 @@ async fn interactive_login_waits_through_a_redirect_without_opening_a_second_bro
         .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    allow_chat(&server);
     assert_eq!(server.status()["state"], "ready");
     assert_eq!(fake.0.lock().unwrap().launches, [true]);
     assert_eq!(
@@ -614,6 +613,7 @@ async fn identity_change_discards_the_response_and_revokes_access_across_restart
             .owner(login(), CancellationToken::new())
             .await
             .unwrap();
+        allow_chat(&server);
         if during {
             fake.0.lock().unwrap().switch_during_read = true;
         } else {
@@ -644,6 +644,7 @@ async fn denials_and_service_errors_are_sanitized_without_an_api_fallback() {
             .owner(login(), CancellationToken::new())
             .await
             .unwrap();
+        allow_chat(&server);
         fake.0.lock().unwrap().status = Some(status);
         assert_eq!(server.read(page()).await, Err(error));
         assert!(!server.status().to_string().contains("private response"));
@@ -696,7 +697,8 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     let ready = snapshot().await;
     assert_eq!(ready["state"], "ready");
     assert!(ready["last_verified_at"].is_i64());
-    assert_eq!(ready.as_object().unwrap().len(), 3);
+    assert_eq!(ready["verified"], true);
+    assert_eq!(ready.as_object().unwrap().len(), 4);
     assert_eq!(fake.0.lock().unwrap().calls.len(), before + 2);
     fake.0.lock().unwrap().changed_user = true;
     assert_eq!(
@@ -768,6 +770,7 @@ async fn owner_socket_keeps_the_same_browser_for_session_only_login() {
         .await
         .unwrap();
     assert_eq!(manager.status()["state"], "ready");
+    allow_chat(&manager);
     manager.read(page()).await.unwrap();
     crate::control::forward(&manager.profile, OwnerCommand::Logout)
         .await
@@ -808,16 +811,7 @@ async fn standalone_sign_in_has_no_implicit_chat_grant() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.manager(&dir);
-    manager
-        .standalone(OwnerCommand::Login {
-            browser: None,
-            channels: None,
-            activity: None,
-            saved: None,
-            chats: None,
-        })
-        .await
-        .unwrap();
+    manager.standalone(login()).await.unwrap();
     manager.shutdown().await.unwrap();
     let next = fake.manager(&dir);
     assert_eq!(next.read(page()).await, Err(Failure::AccessDenied));
@@ -838,6 +832,7 @@ async fn history_outage_keeps_the_verified_browser_until_verification_fails() {
         .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    allow_chat(&server);
     fake.0.lock().unwrap().status = Some(503);
     assert_eq!(server.read(page()).await, Err(Failure::Offline));
     assert_eq!(server.status()["state"], "degraded");

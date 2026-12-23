@@ -12,18 +12,20 @@ fn request(input: Value) -> Read {
 }
 
 async fn allow_all(manager: &Manager) {
-    manager
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::All),
-                channels: Some(Access::All),
-                activity: None,
-                saved: None,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::All),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            channels: Some(Access::All),
+            ..Default::default()
+        },
+    );
 }
 
 #[tokio::test]
@@ -262,4 +264,54 @@ async fn a_failed_batch_never_releases_other_hits_or_falls_back_to_cache() {
         );
         assert_eq!(script.parallel_reads, [2]);
     }
+}
+
+#[tokio::test]
+async fn search_and_cursor_only_return_continuously_allowed_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_search = Some(hold.clone());
+    let hits = vec![hit(CHANNEL, "revoked"), hit(OTHER, "new"), hit(CHAT, "ok")];
+    fake.answer(SEARCH, search_body(hits.clone(), true));
+    let original = tokio::spawn({
+        let manager = manager.clone();
+        async move {
+            manager
+                .read(request(json!({"query":"sample","limit":3})))
+                .await
+        }
+    });
+    fake.until(|s| s.hold_search.is_none()).await;
+    super::menu::narrow_restore_expand(&manager);
+    hold.notify_one();
+    let first = original.await.unwrap().unwrap();
+    assert_eq!(first["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(first["hits"][0]["message_id"], "ok");
+    assert!(!first.to_string().contains(CHANNEL));
+    assert!(!first.to_string().contains(OTHER));
+    assert!(first["next_cursor"].is_string());
+    let mut continuation = hits.clone();
+    continuation[2] = hit(CHAT, "next");
+    fake.answer(SEARCH, search_body(continuation, false));
+    let next = manager
+        .read(request(
+            json!({"query":"sample","cursor":first["next_cursor"]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(next["hits"][0]["message_id"], "next");
+    fake.answer(SEARCH, search_body(hits, false));
+    fake.answer(
+        "/conversations/19%3Aother",
+        json!({"id":OTHER,"threadProperties":{"productThreadType":"Chat"}}),
+    );
+    let fresh = manager
+        .read(request(json!({"query":"sample"})))
+        .await
+        .unwrap();
+    assert_eq!(fresh["hits"].as_array().unwrap().len(), 3);
+    fake.done();
 }

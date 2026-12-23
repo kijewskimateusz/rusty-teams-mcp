@@ -30,7 +30,7 @@ struct Verification {
     at: i64,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityAccess {
     #[default]
@@ -39,43 +39,7 @@ pub enum ActivityAccess {
     IncludingGeneral,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
-pub enum SendMode {
-    #[default]
-    #[value(alias = "false")]
-    Off,
-    Review,
-    #[value(alias = "true")]
-    Direct,
-}
-
-impl SendMode {
-    pub fn enabled(&self) -> bool {
-        *self != Self::Off
-    }
-
-    fn is_off(&self) -> bool {
-        *self == Self::Off
-    }
-
-    // Earlier menu builds persisted the owner's explicit opt-in as direct_send.
-    fn stored<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Stored {
-            Mode(SendMode),
-            Legacy(bool),
-        }
-        Ok(match Stored::deserialize(input)? {
-            Stored::Mode(value) => value,
-            Stored::Legacy(true) => Self::Direct,
-            Stored::Legacy(false) => Self::Off,
-        })
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub browser: Option<BrowserChoice>,
@@ -89,19 +53,15 @@ pub struct Settings {
     pub saved: bool,
     #[serde(default)]
     pub grants: Vec<crate::policy::Grant>,
-    #[serde(
-        default,
-        alias = "direct_send",
-        deserialize_with = "SendMode::stored",
-        skip_serializing_if = "SendMode::is_off"
-    )]
-    pub send_mode: SendMode,
+    pub send_chats: Access,
+    pub send_channels: Access,
+    pub skip_review: bool,
     pub mismatch: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
-pub struct MessageDecision {
+pub struct WriteDecision {
     pub operation_id: String,
     pub proof: String,
     pub approve: bool,
@@ -113,35 +73,76 @@ pub enum OwnerCommand {
     Status,
     Verify,
     Stop,
-    RegenerateHttpToken,
+    Start { port: Option<std::num::NonZeroU16> },
+    HttpToken { regenerate: bool },
     Permissions(crate::PermissionChange),
     MenuDirectory(crate::manager::directory::DirectoryRequest),
-    Login {
-        browser: Option<BrowserChoice>,
-        chats: Option<Access>,
-        channels: Option<Access>,
-        activity: Option<ActivityAccess>,
-        saved: Option<bool>,
-    },
-    Access {
-        chats: Option<Access>,
-        channels: Option<Access>,
-        activity: Option<ActivityAccess>,
-        saved: Option<bool>,
-    },
-    Policy(crate::policy::PolicyChange),
+    Login { browser: Option<BrowserChoice> },
     Review,
-    ReviewMessage,
-    MessageDecision(MessageDecision),
-    Decision {
-        operation_id: String,
-        proof: String,
-        approve: bool,
-    },
+    Decision(WriteDecision),
     Logout,
 }
 
 impl Settings {
+    // Pre-menu profiles mix exact send grants and a shared sending mode.
+    // The presence of the new required fields distinguishes a migrated profile.
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        use serde_json::{Value, json};
+        let bad = |_| Failure::ProfileUnavailable;
+        let mut data: Value = serde_json::from_slice(bytes).map_err(bad)?;
+        if data.get("skip_review").is_none() {
+            let fields = data.as_object_mut().ok_or(Failure::ProfileUnavailable)?;
+            if fields.contains_key("send_chats") || fields.contains_key("send_channels") {
+                return Err(Failure::ProfileUnavailable);
+            }
+            let mode = fields
+                .remove("send_mode")
+                .or_else(|| fields.remove("direct_send"));
+            let shared = match mode {
+                Some(Value::String(mode)) if mode == "direct" || mode == "review" => true,
+                Some(Value::String(mode)) if mode == "off" => false,
+                Some(Value::Bool(value)) => value,
+                None => false,
+                _ => return Err(Failure::ProfileUnavailable),
+            };
+            let mut chats = std::collections::BTreeSet::new();
+            let mut channels = std::collections::BTreeSet::new();
+            if let Some(grants) = fields.get_mut("grants") {
+                let list = grants.as_array_mut().ok_or(Failure::ProfileUnavailable)?;
+                for grant in list.iter_mut() {
+                    grant
+                        .as_object_mut()
+                        .ok_or(Failure::ProfileUnavailable)?
+                        .remove("automatic");
+                    if grant["permission"] == "send" {
+                        let id = grant["conversation_id"]
+                            .as_str()
+                            .ok_or(Failure::ProfileUnavailable)?;
+                        if valid_channel(id) {
+                            channels.insert(id.to_owned());
+                        } else {
+                            chats.insert(id.to_owned());
+                        }
+                    }
+                }
+                list.retain(|g| g["permission"] != "send");
+            }
+            if shared && (!chats.is_empty() || !channels.is_empty()) {
+                return Err(Failure::ProfileUnavailable);
+            }
+            for (name, ids) in [("chats", chats), ("channels", channels)] {
+                let access = if shared {
+                    fields.get(name).cloned().unwrap_or(json!("none"))
+                } else {
+                    json!(crate::policy::selection(ids))
+                };
+                fields.insert(format!("send_{name}"), access);
+            }
+            fields.insert("skip_review".into(), json!(false));
+        }
+        serde_json::from_value(data).map_err(bad)
+    }
+
     fn verification_key(&self) -> Option<String> {
         if self.mismatch {
             return None;
@@ -182,12 +183,12 @@ pub fn valid_channel(id: &str) -> bool {
 
 pub fn validate_access(chats: &Access, channels: &Access) -> Result<()> {
     if let Access::Selected(ids) = channels
-        && (ids.is_empty() || ids.len() > 100 || !ids.iter().all(|id| valid_channel(id)))
+        && (ids.is_empty() || ids.len() > 1024 || !ids.iter().all(|id| valid_channel(id)))
     {
         return Err(Failure::InvalidRequest);
     }
     if let Access::Selected(ids) = chats
-        && (ids.is_empty() || ids.len() > 100 || !ids.iter().all(|id| valid_chat(id)))
+        && (ids.is_empty() || ids.len() > 1024 || !ids.iter().all(|id| valid_chat(id)))
     {
         return Err(Failure::InvalidRequest);
     }
@@ -400,11 +401,11 @@ impl Profile {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Settings::default()),
             Err(e) => return Err(e.into()),
         };
-        if !meta.is_file() || meta.len() > 128 * 1024 {
+        if !meta.is_file() || meta.len() > 3 * 1024 * 1024 {
             return Err(Failure::ProfileUnavailable);
         }
-        let settings: Settings =
-            serde_json::from_slice(&fs::read(path)?).map_err(|_| Failure::ProfileUnavailable)?;
+        let bytes = fs::read(path)?;
+        let settings = Settings::decode(&bytes)?;
         validate_access(&settings.chats, &settings.channels)?;
         settings.validate_grants()?;
         if settings.identity.is_some() && settings.browser.is_none() {
@@ -416,7 +417,7 @@ impl Profile {
     pub fn save(&self, settings: &Settings) -> Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
         let data = serde_json::to_vec(settings).map_err(|_| Failure::ProfileUnavailable)?;
-        if data.len() > 128 * 1024 {
+        if data.len() > 3 * 1024 * 1024 {
             return Err(Failure::ProfileUnavailable);
         }
         file.write_all(&data)?;

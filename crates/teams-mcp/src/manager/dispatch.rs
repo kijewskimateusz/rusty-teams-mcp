@@ -72,37 +72,24 @@ impl Manager {
     }
 
     pub fn review(&self) -> Result<Option<Value>> {
-        self.review_for(None)
-    }
-
-    pub fn review_for(&self, only: Option<Permission>) -> Result<Option<Value>> {
         let mut local = self.local.lock().unwrap();
-        local.authorize(&Read::Me)?;
-        local.queue.review(only)
+        local.verified_owner()?;
+        local.queue.review()
     }
 
-    pub async fn decision(
-        self: &Arc<Self>,
-        id: &str,
-        proof: &str,
-        approve: bool,
-        only: Option<Permission>,
-    ) -> Result<Value> {
+    pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {
         let (record, loss) = {
             let mut local = self.local.lock().unwrap();
-            local.authorize(&Read::Me)?;
-            (
-                local.queue.decide(id, proof, approve, only)?,
-                local.loss.clone(),
-            )
+            local.verified_owner()?;
+            (local.queue.decide(id, proof, approve)?, local.loss.clone())
         };
         self.process(record, loss).await.map_err(|error| error.code)
     }
 
     pub async fn call_submit(self: &Arc<Self>, action: Intent) -> CallResult<Value> {
         let scope = action.scope();
-        let (settings, generation, loss) = {
-            let local = self.local.lock().unwrap();
+        let (settings, generation, loss, access) = {
+            let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
             scope.authorize(&local.settings)?;
             action.validate()?;
@@ -110,6 +97,7 @@ impl Manager {
                 local.settings.clone(),
                 local.generation.clone(),
                 local.loss.clone(),
+                local.track(),
             )
         };
         let action = Arc::new(action);
@@ -122,6 +110,7 @@ impl Manager {
             return Err(CallError::lost(Failure::WriteNotStarted));
         }
         self.local.lock().unwrap().check(&generation)?;
+        scope.authorize(&access.lock().unwrap())?;
         let mut stage = Stage::Verification;
         let reserve = async {
             let account = self
@@ -131,7 +120,11 @@ impl Manager {
                 let mut local = self.local.lock().unwrap();
                 local.check(&generation)?;
                 local.queue.open(&self.profile)?;
-                if let Some(old) = local.queue.previous(&settings, action.key(), &digest)? {
+                if let Some(old) =
+                    local
+                        .queue
+                        .previous(&access.lock().unwrap(), action.key(), &digest)?
+                {
                     return Ok((old, false));
                 }
                 local.check_scope(&scope)?;
@@ -150,7 +143,7 @@ impl Manager {
             local.check(&generation)?;
             local.check_scope(&scope)?;
             let item = local.queue.reserve(
-                &settings,
+                &access.lock().unwrap(),
                 action,
                 snapshot,
                 digest,
@@ -168,13 +161,12 @@ impl Manager {
         let result = result.map(|(item, fresh)| {
             let view = item.view();
             if fresh {
+                self.expire_later(item.clone());
                 if item.state == State::Queued {
                     let manager = self.clone();
                     queued = Some(tokio::spawn(async move {
                         manager.execute_job(item, loss).await
                     }));
-                } else {
-                    self.expire_later(item);
                 }
             }
             view
@@ -190,7 +182,10 @@ impl Manager {
         drop(active);
         match queued {
             Some(task) => task.await.map_err(|_| Failure::OperationUnavailable)?,
-            None => Ok(result),
+            None => {
+                scope.authorize(&access.lock().unwrap())?;
+                Ok(result)
+            }
         }
     }
 
@@ -234,7 +229,7 @@ impl Manager {
                 return Err(Failure::ReviewExpired.into());
             };
             if job.record.state != State::Queued {
-                return Err(Failure::ReviewExpired.into());
+                return Ok(job.record.view());
             }
             if let Err(err) = local.check_scope(&item.scope) {
                 local
@@ -265,23 +260,36 @@ impl Manager {
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
             local.check_scope(&item.scope)?;
+            if !local
+                .queue
+                .pending
+                .get(&item.operation_id)
+                .is_some_and(|job| job.record.state == State::Queued)
+            {
+                return Err(Failure::ReviewExpired);
+            }
             if item.deadline <= Utc::now() {
                 return Err(Failure::ReviewExpired);
             }
             local
                 .queue
                 .finish_pending(&item.operation_id, State::Executing, None)?;
-            Ok((account, prepared))
+            let dispatch = generation.child_token();
+            local.dispatch = Some((item.scope.clone(), dispatch.clone()));
+            Ok((account, prepared, dispatch))
         };
         let result = timeout(READ_LIMIT, recheck)
             .await
             .unwrap_or(Err(Failure::RequestTimeout));
-        let (account, prepared) = match result {
+        let (account, prepared, dispatch) = match result {
             Ok(data) => data,
             Err(error) => {
                 if !stage.loses_session(error) {
                     let mut local = self.local.lock().unwrap();
-                    if local.queue.pending.contains_key(&item.operation_id) {
+                    if let Some(job) = local.queue.pending.get(&item.operation_id) {
+                        if job.record.state == State::PendingReview {
+                            return Ok(job.record.view());
+                        }
                         let state = if matches!(
                             error,
                             Failure::ReviewExpired
@@ -307,7 +315,7 @@ impl Manager {
         let reader = Reader::new(session, &account, &settings);
         let delivery = timeout(
             Duration::from_secs(150),
-            reader.dispatch(&action, &prepared, &mut item, &generation, &mut stage),
+            reader.dispatch(&action, &prepared, &mut item, &dispatch, &mut stage),
         )
         .await
         .unwrap_or(Err(Failure::RequestTimeout));
@@ -340,6 +348,7 @@ impl Manager {
         // Persist the provider's acknowledgement before any optional re-read.
         {
             let mut local = self.local.lock().unwrap();
+            local.dispatch = None;
             // The remote change still happened if recording its receipt fails.
             local.invalidate_result(&item);
             local.queue.save(&item)?;
@@ -425,12 +434,15 @@ impl Manager {
         &self,
         id: &str,
         generation: CancellationToken,
+        access: super::permissions::RequestAccess,
     ) -> CallResult<Value> {
         let mut active = self.active.lock().await;
-        let settings = {
+        let (settings, scope) = {
             let local = self.local.lock().unwrap();
             local.check(&generation)?;
-            local.settings.clone()
+            let settings = access.lock().unwrap().clone();
+            let scope = local.queue.get(&settings, id)?.scope;
+            (settings, scope)
         };
         let mut stage = Stage::Verification;
         let mut outage = None;
@@ -453,7 +465,10 @@ impl Manager {
                 .await
         }
         .await;
-        self.finish_write_readback(&mut active, result, stage, &generation, outage)
-            .await
+        let value = self
+            .finish_write_readback(&mut active, result, stage, &generation, outage)
+            .await?;
+        scope.authorize(&access.lock().unwrap())?;
+        Ok(value)
     }
 }

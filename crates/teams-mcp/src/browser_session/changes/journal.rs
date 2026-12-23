@@ -1,5 +1,5 @@
 use super::*;
-use crate::control::{forward, owner_request};
+use crate::control::owner_request;
 use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::{Peer, RoleClient, ServiceExt};
 
@@ -51,11 +51,11 @@ async fn review(profile: &Profile, command: OwnerCommand) -> Option<Value> {
 }
 
 fn approval(ticket: &Value) -> OwnerCommand {
-    OwnerCommand::Decision {
+    OwnerCommand::Decision(crate::profile::WriteDecision {
         operation_id: ticket["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve: true,
-    }
+    })
 }
 
 async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection {
@@ -66,17 +66,22 @@ async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection 
          BEGIN SELECT RAISE(ABORT,'synthetic disk error'); END;",
     )
     .unwrap();
-    forward(
-        profile,
-        OwnerCommand::Access {
-            chats: None,
-            channels: None,
-            activity: None,
-            saved: Some(true),
-        },
-    )
-    .await
-    .unwrap();
+    for scope in [Access::None, Access::Selected([CHAT.into()].into())] {
+        let before: crate::PermissionSnapshot =
+            owner_request(profile, &OwnerCommand::Permissions(Default::default()))
+                .await
+                .unwrap();
+        let _: crate::PermissionSnapshot = owner_request(
+            profile,
+            &OwnerCommand::Permissions(crate::PermissionChange {
+                revision: Some(before.revision),
+                send_chats: Some(scope),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    }
     db
 }
 
@@ -89,32 +94,16 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
         grant(&manager, Some(CHAT), &[Send], false).await;
         grant(&manager, Some(CHANNEL), &[Send], false).await;
         let (requests, expired) = with_server(manager, async |client, profile| {
-            forward(
-                profile,
-                OwnerCommand::Policy(PolicyChange {
-                    conversation: Some(CHANNEL.into()),
-                    allow: vec![Send],
-                    without_review: true,
-                    minutes: Some(2),
-                    ..Default::default()
-                }),
-            )
-            .await
-            .unwrap();
-            let session = request("session_status", json!({}));
-            assert!(call(client, &session).await["automatic_until"].is_string());
             let retry = send("original", "proposal");
             let proposal = call(client, &retry).await;
             assert_eq!(proposal["state"], "pending_review");
             let status = status(&proposal);
-            let ticket = review(profile, OwnerCommand::ReviewMessage).await.unwrap();
+            let ticket = review(profile, OwnerCommand::Review).await.unwrap();
             assert_eq!(ticket["operation_id"], proposal["operation_id"]);
 
             let db = revoke_during_storage_fault(profile).await;
-            assert!(call(client, &session).await["automatic_until"].is_null());
-            for command in [OwnerCommand::ReviewMessage, OwnerCommand::Review] {
-                assert!(review(profile, command).await.is_none());
-            }
+
+            assert!(review(profile, OwnerCommand::Review).await.is_none());
             assert_eq!(
                 owner_request::<Value>(profile, &approval(&ticket)).await,
                 Err(Failure::ReviewExpired)
@@ -154,14 +143,17 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             for req in &requests {
                 assert_eq!(call(client, req).await, expired);
             }
-            forward(
+            let before: crate::PermissionSnapshot =
+                owner_request(profile, &OwnerCommand::Permissions(Default::default()))
+                    .await
+                    .unwrap();
+            let _: crate::PermissionSnapshot = owner_request(
                 profile,
-                OwnerCommand::Access {
+                &OwnerCommand::Permissions(crate::PermissionChange {
+                    revision: Some(before.revision),
                     chats: Some(Access::None),
-                    channels: None,
-                    activity: None,
-                    saved: None,
-                },
+                    ..Default::default()
+                }),
             )
             .await
             .unwrap();
@@ -231,13 +223,12 @@ async fn revoke_with_live_send(fail_receipt: bool) {
             .unwrap();
         }
         hold.notify_one();
-        // The permission change invalidates the original caller's access to the result.
-        let error = if fail_receipt {
-            Failure::JournalUnavailable
+        let delivery = in_flight.await.unwrap();
+        if fail_receipt {
+            assert_eq!(delivery, Err(Failure::JournalUnavailable));
         } else {
-            Failure::AccessDenied
-        };
-        assert_eq!(in_flight.await.unwrap(), Err(error));
+            assert_eq!(delivery.unwrap()["state"], "succeeded");
+        }
         assert_eq!(waiting.await.unwrap(), Err(Failure::ReviewExpired));
         assert_eq!(call(client, &second).await["code"], "journal_unavailable");
         db.execute_batch("DROP TRIGGER stop_expiry; DROP TRIGGER IF EXISTS stop_receipt")
@@ -252,7 +243,7 @@ async fn revoke_with_live_send(fail_receipt: bool) {
         } else {
             assert_eq!(outcome["state"], "succeeded");
             assert_eq!(outcome["message_id"], "sent1");
-            assert_eq!(outcome["cache_pending"], true);
+            assert_eq!(outcome["cache_pending"], false);
         }
         let expired = call(client, &second).await;
         assert_eq!(expired["operation_id"], queued["operation_id"]);

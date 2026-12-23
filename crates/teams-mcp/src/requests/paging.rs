@@ -44,6 +44,8 @@ impl Key {
 /// All remote continuations and buffered tails stay inside this profile generation.
 #[derive(Clone, Default)]
 pub struct Progress {
+    access: Option<Settings>,
+    pub team_channels: HashMap<String, Vec<String>>,
     pub started: bool,
     pub next: Option<String>,
     pub pending: VecDeque<Value>,
@@ -68,10 +70,14 @@ pub struct Progress {
 
 impl Progress {
     fn bytes(&self) -> usize {
-        self.pending
-            .iter()
-            .map(|v| v.to_string().len())
-            .sum::<usize>()
+        let metadata = serde_json::to_vec(&(&self.access, &self.team_channels))
+            .map_or(MAX_CURSOR_BYTES, |v| v.len());
+        metadata
+            + self
+                .pending
+                .iter()
+                .map(|v| v.to_string().len())
+                .sum::<usize>()
             + self
                 .collection
                 .iter()
@@ -106,6 +112,7 @@ struct Cursor {
 pub struct Cache {
     revision: u64,
     pub store: Option<Store>,
+    pub(super) indexed_keys: HashSet<Key>,
     indexed: usize,
     bytes: usize,
     pub as_of: Option<DateTime<Utc>>,
@@ -129,6 +136,49 @@ pub struct Page {
 }
 
 impl Page {
+    pub(crate) fn restrict(&mut self, read: &Read, settings: &Settings) -> Result<()> {
+        read.authorize(settings)?;
+        let allowed = |id: &str| super::allowed(settings, id);
+        let alert = |row: &Value| match row["target"]["conversation_id"].as_str() {
+            Some(id) => allowed(id),
+            None => settings.activity == crate::profile::ActivityAccess::IncludingGeneral,
+        };
+        if matches!(read, Read::Notification(_))
+            && self.output.get("notification").is_some()
+            && !alert(&self.output["notification"])
+        {
+            return Err(Failure::AccessDenied);
+        }
+        let state = &mut self.state;
+        state.pending.retain(|row| match read {
+            Read::Notifications(_) => alert(row),
+            Read::Chats(_) | Read::Channels(_) => row["id"].as_str().is_some_and(allowed),
+            Read::Teams(_) => row["id"]
+                .as_str()
+                .and_then(|id| state.team_channels.get(id))
+                .is_some_and(|ids| ids.iter().any(|id| allowed(id))),
+            Read::Search(_) | Read::Recent(_) | Read::Saved(_) => {
+                row["conversation_id"].as_str().is_some_and(allowed)
+            }
+            _ => true,
+        });
+        state.collection.retain(|(k, _)| allowed(&k.0));
+        if state.recent.front().is_some_and(|id| !allowed(id)) {
+            state.recent_link = None;
+        }
+        state.recent.retain(|id| allowed(id));
+        state
+            .coverage
+            .retain(|row| row["conversation_id"].as_str().is_some_and(allowed));
+        if matches!(read, Read::Recent(_)) {
+            self.output["coverage"] = json!(state.coverage);
+        }
+        self.rows.retain(|row| allowed(&row.conversation_id));
+        self.unread.retain(|id, _| allowed(id));
+        state.access = Some(settings.clone());
+        Ok(())
+    }
+
     pub fn empty(limit: usize) -> Self {
         Self {
             revision: 0,
@@ -225,6 +275,29 @@ impl Page {
 }
 
 impl Cache {
+    pub(crate) fn restrict(&mut self, next: &Settings) {
+        self.indexed_keys.retain(|key| super::allowed(next, &key.0));
+        self.unread.retain(|id, _| super::allowed(next, id));
+        self.cursors.retain_mut(|cursor| {
+            let Some(access) = cursor.progress.access.as_mut() else {
+                return false;
+            };
+            access.restrict_to(next);
+            cursor.request.authorize(access).is_ok()
+        });
+    }
+
+    pub(crate) fn limit_to_cursor(&self, read: &Read, settings: &mut Settings) -> Result<()> {
+        if let (_, Some(token)) = read.pagination()
+            && let Some(cursor) = self.cursors.iter().find(|c| c.token == token)
+            && let Some(access) = &cursor.progress.access
+        {
+            settings.restrict_to(access);
+            read.authorize(settings)?;
+        }
+        Ok(())
+    }
+
     pub fn prepare(&self, read: &Read, settings: &Settings) -> Result<Page> {
         let (limit, token) = read.pagination();
         let state = match token {
@@ -278,6 +351,7 @@ impl Cache {
             page.state.cache_as_of = self.as_of;
             page.local_hits = self.local_hits(input, settings)?;
         }
+        page.restrict(read, settings)?;
         Ok(page)
     }
 
@@ -360,6 +434,7 @@ impl Cache {
             .unwrap()
             .upsert_older_messages(&page.rows)
             .map_err(|_| Failure::CacheUnavailable)?;
+        self.indexed_keys.extend(page.rows.iter().map(Key::of));
         self.indexed += page.rows.len();
         self.bytes += bytes;
         self.as_of = Some(Utc::now());
@@ -383,6 +458,7 @@ impl Cache {
 
     fn reset_index(&mut self) {
         self.store = None;
+        self.indexed_keys.clear();
         self.unread.clear();
         self.bytes = 0;
         self.indexed = 0;
@@ -519,9 +595,41 @@ mod tests {
         let mut page = Page::empty(2);
         page.start();
         for n in 0..2 {
-            page.push(json!({"id":n.to_string(),"title":"a".repeat(size)}));
+            page.push(json!({"id":format!("19:{n}@thread.v2"),"title":"a".repeat(size)}));
         }
         cache.finish(&chats(None), page).unwrap()
+    }
+
+    #[test]
+    fn buffered_pages_keep_continuous_scope_after_restoring_a_grant() {
+        use mcp::Access;
+        let mut cache = Cache::default();
+        let a = "19:a@thread.v2";
+        let b = "19:b@thread.v2";
+        let original = Settings {
+            chats: Access::Selected([a.into(), b.into()].into()),
+            ..Default::default()
+        };
+        let mut page = cache.prepare(&chats(None), &original).unwrap();
+        page.start();
+        page.limit = 1;
+        for id in [a, b] {
+            page.push(json!({"id":id,"title":id}));
+        }
+        let first = cache.finish(&chats(None), page).unwrap();
+        let next = chats(Some(first["next_cursor"].as_str().unwrap().into()));
+        let mut current = original.clone();
+        current.chats = Access::Selected([a.into()].into());
+        cache.restrict(&current);
+        current.chats = Access::All;
+        cache.restrict(&current);
+        cache.limit_to_cursor(&next, &mut current).unwrap();
+        assert_eq!(current.chats, Access::Selected([a.into()].into()));
+        let page = cache.prepare(&next, &current).unwrap();
+        let result = cache.finish(&next, page).unwrap();
+        assert_eq!(result["chats"], json!([]));
+        assert!(result["next_cursor"].is_null());
+        assert!(!result.to_string().contains(b));
     }
 
     #[test]
@@ -532,9 +640,17 @@ mod tests {
         assert_eq!(data["chats"].as_array().unwrap().len(), 1);
         assert_eq!(data["warnings"][0], "page_byte_limit");
         let read = chats(Some(data["next_cursor"].as_str().unwrap().into()));
-        let page = cache.prepare(&read, &Settings::default()).unwrap();
+        let page = cache
+            .prepare(
+                &read,
+                &Settings {
+                    chats: mcp::Access::All,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let next = cache.finish(&read, page).unwrap();
-        assert_eq!(next["chats"][0]["id"], "1");
+        assert_eq!(next["chats"][0]["id"], "19:1@thread.v2");
         assert!(next["next_cursor"].is_null());
     }
 

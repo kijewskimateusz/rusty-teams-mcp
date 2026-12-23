@@ -29,18 +29,23 @@ impl Fake {
     pub(super) async fn signed_in(&self, dir: &tempfile::TempDir) -> Arc<Manager> {
         let server = self.manager(dir);
         server
-            .owner(
-                OwnerCommand::Login {
-                    browser: None,
-                    chats: Some(Access::Selected([CHAT.to_owned()].into())),
-                    channels: Some(Access::Selected([CHANNEL.to_owned()].into())),
-                    activity: None,
-                    saved: None,
-                },
-                CancellationToken::new(),
-            )
+            .owner(login(), CancellationToken::new())
             .await
             .unwrap();
+        menu::edit(
+            &server,
+            crate::PermissionChange {
+                chats: Some(Access::Selected([CHAT.to_owned()].into())),
+                ..Default::default()
+            },
+        );
+        menu::edit(
+            &server,
+            crate::PermissionChange {
+                channels: Some(Access::Selected([CHANNEL.to_owned()].into())),
+                ..Default::default()
+            },
+        );
         server
     }
 }
@@ -195,18 +200,15 @@ async fn keyset_and_opaque_history_cursor_survive_ties_but_not_an_access_change(
     assert_eq!(last["warnings"][0], "continuation_unavailable");
     assert!(last["next_cursor"].is_null());
     fake.done();
-    server
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::All),
-                channels: None,
-                activity: None,
-                saved: None,
+    for access in [Access::None, Access::All] {
+        menu::edit(
+            &server,
+            crate::PermissionChange {
+                chats: Some(access),
+                ..Default::default()
             },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+        );
+    }
     let calls = fake.calls();
     assert_eq!(
         server.read(Read::Messages(args)).await,
@@ -392,18 +394,13 @@ async fn a_denial_blocks_previously_cached_data_and_access_changes_erase_it() {
         json!([])
     );
     server.read(page()).await.unwrap();
-    server
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::None),
-                channels: None,
-                activity: None,
-                saved: None,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &server,
+        crate::PermissionChange {
+            chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
     assert_eq!(
         server.read(search(Mode::Cache, "First")).await.unwrap()["hits"],
         json!([])
@@ -639,7 +636,7 @@ async fn picker_directory_is_private_even_with_chat_access_off() {
     let snapshot = manager
         .menu_permissions(crate::PermissionChange {
             revision: Some(first.revision),
-            chats: Some(false),
+            chats: Some(Access::None),
             ..Default::default()
         })
         .unwrap();
@@ -696,7 +693,7 @@ async fn picker_directory_is_private_even_with_chat_access_off() {
     manager
         .menu_permissions(crate::PermissionChange {
             revision: Some(snapshot.revision.clone()),
-            channels: Some(false),
+            channels: Some(Access::None),
             ..Default::default()
         })
         .unwrap();

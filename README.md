@@ -13,8 +13,8 @@ it can take. By default, it has no access to conversations and cannot send messa
 > and give me a link to the original post.”
 
 When you ask this in your AI client, the assistant uses MCP tools to search
-Teams and read the thread, then writes the summary. The optional menu bar app
-lets you sign in and check the connection.
+Teams and read the thread, then writes the summary. Use the menu bar app to
+sign in, manage access and approve writes.
 
 ## What you can do
 
@@ -64,10 +64,10 @@ actual filename, then extract the ZIP.
 The app is signed ad hoc and lacks Apple notarization. If macOS displays a
 warning, see [Apple's guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
-### Standalone command line
+### Bundled server
 
-The app includes the full CLI. To use the commands in this guide in your
-current terminal, run
+Use the menu to sign in, manage access and approve writes. To run the bundled
+stdio server from your current terminal, add it to your path and check its version.
 
 ```sh
 export PATH="/Applications/Teams MCP.app/Contents/MacOS:$PATH"
@@ -109,11 +109,10 @@ standalone installation, replace `command` with the absolute path from
 }
 ```
 
-The client starts the server automatically. Only one live stdio client can
-connect at a time. Disconnecting it stops the server. In 0.10.0 or later, you
-can also use **MCP Server → Client Setup → stdio → Copy JSON** or **Copy Path**.
-Once connected, [try the demo](#try-the-offline-demo) or
-[sign in to Teams](#sign-in-and-read-your-own-notes).
+After signing in with the server stopped, choose **Start Server** in the
+menu and connect one stdio client. **Client Setup** can copy the JSON or
+executable path. With the menu closed, the client starts the server itself.
+Disconnecting stops that server.
 
 ### Try the offline demo
 
@@ -126,91 +125,51 @@ Restore `["stdio"]` and reconnect before signing in.
 
 ### Streamable HTTP
 
-HTTP supports multiple clients on the same Mac. Choose **Stop Server** before
-switching connection methods or changing the port.
+HTTP supports multiple clients on the same Mac. To change the transport or
+port, choose **Stop Server** and then **Check Session**.
 
 1. Choose **MCP Server → Client Setup → Streamable HTTP**, select a port and
    click **Start HTTP**. Keep the menu app running.
 2. Use **Copy URL** and **Copy Token** in the client's connection settings.
-   The default URL is `http://127.0.0.1:40615/mcp`. Select Bearer authentication
+   The default URL is `http://127.0.0.1:40615/mcp` for numbered releases and
+   `http://127.0.0.1:40616/mcp` for nightly. Select Bearer authentication
    or set the header `Authorization: Bearer <token>` with the copied value.
 
 All clients with the token share the same access. Keep it out of prompts and
 logs. **Regenerate…** disconnects clients and replaces the token.
-See the [HTTP guide](crates/teams-mcp/README.md#streamable-http) for CLI setup.
+See the [HTTP guide](crates/teams-mcp/README.md#streamable-http) for connection details.
 
 <img src="macos/Tests/menu-demo.png" alt="Client Setup with the local HTTP URL, port and Bearer token controls" width="336">
 
 ## Sign in and read your own notes
 
-Call `session_status` in your connected client. This local check reports
-`login_required` on first use. You can choose **Sign In…** in the menu bar
-and then [set permissions](#manage-permissions). Signing in alone grants no
-conversation access on a new installation.
-
-To try a first read with access limited to your own notes, follow these steps
-on a fresh installation. If you already have access, `--allow-chat` replaces
-your existing chat selection.
-
-1. In Terminal, run the command below as the same macOS user. To use a
-   browser other than Chrome, append `--browser chromium`, `--browser edge`
-   or `--browser brave` on first login.
-
-   ```sh
-   "/Applications/Teams MCP.app/Contents/MacOS/teams-mcp" login --allow-chat 48:notes
-   ```
-
-   For a standalone install, use `teams-mcp login --allow-chat 48:notes`.
-2. Complete Microsoft sign-in and MFA in the browser. Keep the window open
-   until the command succeeds.
-3. Refresh the client's tool list and call `read_messages` with
-   `{"conversation_id":"48:notes","limit":5}`. Reading messages leaves their
-   read state unchanged.
-
-Teams MCP uses a separate Teams Web browser profile. No separate Entra app
-registration is required. The server fetches messages on demand and keeps its
-message cache in memory. The browser can retain session data and the MCP
-client can retain results. Enter Microsoft credentials only in the browser.
+1. Open **Teams MCP** from the menu bar. Choose your browser and **Sign In…**.
+   Finish Microsoft sign-in for your work or school account. A saved session
+   can be verified with **Check Session**, even with the MCP server stopped.
+2. Open **Permissions → Chats → Read → Selected**. Check your personal
+   notes (`48:notes`). The change applies immediately to every connected client.
+3. [Connect a client](#connect-a-client) and ask it to read your notes.
+   Reading grants no sending access.
 
 ## Manage permissions
 
-Use `teams-mcp access` to [select chats and channels](crates/teams-mcp/README.md#change-access-or-log-out)
-and `teams-mcp policy` to [allow specific actions](crates/teams-mcp/README.md#choose-permissions).
-Each write requires approval by default. Run `teams-mcp review` in your own
-terminal to [approve or reject a request](crates/teams-mcp/README.md#review-a-write).
-MCP tools cannot grant access or approve requests. For app-only installs,
-replace `teams-mcp` in these commands with the quoted path in the login example.
+Use the macOS menu for every owner action. New profiles start with all
+grants off. Choose **Off**, **Selected** or **All** independently for reading
+and sending in chats and channels. **All** includes future conversations.
+Opening **Selected** lets you browse privately. The first check replaces
+**All** and removing the last check turns access off.
 
-### Menu controls in 0.10.0 and later
+**Manage actions by conversation…** controls individual grants. To post a
+file, grant read, send and file posting in the same conversation. Turning
+off sending preserves the file grant. Removing read access clears both.
+Activity, general alerts, saved messages, directory search and chat creation
+have separate controls.
 
-After signing in, open **Permissions** in the menu bar. Set access to chats,
-channels, Activity and saved messages for all connected clients. New accounts
-start with everything off. **Selected** includes conversations you chose in
-the CLI.
-
-In **0.11.0 or later**, start the server and choose **Selected** or **Edit**
-to search by name or paste a Teams link. Check the chats or channels you want
-to share, choose **Done**, then **Save Changes**. A message link identifies
-the whole chat or channel. [Read about scope and CLI rules](crates/teams-mcp/README.md#menu-permissions).
-
-Under **Send messages**, choose how clients can send messages, posts and
-replies in readable conversations.
-
-- **Off** blocks sending and is the default.
-- **Require approval** queues each message for up to ten minutes. Click
-  **Save Changes**, then open **Message Approvals** while the server is active.
-  Check the recipient and text, then choose **Approve** or **Decline**.
-  Closing the panel leaves the request pending.
-- **Send without review** lets all connected clients send immediately after
-  you confirm **Enable Direct Sending**.
-
-Changing chat or channel access resets the sending mode unless you choose
-a mode for the new selection when saving. Other actions, such as editing,
-forwarding and uploading, keep their own permissions and terminal review.
-
-<img src="macos/Tests/permissions-demo.png" alt="Menu permissions with Require approval selected" width="336">
-<img src="macos/Tests/picker-demo.png" alt="Selecting individual chats in the macOS menu" width="336">
-<img src="macos/Tests/review-demo.png" alt="Reviewing a group message before approving or declining it" width="336">
+Open **Write Approvals** to inspect and decide each request once. Confirm
+**Skip individual approvals** only if you intend every client to make all
+current and future permitted changes without asking. This includes actions
+such as creating chats. The switch grants no access. [Upgrading](crates/teams-mcp/README.md#upgrading-permissions)
+keeps existing grants and restores individual approvals.
 
 ### Privacy and sign-out
 
@@ -218,8 +177,9 @@ Activity, saved messages and event listeners can bring account-wide data
 into the server before it filters results. Keep the browser profile private.
 Anyone who can run commands as your macOS user can change permissions.
 
-Stopping the server preserves your local session and permissions. To remove
-them and the operation journal, run `teams-mcp logout --confirm`.
+**Stop Server** preserves your profile. Confirm **Remove connection** to clear
+local browser data, settings, grants, the operation journal and HTTP token,
+even offline. Remote content and your Teams account remain intact.
 
 See [troubleshooting](crates/teams-mcp/README.md#session-and-troubleshooting)
 for connection or delivery problems. If upgrading from named profiles,
@@ -236,7 +196,7 @@ git clone https://github.com/kijewskimateusz/rusty-teams-mcp.git
 cd rusty-teams-mcp
 ```
 
-For a CLI-only installation, run
+To install the stdio executable separately from the menu app, run
 
 ```sh
 cargo install --locked --path crates/teams-mcp

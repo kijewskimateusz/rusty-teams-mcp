@@ -18,12 +18,12 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use subtle::ConstantTimeEq;
-use tokio::{io::AsyncReadExt, net::TcpListener, sync::watch, task::JoinSet};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Failure, Result};
 use crate::{Manager, Profile, tools::LiveTools};
-pub use settings::http_token;
+pub(crate) use settings::http_token;
 pub(crate) use settings::saved_port;
 use settings::{DEFAULT_PORT, Settings};
 
@@ -34,16 +34,14 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    pub fn regenerate(&self, manager: &Manager) -> Result<()> {
+    pub fn regenerate(&self, profile: &Profile) -> Result<String> {
         let settings = Settings::generate(self.port)?;
-        settings.save(&manager.profile)?;
+        settings.save(profile)?;
         let (_, previous) = self
             .secret
-            .send_replace((settings.token, CancellationToken::new()));
-        // Invalidate pending work before acknowledging the change to the owner.
+            .send_replace((settings.token.clone(), CancellationToken::new()));
         previous.cancel();
-        manager.disconnect_clients();
-        Ok(())
+        Ok(settings.token)
     }
 }
 
@@ -53,16 +51,19 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub async fn bind(profile: &Profile, port: Option<NonZeroU16>) -> Result<Self> {
+    pub fn bind(profile: &Profile, port: Option<NonZeroU16>) -> Result<Self> {
         let saved = Settings::load(profile)?;
         let old_port = saved.as_ref().map(|s| s.port);
         let port = port.or(old_port).unwrap_or(DEFAULT_PORT);
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.get()))
-            .await
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::AddrInUse => Failure::HttpPortInUse,
-                _ => Failure::HttpUnavailable,
+        let listener =
+            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port.get())).map_err(|error| {
+                match error.kind() {
+                    std::io::ErrorKind::AddrInUse => Failure::HttpPortInUse,
+                    _ => Failure::HttpUnavailable,
+                }
             })?;
+        listener.set_nonblocking(true)?;
+        let listener = TcpListener::from_std(listener)?;
         let settings = match saved {
             Some(settings) => Settings { port, ..settings },
             None => Settings::generate(port)?,
@@ -77,23 +78,13 @@ impl Server {
         Ok(Self { listener, control })
     }
 
-    pub async fn serve(self, manager: Arc<Manager>, menu: bool) -> Result<()> {
+    pub async fn serve(self, manager: Arc<Manager>) -> Result<()> {
         let mut secret = self.control.secret.subscribe();
-        let mut parent = tokio::io::stdin();
-        if menu {
-            eprintln!("ready");
-        } else {
-            eprintln!(
-                "Teams MCP listening at http://127.0.0.1:{}/mcp",
-                self.control.port
-            );
-        }
         loop {
             let (token, cancel) = secret.borrow_and_update().clone();
             tokio::select! {
                 biased;
                 _ = secret.changed() => continue,
-                _ = parent.read_u8(), if menu => return Ok(()),
                 result = self.serve_clients(manager.clone(), token, cancel) => return result,
             }
         }

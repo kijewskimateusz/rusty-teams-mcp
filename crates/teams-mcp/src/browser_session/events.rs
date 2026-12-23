@@ -150,18 +150,30 @@ async fn fresh_wait_reports_loss_on_timeout_and_alongside_a_permitted_event() {
     let fake = Fake::default();
     let manager = fake.manager(&dir);
     manager
-        .owner(
-            OwnerCommand::Login {
-                browser: None,
-                chats: Some(Access::Selected([NOTES.to_owned()].into())),
-                channels: Some(Access::None),
-                activity: Some(ActivityAccess::Scoped),
-                saved: None,
-            },
-            CancellationToken::new(),
-        )
+        .owner(login(), CancellationToken::new())
         .await
         .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected([NOTES.to_owned()].into())),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            channels: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            activity: Some(ActivityAccess::Scoped),
+            ..Default::default()
+        },
+    );
     let request = || wait(json!({"conversation_id":NOTES,"timeout_seconds":1}));
 
     fake.push(json!([
@@ -240,9 +252,22 @@ async fn revoked_permissions_and_shutdown_both_release_the_listener() {
     let fake = Fake::default();
     let manager = fake.signed_in(&dir).await;
     fake.push(json!([status("connected")]));
-    let old = spawn(&manager, json!({}));
+    let old = spawn(&manager, json!({"conversation_id":CHAT}));
     fake.until(|s| s.takes >= 2).await;
     grant(&manager, ActivityAccess::Scoped).await;
+    assert!(!old.is_finished());
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(
+                manager
+                    .menu_permissions(Default::default())
+                    .unwrap()
+                    .revision,
+            ),
+            chats: Some(Access::None),
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(old.await.unwrap(), Err(Failure::AccessDenied));
     fake.until(|s| s.stops == 1).await;
     fake.push(json!([status("connected")]));
@@ -461,4 +486,27 @@ async fn observer_outage_keeps_the_browser_but_loss_of_the_tab_ends_the_session(
     assert!(error.session_lost);
     assert_eq!(manager.status()["state"], "offline");
     assert_eq!(fake.0.lock().unwrap().stopped, 1);
+}
+
+#[tokio::test]
+async fn broad_wait_never_gains_new_or_restored_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    fake.push(json!([status("connected")]));
+    let original = spawn(&manager, json!({}));
+    fake.until(|s| s.takes >= 2).await;
+    super::menu::narrow_restore_expand(&manager);
+    let fresh = spawn(&manager, json!({"conversation_id":OTHER}));
+    tokio::task::yield_now().await;
+    fake.push(json!([
+        change("new_message", CHANNEL, "revoked", "1"),
+        change("new_message", OTHER, "new", "2"),
+        change("new_message", CHAT, "ok", "3")
+    ]));
+    let event = original.await.unwrap().unwrap();
+    assert_eq!(event["event"]["message_id"], "ok");
+    assert!(!event.to_string().contains(CHANNEL));
+    assert!(!event.to_string().contains(OTHER));
+    assert_eq!(fresh.await.unwrap().unwrap()["event"]["message_id"], "new");
 }
