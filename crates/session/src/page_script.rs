@@ -148,7 +148,10 @@ mod tests {
             session.run_with_token(App::Teams, &scope, "", &json!({}), false),
         )
         .await;
-        assert!(matches!(plain, Ok(Err(Error::Cdp(_)))), "{plain:?}");
+        assert!(
+            matches!(plain, Ok(Err(Error::EvaluationTimeout))),
+            "{plain:?}"
+        );
         let allowing = tokio::time::timeout(
             wait,
             session.run_with_token_allowing(App::Teams, &scope, "", &json!({}), false, wait),

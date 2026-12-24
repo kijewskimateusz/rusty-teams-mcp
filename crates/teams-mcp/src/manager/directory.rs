@@ -52,7 +52,8 @@ impl Manager {
             (settings, local.generation.clone(), read, page)
         };
         self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
-            .await?;
+            .await
+            .map_err(|error| error.code)?;
         let mut local = self.local.lock().unwrap();
         if generation.is_cancelled() {
             return Err(Failure::VersionConflict);

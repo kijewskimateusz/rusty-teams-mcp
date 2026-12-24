@@ -232,7 +232,10 @@ async fn respond(
             return send(&mut stream, &result).await;
         }
         OwnerCommand::Verify => {
-            let result = manager.read(Read::Me).await.map(|_| ());
+            let result = tokio::select! {
+                result = manager.call_read(Read::Me) => result.map(|_| ()).map_err(|error| error.code),
+                _ = stream.read_u8() => return Ok(()),
+            };
             return send(&mut stream, &result).await;
         }
         OwnerCommand::Review => return send(&mut stream, &manager.review()).await,
@@ -290,6 +293,8 @@ pub(crate) enum ServerStatus {
         http_port: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_verified_at: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_error: Option<Failure>,
     },
     Unavailable,
 }
@@ -302,6 +307,7 @@ pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
             state: Phase::initial(&settings),
             http_port: http::saved_port(profile),
             last_verified_at: profile.last_verification(&settings),
+            last_error: None,
         });
     };
     request(&mut stream, profile, &OwnerCommand::Status).await?;
@@ -309,11 +315,51 @@ pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
 }
 
 pub async fn status() -> Result<impl Serialize> {
+    snapshot().await
+}
+
+pub async fn menu_verify() -> Result<impl Serialize> {
+    let check = crate::run(crate::RunMode::Owner(OwnerCommand::Verify)).await;
+    let mut snapshot = snapshot().await?;
+    // A standalone check releases its profile lock and browser on return.
+    // Overlay its immediate result only on an inactive local snapshot.
+    if let ServerStatus::Inactive {
+        state, last_error, ..
+    } = &mut snapshot
+    {
+        match check {
+            Ok(()) if *state == Phase::Unverified => *state = Phase::Ready,
+            Err(error)
+                if error.ends_session()
+                    || matches!(
+                        error,
+                        Failure::Offline
+                            | Failure::RequestTimeout
+                            | Failure::RateLimited
+                            | Failure::BrowserInUse
+                            | Failure::CapabilityUnavailable
+                            | Failure::AccessDenied
+                    ) =>
+            {
+                if *state == Phase::Unverified {
+                    *state = Phase::after_loss(error);
+                }
+                *last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(snapshot)
+}
+
+async fn snapshot() -> Result<ServerStatus> {
     let Some(profile) = Profile::existing()? else {
         return Ok(ServerStatus::Inactive {
             state: Phase::LoginRequired,
             http_port: None,
             last_verified_at: None,
+            last_error: None,
         });
     };
     Ok(

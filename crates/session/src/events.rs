@@ -130,7 +130,7 @@ impl TabControl {
         let params = json!({"expression": expression, "awaitPromise": true, "returnByValue": true});
         let result = tokio::time::timeout(timeout, self.call("Runtime.evaluate", params))
             .await
-            .map_err(|_| Error::Cdp("Runtime.evaluate timed out".into()))??;
+            .map_err(|_| Error::EvaluationTimeout)??;
         if let Some(details) = result.get("exceptionDetails") {
             let text = details
                 .pointer("/exception/description")

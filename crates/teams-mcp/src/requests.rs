@@ -125,6 +125,8 @@ pub struct Search {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Read {
     Me,
+    Image(crate::operations::Image),
+    People(String),
     Notifications(Notifications),
     Notification(Notification),
     Receipts(ReceiptRequest),
@@ -260,6 +262,28 @@ impl Read {
         let channels = settings.channels != Access::None;
         let permit = match self {
             Self::Me => true,
+            Self::People(query) => {
+                if settings
+                    .grant(crate::policy::Permission::People, None)
+                    .is_none()
+                {
+                    return Err(Failure::AccessDenied);
+                }
+                if query.trim().is_empty()
+                    || query.len() > 256
+                    || query.chars().any(char::is_control)
+                {
+                    return Err(Failure::InvalidRequest);
+                }
+                true
+            }
+            Self::Image(input) => {
+                if !allowed(settings, &input.conversation_id) {
+                    return Err(Failure::AccessDenied);
+                }
+                input.validate()?;
+                true
+            }
             Self::Receipts(a) => {
                 check_id(Some(&a.message_id))?;
                 valid_chat(&a.conversation_id) && allowed(settings, &a.conversation_id)
@@ -394,9 +418,9 @@ impl Read {
 }
 
 pub struct Reader<'a> {
-    session: &'a Session,
+    pub(crate) session: &'a Session,
     account: &'a Account,
-    settings: &'a Settings,
+    pub(crate) settings: &'a Settings,
 }
 
 impl<'a> Reader<'a> {
@@ -415,6 +439,11 @@ impl<'a> Reader<'a> {
                     "user_id": self.account.identity.user_id, "display_name": self.account.name,
                     "tenant_id": self.account.identity.tenant_id, "organization": self.account.organization,
                 })
+            }
+            Read::Image(input) => page.output = self.image(input).await?,
+            Read::People(query) => {
+                page.output = self.people(query).await?;
+                page.warn("directory_candidates_only");
             }
             Read::Notifications(a) => self.notifications(a, page).await?,
             Read::Notification(a) => self.notification(a, page).await?,
@@ -462,16 +491,26 @@ pub struct Account {
 }
 
 pub async fn verify(session: &Session) -> Result<Account> {
-    let user = graph::Graph::new(session.clone()).me().await?;
+    let user = graph::Graph::new(session.clone())
+        .me()
+        .await
+        .map_err(|error| match error {
+            graph::Error::Parse(_) => Failure::IdentityUnverified,
+            other => other.into(),
+        })?;
     let user_id = user.id.to_ascii_lowercase();
     let mut homes = chatsvc::list_tenants(session)
-        .await?
+        .await
+        .map_err(|error| match error {
+            chatsvc::Error::UnexpectedAnswer(_) => Failure::IdentityUnverified,
+            other => other.into(),
+        })?
         .into_iter()
         .filter(|t| !t.guest);
     let home = homes.next().ok_or(Failure::IdentityUnverified)?;
     if homes.next().is_some()
-        || user_id.is_empty()
-        || home.id.is_empty()
+        || user_id.trim().is_empty()
+        || home.id.trim().is_empty()
         || home.user_id.as_ref().is_some_and(|id| id != &user_id)
     {
         return Err(Failure::IdentityUnverified);

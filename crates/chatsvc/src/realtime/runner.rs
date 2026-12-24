@@ -246,13 +246,17 @@ impl Runner {
     pub(super) async fn listen(
         mut self,
         mut stop: oneshot::Receiver<oneshot::Sender<()>>,
-        output: mpsc::Sender<RealtimeEvent>,
+        output: mpsc::Sender<session::Result<RealtimeEvent>>,
     ) {
         let done = tokio::select! {
             biased;
             done = &mut stop => done.ok(),
             _ = output.closed() => None,
-            _ = self.receive_changes(&output) => None,
+            _ = async {
+                if let Err(error) = self.receive_changes(&output).await {
+                    let _ = output.send(Err(error)).await;
+                }
+            } => None,
         };
         let stop = format!("return {};", self.script.stop_expression());
         let _ = tokio::time::timeout(
@@ -268,7 +272,7 @@ impl Runner {
 
     async fn receive_changes(
         &mut self,
-        output: &mpsc::Sender<RealtimeEvent>,
+        output: &mpsc::Sender<session::Result<RealtimeEvent>>,
     ) -> session::Result<()> {
         self.ensure().await?;
         let take = format!(
@@ -292,7 +296,7 @@ impl Runner {
                         detail: "decode_error".into(),
                     }),
                 };
-                if output.send(event).await.is_err() {
+                if output.send(Ok(event)).await.is_err() {
                     return Ok(());
                 }
             }

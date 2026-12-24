@@ -10,10 +10,11 @@ use tokio_util::sync::CancellationToken;
 use super::send::still_allowed;
 use super::{Address, Prepared, Reader, version};
 use crate::error::{Failure, Result};
+use crate::manager::Stage;
 use crate::manager::journal::Record;
 use crate::operations::{Forward, Upload, hash};
 use crate::profile::valid_channel;
-use crate::requests::{valid_id, verify};
+use crate::requests::valid_id;
 
 pub(super) struct Forwarding {
     pub source: String,
@@ -144,14 +145,6 @@ impl Reader<'_> {
             p.snapshot["storage"] = json!({"kind":"channel_folder","drive_id":folder.drive_id,"folder_id":folder.item_id});
             UploadDestination::Folder(folder)
         } else {
-            if self
-                .account
-                .name
-                .as_deref()
-                .is_none_or(|name| name.trim().is_empty())
-            {
-                return Err(Failure::IdentityUnverified);
-            }
             for id in members
                 .keys()
                 .filter(|id| !id.eq_ignore_ascii_case(&self.account.identity.user_id))
@@ -186,6 +179,7 @@ impl Reader<'_> {
         file: &Attachment,
         record: &Record,
         generation: &CancellationToken,
+        stage: &mut Stage,
     ) -> Result<()> {
         still_allowed(record, generation)?;
         let id = record.scope.id()?;
@@ -211,8 +205,9 @@ impl Reader<'_> {
         } else {
             self.chat_state(id).await?;
         }
-        if verify(self.session).await?.identity != self.account.identity {
-            return Err(Failure::IdentityMismatch);
+        let current = stage.verify(self.settings, self.session).await?;
+        if file.channel.is_none() {
+            current.sender_name()?;
         }
         still_allowed(record, generation)
     }
@@ -224,6 +219,7 @@ impl Reader<'_> {
         uploaded: &UploadedFile,
         record: &Record,
         generation: &CancellationToken,
+        stage: &mut Stage,
     ) -> Result<String> {
         let graph = self.graph();
         let id = record.scope.id()?;
@@ -233,7 +229,7 @@ impl Reader<'_> {
         }
         reference.content_url = session::trusted_url::drive_file_url(&reference.content_url)
             .ok_or(Failure::UnsupportedContent)?;
-        self.check_file_destination(p, file, record, generation)
+        self.check_file_destination(p, file, record, generation, stage)
             .await?;
         if let Some(addr) = &file.channel {
             let extras = MessageExtras {
@@ -270,7 +266,7 @@ impl Reader<'_> {
                 reference.content_url = session::trusted_url::drive_file_url(&link)
                     .ok_or(Failure::UnsupportedContent)?;
             }
-            self.check_file_destination(p, file, record, generation)
+            self.check_file_destination(p, file, record, generation, stage)
                 .await?;
         }
         let properties = teams_core::message_properties(
@@ -280,11 +276,7 @@ impl Reader<'_> {
             &teams_core::files_property(&[reference]),
         )
         .ok_or(Failure::UnsupportedContent)?;
-        let name = self
-            .account
-            .name
-            .as_deref()
-            .ok_or(Failure::IdentityUnverified)?;
+        let name = self.account.sender_name()?;
         still_allowed(record, generation)?;
         Ok(Messages::new(self.session)
             .post_message_with_id(
@@ -302,6 +294,7 @@ impl Reader<'_> {
         p: &Prepared,
         record: &Record,
         generation: &CancellationToken,
+        stage: &mut Stage,
     ) -> Result<(String, String)> {
         let file = p.upload.as_ref().ok_or(Failure::InvalidRequest)?;
         let graph = self.graph();
@@ -321,10 +314,15 @@ impl Reader<'_> {
         {
             return Err(Failure::DeliveryUnknown);
         }
-        let result = self.post_file(p, file, &uploaded, record, generation).await;
+        let result = self
+            .post_file(p, file, &uploaded, record, generation, stage)
+            .await;
         // A message might exist after a network failure. Never break its link.
         // On a definite rejection only remove our own unchanged revision.
         if let Err(failure) = result {
+            if stage.loses_session(failure) {
+                return Err(failure);
+            }
             if !matches!(
                 failure,
                 Failure::AccessDenied
@@ -334,10 +332,11 @@ impl Reader<'_> {
                     | Failure::UnsupportedContent
                     | Failure::RateLimited
             ) || still_allowed(record, generation).is_err()
-                || !verify(self.session)
-                    .await
-                    .is_ok_and(|account| account.identity == self.account.identity)
-                || still_allowed(record, generation).is_err()
+            {
+                return Err(Failure::DeliveryUnknown);
+            }
+            stage.verify(self.settings, self.session).await?;
+            if still_allowed(record, generation).is_err()
                 || graph.discard_unchanged_upload(&uploaded).await.is_err()
             {
                 return Err(Failure::DeliveryUnknown);

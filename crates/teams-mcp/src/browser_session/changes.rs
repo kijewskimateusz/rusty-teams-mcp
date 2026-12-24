@@ -3,6 +3,7 @@
 mod collections;
 mod journal;
 mod scheduled;
+mod session_loss;
 mod transfers;
 
 use super::history::CHANNEL;
@@ -897,7 +898,19 @@ async fn rejected_mutations_are_never_replayed_by_the_transport_or_service() {
     ] {
         let previous = fake.sent().len();
         fake.service(|s| s.reject_write = Some(status));
-        let receipt = manager.submit(action).await.unwrap();
+        let result = manager.call_submit(action).await;
+        let receipt = if status == 401 {
+            let error = result.unwrap_err();
+            assert!(error.session_lost);
+            assert_eq!(error.code, Failure::LoginRequired);
+            manager
+                .owner(login(), CancellationToken::new())
+                .await
+                .unwrap();
+            manager.submit(write("unauthorized", "Once")).await.unwrap()
+        } else {
+            result.unwrap()
+        };
         assert_ne!(receipt["state"], "succeeded");
         assert_eq!(fake.sent().len(), previous + 1, "HTTP {status}");
     }

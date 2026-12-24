@@ -91,7 +91,7 @@ impl Default for RealtimeConfig {
 
 enum EventQueue {
     Desktop(mpsc::UnboundedReceiver<RealtimeEvent>),
-    Observer(mpsc::Receiver<RealtimeEvent>),
+    Observer(mpsc::Receiver<session::Result<RealtimeEvent>>),
 }
 
 pub struct Realtime {
@@ -237,6 +237,15 @@ impl Realtime {
         std::future::poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
     }
 
+    /// The temporary observer can end because its managed tab disappeared.
+    /// Keep that error distinct from ordinary end of stream for the session owner.
+    pub async fn recv_checked(&mut self) -> session::Result<Option<RealtimeEvent>> {
+        match &mut self.events {
+            EventQueue::Observer(events) => events.recv().await.transpose(),
+            EventQueue::Desktop(events) => Ok(events.recv().await),
+        }
+    }
+
     /// Callbacks only flow when `forward_callbacks` is set; the receiver can be taken once.
     pub fn take_callbacks(&mut self) -> Option<mpsc::UnboundedReceiver<TrouterCallback>> {
         self.callbacks.take()
@@ -275,7 +284,9 @@ impl Stream for Realtime {
     ) -> Poll<Option<RealtimeEvent>> {
         match &mut self.events {
             EventQueue::Desktop(events) => events.poll_recv(context),
-            EventQueue::Observer(events) => events.poll_recv(context),
+            EventQueue::Observer(events) => events
+                .poll_recv(context)
+                .map(|event| event.and_then(|result| result.ok())),
         }
     }
 }

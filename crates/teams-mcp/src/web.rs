@@ -65,7 +65,7 @@ pub async fn connect(host: Arc<dyn Host>, visible: bool) -> Result<Session> {
     match ready {
         Ok(result) => result?,
         Err(_) if visible => return Err(Failure::LoginTimeout),
-        Err(_) => return Err(Failure::LoginRequired),
+        Err(_) => return Err(Failure::RequestTimeout),
     }
     let config = SessionConfig {
         native_http: false,
@@ -82,9 +82,7 @@ pub async fn connect(host: Arc<dyn Host>, visible: bool) -> Result<Session> {
 }
 
 async fn wait_for_teams(host: &dyn Host, visible: bool) -> Result<()> {
-    host.check()
-        .await
-        .map_err(|_| Failure::BrowserUnavailable)?;
+    host.check().await?;
     let mut sign_in = WorkSignIn::default();
     let mut login_page = None;
     loop {
@@ -96,7 +94,16 @@ async fn wait_for_teams(host: &dyn Host, visible: bool) -> Result<()> {
         };
         if let Some((tab, _)) = current {
             login_page = None;
-            if sign_in.ready(&tab).await.unwrap_or(false) {
+            let ready = match sign_in.ready(&tab).await {
+                Err(error @ (session::Error::NoBrowser { .. } | session::Error::NoAppTab)) => {
+                    return Err(error.into());
+                }
+                result => result.unwrap_or(false),
+            };
+            if !visible && sign_in.requires_login() {
+                return Err(Failure::LoginRequired);
+            }
+            if ready {
                 return Ok(());
             }
         } else if !visible {

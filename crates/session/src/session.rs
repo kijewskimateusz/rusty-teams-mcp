@@ -567,6 +567,16 @@ impl Session {
                 Ok(None) => continue,
                 Err(error) => {
                     self.drop_connection(app).await;
+                    // In a single managed tab there is no alternate token source.
+                    // A transport failure must reach the caller at the failing step.
+                    if self.config.apps.len() == 1
+                        && matches!(
+                            error,
+                            Error::EvaluationTimeout | Error::NoBrowser { .. } | Error::NoAppTab
+                        )
+                    {
+                        return Err(error);
+                    }
                     if has_write {
                         return Err(Error::WriteInterrupted(error.to_string()));
                     }

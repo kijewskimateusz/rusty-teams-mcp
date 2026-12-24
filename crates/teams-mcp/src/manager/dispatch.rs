@@ -1,28 +1,21 @@
 use chrono::Utc;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::journal::{Record, State};
-use super::{Active, Local, Manager};
-use crate::error::{Failure, Result};
-use crate::operations::{Image, Intent, Scope, hash};
+use super::{Local, Manager, SessionLoss, Stage};
+use crate::error::{CallError, CallResult, Failure, Result};
+use crate::operations::{Intent, Scope, hash};
 use crate::policy::Permission;
 use crate::profile::Settings;
-use crate::requests::{self, Key, Read, Reader, allowed};
+use crate::requests::{Key, Read, Reader};
 
 const READ_LIMIT: Duration = Duration::from_secs(100);
 
 impl Local {
-    fn check(&self, generation: &CancellationToken) -> Result<()> {
-        if generation.is_cancelled() {
-            return Err(Failure::AccessDenied);
-        }
-        self.authorize(&Read::Me)
-    }
-
     fn check_scope(&self, scope: &Scope) -> Result<()> {
         self.authorize(&Read::Me)?;
         scope.authorize(&self.settings)?;
@@ -95,116 +88,29 @@ impl Manager {
         approve: bool,
         only: Option<Permission>,
     ) -> Result<Value> {
-        let record = {
+        let (record, loss) = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
-            local.queue.decide(id, proof, approve, only)?
-        };
-        self.process(record).await
-    }
-
-    async fn finish_request(
-        &self,
-        active: &mut Active,
-        result: Result<Value>,
-        generation: &CancellationToken,
-    ) -> Result<Value> {
-        if let Err(failure) = result
-            && failure.ends_session()
-            && !generation.is_cancelled()
-        {
-            self.discard_session(active, failure).await?;
-            return Err(failure);
-        }
-        let _ = active.idle(true).await;
-        let mut local = self.local.lock().unwrap();
-        local.check(generation)?;
-        if result.is_ok() {
-            local.verified();
-        }
-        result
-    }
-
-    pub async fn extra_read(&self, query: Option<String>, image: Option<Image>) -> Result<Value> {
-        let (settings, generation, revision) = {
-            let local = self.local.lock().unwrap();
-            local.authorize(&Read::Me)?;
-            if let Some(q) = &query {
-                if local.settings.grant(Permission::People, None).is_none() {
-                    return Err(Failure::AccessDenied);
-                }
-                if q.trim().is_empty() || q.len() > 256 || q.chars().any(char::is_control) {
-                    return Err(Failure::InvalidRequest);
-                }
-            } else if let Some(input) = &image {
-                if !allowed(&local.settings, &input.conversation_id) {
-                    return Err(Failure::AccessDenied);
-                }
-                input.validate()?;
-                let root = input.root().map(str::to_owned);
-                if Key(
-                    input.conversation_id.clone(),
-                    root,
-                    input.message_id.clone(),
-                )
-                .hidden(&local.cache.deleted)
-                {
-                    return Err(Failure::NotFound);
-                }
-            } else {
-                return Err(Failure::InvalidRequest);
-            }
             (
-                local.settings.clone(),
-                local.generation.clone(),
-                local.cache.revision(),
+                local.queue.decide(id, proof, approve, only)?,
+                local.loss.clone(),
             )
         };
-        let mut active = self.active.lock().await;
-        {
-            let local = self.local.lock().unwrap();
-            local.check(&generation)?;
-            if image.is_some() && local.cache.revision() != revision {
-                return Err(Failure::ResyncRequired);
-            }
-        }
-        let result = timeout(READ_LIMIT, async {
-            let account = self.connect(&mut active, &settings).await?;
-            let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
-            let reader = Reader::new(session, &account, &settings);
-            let mut value = match (&query, &image) {
-                (Some(q), None) => reader.people(q).await?,
-                (None, Some(input)) => reader.image(input).await?,
-                _ => return Err(Failure::InvalidRequest),
-            };
-            Self::check_identity(&settings, &requests::verify(session).await?)?;
-            if image.is_some() {
-                value["source"] = json!("server");
-                value["partial"] = json!(false);
-                value["as_of"] = json!(Utc::now());
-                value["warnings"] = json!([]);
-            }
-            Ok(value)
-        })
-        .await
-        .unwrap_or(Err(Failure::RequestTimeout));
-        let value = self
-            .finish_request(&mut active, result, &generation)
-            .await?;
-        if image.is_some() && self.local.lock().unwrap().cache.revision() != revision {
-            return Err(Failure::ResyncRequired);
-        }
-        Ok(value)
+        self.process(record, loss).await.map_err(|error| error.code)
     }
 
-    pub async fn submit(self: &Arc<Self>, action: Intent) -> Result<Value> {
+    pub async fn call_submit(self: &Arc<Self>, action: Intent) -> CallResult<Value> {
         let scope = action.scope();
-        let (settings, generation) = {
+        let (settings, generation, loss) = {
             let local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
             scope.authorize(&local.settings)?;
             action.validate()?;
-            (local.settings.clone(), local.generation.clone())
+            (
+                local.settings.clone(),
+                local.generation.clone(),
+                local.loss.clone(),
+            )
         };
         let action = Arc::new(action);
         let serialized =
@@ -212,9 +118,15 @@ impl Manager {
         let bytes = serialized.len();
         let digest = hash(serialized);
         let mut active = self.active.lock().await;
+        if loss.get().is_some() {
+            return Err(CallError::lost(Failure::WriteNotStarted));
+        }
         self.local.lock().unwrap().check(&generation)?;
+        let mut stage = Stage::Verification;
         let reserve = async {
-            let account = self.connect(&mut active, &settings).await?;
+            let account = self
+                .connect(&mut active, &settings, &mut stage, &generation)
+                .await?;
             {
                 let mut local = self.local.lock().unwrap();
                 local.check(&generation)?;
@@ -227,7 +139,8 @@ impl Manager {
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
-            Self::check_identity(&settings, &requests::verify(session).await?)?;
+            let account = stage.verify(&settings, session).await?;
+            account.check_sender(&action, &scope)?;
             let snapshot = prepared.proposal(&account);
             let size = snapshot.to_string().len();
             if size + action.preview().to_string().len() > 480 * 1024 {
@@ -257,7 +170,9 @@ impl Manager {
             if fresh {
                 if item.state == State::Queued {
                     let manager = self.clone();
-                    queued = Some(tokio::spawn(async move { manager.execute_job(item).await }));
+                    queued = Some(tokio::spawn(async move {
+                        manager.execute_job(item, loss).await
+                    }));
                 } else {
                     self.expire_later(item);
                 }
@@ -265,8 +180,13 @@ impl Manager {
             view
         });
         let result = self
-            .finish_request(&mut active, result, &generation)
+            .finish_request(&mut active, stage, result, &generation)
             .await?;
+        if queued.is_none() {
+            let mut local = self.local.lock().unwrap();
+            local.check(&generation)?;
+            local.verified();
+        }
         drop(active);
         match queued {
             Some(task) => task.await.map_err(|_| Failure::OperationUnavailable)?,
@@ -293,31 +213,34 @@ impl Manager {
 
     /// The active-tab mutex is the FIFO executor. Only bounded, durably queued
     /// jobs reach it. Once submitted a dropped MCP reply cannot re-send a job.
-    async fn process(self: &Arc<Self>, item: Record) -> Result<Value> {
+    async fn process(self: &Arc<Self>, item: Record, loss: SessionLoss) -> CallResult<Value> {
         if item.state != State::Queued {
             return Ok(item.view());
         }
         let manager = self.clone();
-        tokio::spawn(async move { manager.execute_job(item).await })
+        tokio::spawn(async move { manager.execute_job(item, loss).await })
             .await
             .map_err(|_| Failure::OperationUnavailable)?
     }
 
-    async fn execute_job(&self, mut item: Record) -> Result<Value> {
+    async fn execute_job(&self, mut item: Record, loss: SessionLoss) -> CallResult<Value> {
         let mut active = self.active.lock().await;
+        if loss.get().is_some() {
+            return Err(CallError::lost(Failure::ReviewExpired));
+        }
         let (settings, generation, action, snapshot) = {
             let mut local = self.local.lock().unwrap();
             let Some(job) = local.queue.pending.get(&item.operation_id) else {
-                return Err(Failure::ReviewExpired);
+                return Err(Failure::ReviewExpired.into());
             };
             if job.record.state != State::Queued {
-                return Err(Failure::ReviewExpired);
+                return Err(Failure::ReviewExpired.into());
             }
             if let Err(err) = local.check_scope(&item.scope) {
                 local
                     .queue
                     .finish_pending(&item.operation_id, State::Expired, Some(err))?;
-                return Err(err);
+                return Err(err.into());
             }
             (
                 local.settings.clone(),
@@ -326,15 +249,19 @@ impl Manager {
                 job.snapshot.clone(),
             )
         };
+        let mut stage = Stage::Verification;
         let recheck = async {
-            let account = self.connect(&mut active, &settings).await?;
+            let account = self
+                .connect(&mut active, &settings, &mut stage, &generation)
+                .await?;
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
+            let account = stage.verify(&settings, session).await?;
+            account.check_sender(&action, &item.scope)?;
             if snapshot != prepared.proposal(&account) {
                 return Err(Failure::TargetChanged);
             }
-            Self::check_identity(&settings, &requests::verify(session).await?)?;
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
             local.check_scope(&item.scope)?;
@@ -352,7 +279,7 @@ impl Manager {
         let (account, prepared) = match result {
             Ok(data) => data,
             Err(error) => {
-                {
+                if !stage.loses_session(error) {
                     let mut local = self.local.lock().unwrap();
                     if local.queue.pending.contains_key(&item.operation_id) {
                         let state = if matches!(
@@ -372,7 +299,7 @@ impl Manager {
                     }
                 }
                 return self
-                    .finish_request(&mut active, Err(error), &generation)
+                    .finish_request(&mut active, stage, Err(error), &generation)
                     .await;
             }
         };
@@ -380,10 +307,11 @@ impl Manager {
         let reader = Reader::new(session, &account, &settings);
         let delivery = timeout(
             Duration::from_secs(150),
-            reader.dispatch(&action, &prepared, &mut item, &generation),
+            reader.dispatch(&action, &prepared, &mut item, &generation, &mut stage),
         )
         .await
-        .unwrap_or(Err(Failure::DeliveryUnknown));
+        .unwrap_or(Err(Failure::RequestTimeout));
+        let delivery_error = delivery.as_ref().err().copied();
         match delivery {
             Ok(receipt) => {
                 item.state = State::Succeeded;
@@ -391,6 +319,8 @@ impl Manager {
             }
             Err(error) => {
                 item.state = match error {
+                    // File uploads can require another account check after the upload.
+                    _ if stage == Stage::Verification => State::Unknown,
                     Failure::ReviewExpired => State::Expired,
                     Failure::AccessDenied
                     | Failure::InvalidRequest
@@ -414,29 +344,50 @@ impl Manager {
             local.invalidate_result(&item);
             local.queue.save(&item)?;
         }
+        if let Some(code) = delivery_error
+            && stage.loses_session(code)
+        {
+            return self
+                .finish_request(&mut active, stage, Err(code), &generation)
+                .await;
+        }
+        let mut outage = delivery_error;
         let result = self
-            .checked_result(&reader, session, &settings, &generation, item)
+            .checked_result(&reader, &generation, item, &mut stage, &mut outage)
             .await;
-        self.finish_request(&mut active, result, &generation).await
+        self.finish_write_readback(&mut active, result, stage, &generation, outage)
+            .await
     }
 
     async fn checked_result(
         &self,
         reader: &Reader<'_>,
-        session: &session::Session,
-        settings: &Settings,
         generation: &CancellationToken,
         mut item: Record,
+        stage: &mut Stage,
+        outage: &mut Option<Failure>,
     ) -> Result<Value> {
+        let settings = reader.settings;
         self.local.lock().unwrap().check(generation)?;
         let reconcile = item.state == State::Unknown || item.receipt.cache_pending;
         if reconcile {
-            let _ = timeout(Duration::from_secs(12), reader.confirm(&mut item)).await;
+            if let Err(code) = timeout(Duration::from_secs(12), reader.confirm(&mut item))
+                .await
+                .unwrap_or(Err(Failure::RequestTimeout))
+            {
+                if code.ends_session() {
+                    return Err(code);
+                }
+                if matches!(code, Failure::Offline | Failure::RequestTimeout) {
+                    *outage = Some(code);
+                } else if code == Failure::RateLimited {
+                    outage.get_or_insert(code);
+                }
+            }
         }
-        let account = timeout(READ_LIMIT, requests::verify(session))
+        timeout(READ_LIMIT, stage.verify(settings, reader.session))
             .await
             .map_err(|_| Failure::RequestTimeout)??;
-        Self::check_identity(settings, &account)?;
         let mut local = self.local.lock().unwrap();
         local.check(generation)?;
         item.scope.authorize(&local.settings)?;
@@ -448,26 +399,48 @@ impl Manager {
         }
     }
 
-    pub async fn operation(&self, id: &str) -> Result<Value> {
-        if uuid::Uuid::parse_str(id).is_err() {
-            return Err(Failure::InvalidRequest);
+    // A provider outcome can be known even when its optional refresh fails.
+    async fn finish_write_readback(
+        &self,
+        active: &mut super::Active,
+        result: Result<Value>,
+        stage: Stage,
+        generation: &CancellationToken,
+        outage: Option<Failure>,
+    ) -> CallResult<Value> {
+        let value = self
+            .finish_request(active, stage, result, generation)
+            .await?;
+        let mut local = self.local.lock().unwrap();
+        local.check(generation)?;
+        match outage {
+            Some(code @ (Failure::Offline | Failure::RequestTimeout)) => local.degrade(code),
+            None => local.verified(),
+            _ => {}
         }
-        let (generation, settings) = {
-            let mut local = self.local.lock().unwrap();
-            local.authorize(&Read::Me)?;
-            if !local.settings.can_write() {
-                return Err(Failure::AccessDenied);
-            }
-            local.queue.open(&self.profile)?;
-            local.queue.get(&local.settings, id)?;
-            (local.generation.clone(), local.settings.clone())
-        };
+        Ok(value)
+    }
+
+    pub(super) async fn execute_operation(
+        &self,
+        id: &str,
+        generation: CancellationToken,
+    ) -> CallResult<Value> {
         let mut active = self.active.lock().await;
-        self.local.lock().unwrap().check(&generation)?;
+        let settings = {
+            let local = self.local.lock().unwrap();
+            local.check(&generation)?;
+            local.settings.clone()
+        };
+        let mut stage = Stage::Verification;
+        let mut outage = None;
         let result = async {
-            let account = timeout(READ_LIMIT, self.connect(&mut active, &settings))
-                .await
-                .map_err(|_| Failure::RequestTimeout)??;
+            let account = timeout(
+                READ_LIMIT,
+                self.connect(&mut active, &settings, &mut stage, &generation),
+            )
+            .await
+            .map_err(|_| Failure::RequestTimeout)??;
             let item = {
                 let mut local = self.local.lock().unwrap();
                 local.check(&generation)?;
@@ -476,10 +449,11 @@ impl Manager {
             };
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
-            self.checked_result(&reader, session, &settings, &generation, item)
+            self.checked_result(&reader, &generation, item, &mut stage, &mut outage)
                 .await
         }
         .await;
-        self.finish_request(&mut active, result, &generation).await
+        self.finish_write_readback(&mut active, result, stage, &generation, outage)
+            .await
     }
 }

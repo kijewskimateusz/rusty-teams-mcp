@@ -17,13 +17,20 @@ use serde_json::Value;
 #[derive(Default)]
 pub struct WorkSignIn {
     other_wait: Option<OtherWait>,
+    requires_login: bool,
 }
 
 impl WorkSignIn {
+    /// An explicit interaction request, as distinct from a page still loading.
+    pub fn requires_login(&self) -> bool {
+        self.requires_login
+    }
+
     pub async fn ready(&mut self, tab: &session::TabControl) -> session::Result<bool> {
         let report = tab
             .evaluate_within(&PAGE_EXPRESSION, Duration::from_secs(5))
             .await?;
+        self.requires_login = report["asksForSignIn"].as_bool() == Some(true);
         Ok(sign_in_ready(
             page_tokens(&report),
             &mut self.other_wait,

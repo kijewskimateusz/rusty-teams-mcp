@@ -8,6 +8,7 @@ enum Server: String, Decodable {
 enum Session: String, Decodable {
     case unverified, authenticating, ready, degraded, offline
     case loginRequired = "login_required"
+    case identityUnverified = "identity_unverified"
     case identityMismatch = "identity_mismatch"
 }
 
@@ -23,6 +24,7 @@ struct SessionStatus: Decodable, Equatable {
     let server: Server
     let state: Session?
     let lastVerifiedAt: Date?
+    var lastError: String?
     var httpPort: UInt16?
     var pendingMessages: Int?
 
@@ -39,7 +41,7 @@ struct SessionStatus: Decodable, Equatable {
         guard server != .unavailable else { return nil }
         switch state {
         case .loginRequired: return .login
-        case .ready, .degraded, .offline, .unverified: return .verify
+        case .ready, .degraded, .offline, .unverified, .identityUnverified: return .verify
         default: return nil
         }
     }
@@ -146,10 +148,6 @@ final class MenuModel: ObservableObject {
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
 
-    var offerSignIn: Bool {
-        sessionFailed && current.server == .inactive && current.state == .unverified
-    }
-
     func prepareForDisplay() async {
         guard busy == nil else { return }
         failedAction = nil
@@ -191,7 +189,8 @@ final class MenuModel: ObservableObject {
         case .stop:
             guard current.server == .active else { return }
         case .login, .verify:
-            guard current.action == action || (action == .login && offerSignIn) else { return }
+            guard current.action == action else { return }
+            if action == .verify { arguments.append("--menu") }
         case .token, .permissions, .review, .decision:
             return
         }
@@ -201,7 +200,13 @@ final class MenuModel: ObservableObject {
         defer { busy = nil }
         let succeeded: Bool
         do {
-            _ = try await request(arguments, nil)
+            let data = try await request(arguments, nil)
+            if action == .verify {
+                let checked = try SessionStatus.decode(data)
+                guard !stopping else { return }
+                current = checked
+                return
+            }
             succeeded = true
         } catch HelperError.portInUse {
             portInUse = port

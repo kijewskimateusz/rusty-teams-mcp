@@ -395,7 +395,35 @@ enum MenuTests {
             "expires":"2026-12-17T08:31:00Z","target":target,"request":request])
     }
 
+    @MainActor static func testSessionChecks() async {
+        let cases: [(String, String, String, Action?)] = [
+            ("degraded", "offline", "Some Teams features are unavailable", .verify),
+            ("identity_unverified", "identity_unverified", "Couldn’t verify your Teams account", .verify),
+            ("offline", "request_timeout", "Teams is temporarily unreachable", .verify),
+            ("login_required", "login_required", "Sign-in required", .login),
+            ("identity_mismatch", "identity_mismatch", "Account mismatch", nil)
+        ]
+        for server in ["active", "inactive"] {
+            for (state, reason, message, action) in cases {
+                let model = MenuModel { arguments, _ in
+                    if arguments == ["status"] {
+                        return Data(#"{"server":"\#(server)","state":"unverified","last_verified_at":1797424200}"#.utf8)
+                    }
+                    precondition(arguments == ["verify", "--menu"])
+                    return Data(#"{"server":"\#(server)","state":"\#(state)","last_error":"\#(reason)"}"#.utf8)
+                }
+                await model.prepareForDisplay()
+                precondition(model.sessionPresentation.0 == "Unverified" && model.current.action == .verify)
+                await model.performAction(.verify)
+                let shown = model.sessionPresentation
+                precondition(shown.0 == message || shown.2 == message)
+                precondition(model.current.lastError == reason && model.current.action == action)
+            }
+        }
+    }
+
     @MainActor static func main() async throws {
+        await testSessionChecks()
         try testClientSetup()
         try await testPicker()
         try await testReview()
@@ -421,7 +449,7 @@ enum MenuTests {
         await model.performAction(.login)
         await model.performAction(.verify)
         try await model.stopServer()
-        precondition(calls == ["status", "verify", "status", "stop"])
+        precondition(calls == ["status", "verify --menu", "stop"])
         reply = unverified
         await model.prepareForDisplay()
         precondition(model.current.lastVerifiedAt == nil)
@@ -452,7 +480,7 @@ enum MenuTests {
         fail = true
         await model.performAction(.verify)
         await model.refresh()
-        precondition(model.current.lastVerifiedAt == nil && model.offerSignIn)
+        precondition(model.current.lastVerifiedAt == nil)
         precondition(model.current.action == .verify && model.failedAction == .verify)
         do {
             try await model.stopServer()
@@ -461,17 +489,20 @@ enum MenuTests {
             precondition(!model.stopping)
         }
         await model.prepareForDisplay()
-        precondition(model.failedAction == nil && !model.offerSignIn)
+        precondition(model.failedAction == nil)
         await model.performAction(.verify)
-        precondition(model.offerSignIn)
+        precondition(model.current.action == .verify)
+        let count = calls.count
+        await model.performAction(.login)
+        precondition(calls.count == count)
         fail = false
         reply = verified
-        await model.performAction(.login)
-        precondition(calls.suffix(2) == ["login", "status"])
-        precondition(model.current.lastVerifiedAt != nil && !model.offerSignIn)
+        await model.performAction(.verify)
+        precondition(calls.last == "verify --menu")
+        precondition(model.current.lastVerifiedAt != nil)
         fail = true
         await model.performAction(.start)
-        precondition(model.failedAction == .start && model.current == checked && !model.offerSignIn)
+        precondition(model.failedAction == .start && model.current == checked)
         fail = false
         reply = first
         await model.performAction(.start)
@@ -508,10 +539,14 @@ enum MenuTests {
             let panel = MenuModel(request: helper.run)
             await panel.prepareForDisplay()
             precondition(panel.current.server == .inactive)
+            let stopped = try SessionStatus.decode(await helper.run(["verify", "--menu"], input: nil))
+            precondition(stopped.state == .loginRequired && stopped.lastError == "login_required")
             for _ in 0..<2 {
                 await panel.performAction(.start)
                 precondition(panel.current.server == .active && panel.current.state == .loginRequired)
                 await panel.prepareForDisplay()
+                let live = try SessionStatus.decode(await helper.run(["verify", "--menu"], input: nil))
+                precondition(live.server == .active && live.action == .login)
                 precondition(panel.current.server == .active)
                 try await panel.stopServer()
                 await panel.refresh()
@@ -519,6 +554,23 @@ enum MenuTests {
             }
             await testHTTP(panel, binary: helper.executable)
             try await testPermissions(panel, home: home)
+            // Block launch in the disposable profile even on a Mac with Chrome.
+            let browser = home.appendingPathComponent("p-work.browser")
+            try FileManager.default.createDirectory(at: browser, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try FileManager.default.createSymbolicLink(atPath: browser.appendingPathComponent("SingletonLock").path,
+                                                       withDestinationPath: "synthetic-lock")
+            for server in [Server.inactive, .active] {
+                if server == .active { await panel.performAction(.start) }
+                await panel.refresh()
+                precondition(panel.current.state == .unverified)
+                await panel.performAction(.verify)
+                precondition(panel.current.server == server && panel.current.state == .offline)
+                precondition(["browser_in_use", "browser_unavailable"].contains(panel.current.lastError ?? ""))
+                precondition(panel.sessionPresentation.2 == "Teams is temporarily unreachable")
+                precondition(panel.current.action == .verify)
+            }
+            await panel.performAction(.stop)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--demo" {
             let folder = URL(fileURLWithPath: CommandLine.arguments[2])

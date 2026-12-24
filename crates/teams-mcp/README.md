@@ -167,11 +167,12 @@ CLI alongside the app. An older `teams-mcp` executable will report
 | Sign In… | Open Microsoft sign-in in the browser. The first sign-in uses Chrome by default and grants no conversation access. Reauthentication keeps existing grants. |
 | Quit Teams MCP | Stop the server, close its managed browser and quit the menu. The AI client may restart the server. Clicking outside the panel simply hides it. |
 
-The last verification time survives closing the panel and restarting the app.
-It belongs to the saved account and organization. A failed check or logout
-clears it. Microsoft can still expire a sign-in. Choose **Check Session** to
-verify it now. After a restart, the MCP tool `session_status` continues to
-report `unverified` until the new session verifies the account online.
+The last verification time belongs to the saved account and organization.
+A failed check clears the saved timestamp. While running, the server can
+still show when verification last succeeded. **Check Session** shows the
+immediate result even when the server is stopped. A later local snapshot
+of a saved sign-in starts at `unverified` until the next online check.
+A confirmed account mismatch remains blocked across restarts.
 
 Stopping preserves the saved session, stored grants and the operation journal.
 Temporary grants and pending reviews end with the process. Microsoft may
@@ -280,6 +281,54 @@ repeat across posts. A `team_id` hint is checked against the directory.
 `get_thread` fetches the post and the replies separately, even in a new
 session. Follow `next_cursor` through the replies until `replies_loaded` is
 true. A deleted root returns `root: null` and a warning.
+
+### Session states and tool errors
+
+`session_status` returns the current `state`, the latest session error code
+in `last_error` and the last successful verification time in
+`last_verified_at`. An unknown time or absent error is `null`. The time is
+historical and never authorizes access.
+
+| State | Meaning and next action |
+|---|---|
+| `unverified` | A saved sign-in awaits its first online check in this process. |
+| `login_required` | Sign in from the menu or run `teams-mcp login`. |
+| `authenticating` | The owner is signing in. Wait for sign-in to finish. |
+| `ready` | The bound account and home organization were verified. |
+| `degraded` | A Teams feature timed out or suffered an outage after verification. Other features remain available. |
+| `offline` | Verification could not finish, the browser or tab closed, or silent startup timed out. Retry verification when available. |
+| `identity_unverified` | Teams replied without establishing one account and home organization. Retry verification. |
+| `identity_mismatch` | The verified account or organization changed. Grants are revoked. Log out locally before signing in again. |
+
+Authorized online requests and **Check Session** can silently resume a
+saved sign-in. Only one attempt runs at a time. Identical concurrent reads
+can share it. A different waiting read checks access again and may start
+its own attempt after a recoverable failure. Cancelling the last waiter
+closes an unverified browser. There is no background recovery.
+
+A live tool error includes a `code` and a boolean `session_lost`. For example,
+`{"code":"offline","session_lost":true}` reports a 503 during identity
+verification. A 503 fetching history after verification returns the same
+code with `session_lost: false`. The flag belongs to that call even if
+another request has already restored the session. A final 429 returns
+`rate_limited` and ends the session only during verification.
+`sender_name_unavailable` blocks only writes requiring a sender name.
+
+Session loss stops event waits, clears readable pages and cursors, ends
+temporary review exceptions and expires unsent operations. Recoverable
+failures retain the profile, persistent grants and operation journal.
+In `degraded`, existing pages, cursors and approvals keep their deadlines.
+Cache-only search returns `cache_unavailable` until a verified online
+request succeeds. A successful resume establishes `ready` even if the
+subsequent lookup returns `not_found`. A missing item on an already open
+session leaves the state unchanged.
+
+A waiting write rejected with `write_not_started` and `session_lost: true`
+created no operation and sent no change. It has no operation ID. A new
+explicit request is required. An earlier call with the same idempotency
+key may already have an operation. A missing reply alone cannot establish
+that a write never started. Recovery never replays a write. Check the
+existing operation for an acknowledgement, `cache_pending` or `unknown`.
 
 ### Scheduled messages and channel notifications
 

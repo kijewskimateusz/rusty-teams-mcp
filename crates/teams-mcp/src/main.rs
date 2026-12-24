@@ -103,7 +103,10 @@ enum Command {
     /// Print local server and sign-in status as JSON without contacting Microsoft.
     Status,
     /// Verify the Teams session online without returning account data.
-    Verify,
+    Verify {
+        #[arg(long, hide = true)]
+        menu: bool,
+    },
     /// Stop the active server without signing out.
     Stop,
     /// Wait for a stdio client while the menu holds stdin open.
@@ -179,7 +182,14 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
             println!("{}", serde_json::to_string(&teams_mcp::status().await?)?);
             return Ok(());
         }
-        Command::Verify => (OwnerCommand::Verify, "Teams Web sign-in verified."),
+        Command::Verify { menu: true } => {
+            println!(
+                "{}",
+                serde_json::to_string(&teams_mcp::menu_verify().await?)?
+            );
+            return Ok(());
+        }
+        Command::Verify { menu: false } => (OwnerCommand::Verify, "Teams Web sign-in verified."),
         Command::Stop => return Ok(teams_mcp::stop().await?),
         Command::Stdio { demo: true } => return teams_mcp::serve_demo().await,
         Command::Http { port, menu } => {
