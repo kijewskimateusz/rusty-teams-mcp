@@ -224,8 +224,9 @@ requires an approved test account and runs separately.
 
 ## Releases
 
-Pull requests and merges to `main` run [seven portable checks](.github/workflows/test.yml)
-on Ubuntu. Maintainers [publish from a local Apple Silicon Mac](RELEASE-PLAN.md).
+Pull requests and merges to `main` run [nine required checks](.github/workflows/test.yml)
+on Ubuntu and a separate advisory dependency audit. [PR validation](CONTRIBUTING.md#when-a-pr-is-ready-for-review)
+updates when the description changes. Maintainers [publish from a local Apple Silicon Mac](RELEASE-PLAN.md).
 Each new release requires native tests and verification of the uploaded DMG.
 See the [roadmap](ROADMAP.md) and [contributing guidelines](CONTRIBUTING.md).
 

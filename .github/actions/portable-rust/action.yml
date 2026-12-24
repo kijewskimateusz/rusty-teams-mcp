@@ -5,7 +5,7 @@ runs:
   steps:
     - uses: dtolnay/rust-toolchain@stable
       with:
-        components: rustfmt
+        components: rustfmt, clippy
     - run: python3 -B scripts/package-teams-mcp.py --stage standalone
       shell: bash
     - uses: Swatinem/rust-cache@v2

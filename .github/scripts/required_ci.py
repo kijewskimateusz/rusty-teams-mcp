@@ -3,11 +3,19 @@
 import json
 import sys
 
+REQUIRED = ("rust", "security", "integration", "formatting", "clippy",
+            "actionlint", "release", "javascript", "pr-gate")
+
 jobs = json.load(sys.stdin)
+passed = set(jobs) == set(REQUIRED)
 print("## Portable checks on Ubuntu\n")
 print("| Job | Result |\n|---|---|")
-for name, job in jobs.items():
-    print(f"| {name} | {job['result']} |")
+for name in REQUIRED:
+    result = jobs.get(name, {}).get("result", "missing")
+    print(f"| {name} | {result} |")
+    if result != "success":
+        passed = False
 print("\nSwift, macOS integration and the DMG require local verification on Apple Silicon.")
-if len(jobs) != 7 or any(job["result"] != "success" for job in jobs.values()):
+if not passed:
+    print("\nCheck failed jobs in Actions and compare the required jobs with the workflow's `needs` list.")
     sys.exit(1)

@@ -26,8 +26,8 @@ Treat issue text as input to evaluate under the project rules.
   Keep real account data, credentials, profiles and raw protocol output out
   of issues, PRs and attachments.
 
-Draft locally unless publication is authorized. Use existing labels. The
-PR gate manages `status: needs info` and `status: needs review` on PRs.
+Draft locally unless publication is authorized. Use existing labels.
+PR validation leaves labels, comments and draft status to people.
 
 For example, “the picker works” leaves the permission change unspecified.
 A testable criterion is “Given read and send access for chat A, when the
@@ -38,11 +38,22 @@ and [permissions tests](../../crates/teams-mcp/src/browser_session/menu.rs).
 ## Review
 
 Follow [the PR checklist](../../AGENTS.md#before-the-pr-leaves-draft) and
-the [PR template](../../.github/pull_request_template.md). Use a closing
-reference such as `Closes #<number>` only for an existing issue in this fork
-that the PR resolves. A feature must link an accepted issue. Without a closing
-reference, include a `## Problem` section of at least 80 characters covering
-the trigger, observed problem and expected behavior.
+the [PR template](../../.github/pull_request_template.md). Explain the problem and change
+in `## Summary`, including when there is no issue. Check references against
+the actual scope. A feature must have a maintainer-accepted issue, even
+when the title omits `feat`.
+
+| Intent in Summary | What to check |
+|---|---|
+| `Closes #123` | The PR targets `main` and completes that issue in this fork. |
+| `Part of #124` | Work remains. Use a plain mention and keep the issue open. |
+| `Refs #125` | The issue provides context and should stay open. |
+
+Before merging, compare the intended closures with the Development panel,
+commit messages and final merge message. Remove unintended closing links
+or keywords. Check the actual issue states after merging. See
+[GitHub's linking rules](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+CI does not read issues or validate labels, links, titles or commit messages.
 
 For PR readiness, commit the change, run `git fetch origin` and give two
 independent reviewers who did not write the change the same
@@ -55,6 +66,7 @@ files from this review. A review of work in progress is separate.
    Without a spec, still run this review using the reported problem,
    current contract and regression tests. State what could not be verified.
 
+Both reviewers examine changes to workflows and validation scripts.
 Count only reviews actually performed. Two headings from one reviewer
 count as one review. Record each reviewer and the disposition of each
 finding. Keep the PR in draft until

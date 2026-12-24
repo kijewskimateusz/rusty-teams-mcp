@@ -5,6 +5,9 @@ po uzgodnieniach z 24 grudnia 2026 r. Procedury operacyjne opisują
 [instrukcja testów na Ubuntu](CONTRIBUTING.md#portable-checks) i
 [instrukcja wydawania](RELEASE-PLAN.md).
 
+[Plan dla #27](PR-PLAN.md) opisuje kolejne zmiany w kontrolach PR
+i ochronie `main`. Procedura wydawania pozostaje bez zmian.
+
 [Kryteria odbioru](#kryteria-odbioru) · [Specyfikacja](#specyfikacja) · [Plan implementacji](#plan-implementacji)
 
 **Cel.** Recenzent dostaje wyniki dla każdej zmiany, nawet gdy GitHub nie
@@ -18,9 +21,9 @@ obejmują uzgodnione rozszerzenia procesu wydawania.
 
 | ID | Próba | Oczekiwany wynik |
 |---|---|---|
-| CI1 | Otwórz lub zaktualizuj PR, następnie sprawdź push do `main`. | Dla każdej rewizji rusza siedem niezależnych zestawów na Ubuntu. Żaden nie czeka na Maca. |
+| CI1 | Otwórz lub zaktualizuj PR, następnie sprawdź push do `main`. | Dla każdej rewizji rusza dziewięć niezależnych zestawów na Ubuntu. Żaden nie czeka na Maca. |
 | CI2 | W testowej kopii dopuść odczyt spoza zakresu, a w osobnej próbie wysłanie bez wymaganej zgody. | Każda regresja osobno powoduje błąd `Security & permissions` i blokuje `Required CI`. Pozostałe zestawy kończą pracę. |
-| CI3 | Pozostaw jeden zestaw w kolejce. Sprawdź też błąd, pominięcie i anulowanie. | Widać stan każdego zestawu. Tylko siedem sukcesów dla tej samej rewizji daje zielone `Required CI`. |
+| CI3 | Pozostaw jeden zestaw w kolejce. Sprawdź też błąd, pominięcie i anulowanie. | Widać stan każdego zestawu. Tylko dziewięć sukcesów dla tej samej rewizji daje zielone `Required CI`. |
 | CI4 | Przy niedostępnym CI uruchom lokalnie budowanie, następnie sprawdź publikację z symulowanym GitHubem. | Wynik podaje pełny SHA, wynik testów na Apple Silicon, ścieżkę i SHA-256 sprawdzonego DMG. Błąd testów lub kontroli paczki zatrzymuje publikację. |
 | W1 | Wybierz commit spoza `main`, przesuń gałąź w trakcie budowania. Powtórz przy czerwonym CI. | W obu próbach każda operacja dotyczy SHA wybranego na początku danej próby. Brak zapytań o wyniki Actions. |
 | W2 | Wydaj wersję 0.x, RC, zwykłą wersję od 1.0.0 i nightly. Sprawdź też niezgodny numer. | Tylko zwykła wersja od 1.0.0 jest stabilna. Niezgodność z Cargo zatrzymuje wydanie numerowane przed zmianami na GitHubie. |
@@ -34,20 +37,23 @@ obejmują uzgodnione rozszerzenia procesu wydawania.
 
 [Workflow testów](.github/workflows/test.yml) uruchamia poniższe zadania
 na Ubuntu, z dostępem tylko do odczytu.
-[ADR 0067](docs/decisions/0067-portable-ci.md) określa zakres kontroli.
+[ADR 0071](docs/decisions/0071-pr-checks.md) rozszerza zakres kontroli z #23.
 
 | Wynik w GitHub Actions | Co musi się wykonać |
 |---|---|
 | Rust tests | Przenośne testy całego workspace, łącznie z testami spoza bibliotek w pozostałych pakietach. |
 | Security & permissions | Rzeczywiste ścieżki odczytu i wysyłania w serwerze z symulowanymi odpowiedziami Teams. |
 | Integration tests | Osobny proces serwera w testach `stdio`, `http`, `permissions`, `on_demand` i `browser_session`. |
-| Formatting & dependencies | `cargo fmt -p mcp -p teams-mcp --check` i obecna kontrola zależności przez `cargo tree`. |
+| Formatting & dependencies | `cargo fmt -p <pakiet> --check` dla całego workspace i kontrola zależności przez `cargo tree`. |
+| Clippy | `cargo clippy --locked --offline --workspace --all-targets --all-features`. Ostrzeżenia nie blokują scalenia. |
+| actionlint | Sprawdzenie workflow w `.github/workflows/`. |
 | Release automation tests | `python3 -B -m unittest discover -s scripts` z lokalną historią Git, Task 3.48+ i symulacją GitHub CLI. |
 | JavaScript tests | `node --test crates/chatsvc/tests/trouter_observer.mjs crates/session/tests/file_transfer.mjs`. |
-| PR gate tests | `python3 -B -m unittest discover -s .github/scripts`. Osobny [Ready for review](.github/workflows/pr-gate.yml) nadal czyta PR jako dane i uruchamia wyłącznie zaufany kod. |
+| PR gate tests | `python3 -B -m unittest discover -s .github/scripts`. Obejmuje testy walidatora, agregatora i raportu audytu. |
 
-`Required CI` zbiera te wyniki. Po pierwszym przebiegu należy go ustawić
-jako wymagany w regułach scalania do `main`.
+`Required CI` zbiera te wyniki. Osobny [PR validation](.github/workflows/pr-gate.yml)
+sprawdza opis. Oba wyniki wchodzą do [reguł scalania](PR-PLAN.md#ochrona-gałęzi).
+`Dependency audit` dostarcza informacji o zależnościach i pozostaje poza agregatorem.
 Recenzent widzi przy nim informację, że Swift, natywne zachowanie macOS
 i gotowy DMG sprawdza się lokalnie. Wynik lokalny należy powiązać z SHA.
 Gdy nikt nie sprawdził danej rewizji na Macu, pozostaje ona niezweryfikowana
@@ -142,20 +148,20 @@ bez trybu testowego ma nadal zawieść w tym samym katalogu kompilacji.
 
 ### 2. Rozdzielić wyniki w Actions
 
-- W [test.yml](.github/workflows/test.yml) zdefiniować siedem zadań bez
+- W [test.yml](.github/workflows/test.yml) zdefiniować dziewięć zadań bez
   wzajemnych zależności. Zachować przygotowanie samodzielnego workspace
   przez `--stage standalone`, pobieranie z `Cargo.lock` dla właściwej platformy
   i późniejsze testy offline. Oddzielić pamięć podręczną według platformy.
-- Agregator ma w `needs` wszystkie siedem zadań. Uruchamia się także po
+- Agregator ma w `needs` wszystkie dziewięć zadań. Uruchamia się także po
   błędzie poprzedników i wymaga `success` od każdego. Pokazuje wyniki
-  i zakres pozostawiony do weryfikacji na Macu. Zachować osobny PR gate.
+  i zakres pozostawiony do weryfikacji na Macu. Zachować osobny wynik `PR validation`.
 - Dotychczasowy workflow wywoływał `test.yml` przed pakowaniem.
   Przenieść pełne testy natywne do lokalnej publikacji w tej samej zmianie.
 
 **Odbiór CI1–CI3.** Sprawdzić działanie na PR i po scaleniu. Porównać
-wyniki przy błędzie jednej grupy i przy siedmiu sukcesach. Dopiero gdy
-GitHub rozpozna `Required CI`, włączyć wymaganie tego wyniku dla `main`
-i sprawdzić, że oczekujący wynik blokuje scalenie.
+wyniki przy błędzie jednej grupy i przy dziewięciu sukcesach. Dopiero gdy
+GitHub rozpozna `Required CI` i `PR validation`, postępować zgodnie z
+[planem wdrożenia](PR-PLAN.md#plan-wdrożenia).
 
 ### 3. Rozdzielić instalacje numerowaną i nightly
 
@@ -233,7 +239,7 @@ dotychczasową ochronę przed nadpisaniem.
   Opisać wymagane narzędzia i dostęp do GitHuba, sprawdzenie sumy z opisu,
   aktualizację aplikacji oraz zmianę ścieżki CLI u użytkowników archiwów.
 
-**Odbiór całości.** Zachować wyniki siedmiu grup i agregatora dla PR i
+**Odbiór całości.** Zachować wyniki dziewięciu grup i agregatora dla PR i
 `main`, wynik pełnych testów na Macu z SHA i sumą DMG oraz wyniki prób
 awarii z symulatorem GitHuba. Sprawdzić, że żaden workflow nie wymaga
 Maca ani nie publikuje wydania. Przy pierwszym rzeczywistym wydaniu

@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-23
-superseded-by:
+superseded-by: 0071-pr-checks.md
 ---
 
 # ADR 0067 — Require portable checks on Ubuntu and run native tests locally
+
+Superseded by [ADR 0071](0071-pr-checks.md), which keeps the seven suites
+and requires a separate result for the pull request itself.
 
 ## Context
 
