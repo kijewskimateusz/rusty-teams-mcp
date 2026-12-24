@@ -179,6 +179,16 @@ async fn live_send_stays_unknown_until_verified_if_the_receipt_also_fails() {
     revoke_with_live_send(true).await;
 }
 
+async fn start_approval(
+    profile: &Profile,
+    proposal: &Value,
+) -> tokio::task::JoinHandle<Result<Value>> {
+    let ticket = review(profile, OwnerCommand::Review).await.unwrap();
+    assert_eq!(ticket["operation_id"], proposal["operation_id"]);
+    let profile = profile.clone();
+    tokio::spawn(async move { owner_request(&profile, &approval(&ticket)).await })
+}
+
 async fn revoke_with_live_send(fail_receipt: bool) {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -189,26 +199,20 @@ async fn revoke_with_live_send(fail_receipt: bool) {
         let second = send("second", "queued");
         let submitted = call(client, &first).await;
         let queued = call(client, &second).await;
-        let approve = async |proposal: &Value| {
-            let ticket = review(profile, OwnerCommand::Review).await.unwrap();
-            assert_eq!(ticket["operation_id"], proposal["operation_id"]);
-            let profile = profile.clone();
-            tokio::spawn(async move { owner_request::<Value>(&profile, &approval(&ticket)).await })
-        };
 
         // Hold the first acknowledgement while the second approved send waits for the tab.
         let hold = Arc::new(Notify::new());
         fake.0.lock().unwrap().hold_send = Some(hold.clone());
-        let in_flight = approve(&submitted).await;
-        let waiting = tokio::time::timeout(Duration::from_secs(5), async {
+        let (in_flight, waiting) = tokio::time::timeout(Duration::from_secs(5), async {
+            let in_flight = start_approval(profile, &submitted).await;
             while fake.sent().is_empty() {
                 tokio::task::yield_now().await;
             }
-            let waiting = approve(&queued).await;
+            let waiting = start_approval(profile, &queued).await;
             while review(profile, OwnerCommand::Review).await.is_some() {
                 tokio::task::yield_now().await;
             }
-            waiting
+            (in_flight, waiting)
         })
         .await
         .unwrap();
