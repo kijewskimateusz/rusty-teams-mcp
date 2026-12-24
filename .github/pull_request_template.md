@@ -1,27 +1,31 @@
+[Troubleshoot missing checks](https://github.com/kijewskimateusz/rusty-teams-mcp/blob/main/CONTRIBUTING.md#missing-checks)
+
 ## Summary
 
-<!-- What changes, in a few sentences. "Closes #123" if there is an issue. -->
-
-## Problem
-
-<!-- Only without an issue. What is wrong or missing, when a user hits it (steps or when/then), what should happen instead. -->
+<!-- Explain the problem and what changes. Use Closes #123 for finished work,
+     Part of #124 for partial work and Refs #125 for context. Explain any vendor/ changes. -->
 
 ## AI model
 
-<!-- Which tool and model wrote the change, e.g. "Claude Code, Opus 4.5" or "Copilot, GPT-5". "None" if written by hand. -->
+<!-- Name the tool and model, or write None. -->
 
 ## Tests
 
-<!-- List commands and manual checks on Apple Silicon. Say what you could not run.
-     Tested: for a change under crates/ or vendor/ opened on or after 2026-11-30, the app version and the OS, e.g. `Tested: 0.9.0 on macOS`. -->
+<!-- List what ran and what you skipped. For native checks include the app version,
+     macOS version and tested SHA, or explicitly say you did not run them. -->
 
 ## Review
 
-<!-- At least two independent reviews of the diff (see AGENTS.md). One line per review (what ran it), then one line per finding: fixed, or not fixed and why. -->
+<!-- Use one top-level bullet per independent review of the committed diff.
+     - Standards review by …
+       - Fixed … or left unchanged because …
+     - Behavior review by …
+       - No findings. -->
 
 ## Screenshot
 
-<!-- Every change to UI code: one shot of the changed area, using synthetic demo data only. Keep real accounts out of screenshots.
-     No visible change? Tick the box and say why. -->
+<!-- For macos/*.swift embed a screenshot with synthetic demo data only.
+     If nothing visible changed, check the box and explain why on the same line.
+     Remove this section when it does not apply. -->
 
-- [ ] No visible change:
+- [ ] No visible change —

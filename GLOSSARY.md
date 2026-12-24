@@ -43,6 +43,14 @@ same terms apply in the macOS menu and the MCP tools.
 - **Cache pending** (`cache_pending`) — A flag indicating that Teams acknowledged a write and a fresh read has yet to confirm it. The write's outcome is known.
 - **Scheduled message** — A private draft accepted by Teams for later delivery. Acceptance confirms the schedule, while delivery can happen after the local server stops.
 
+### Pull requests
+
+- **Required CI** — The combined result of the portable code checks for a revision. **Native verification** covers the Mac separately.
+- **PR validation** — The check that a pull request's description contains the information required for review. Editing the description can change this result while **Required CI** stays the same.
+- **Closing reference** (`Closes`) — The author's declaration that the pull request completes an issue and merging it should close that issue.
+- **Partial implementation** (`Part of`) — A contribution toward an issue that still needs work after the pull request merges.
+- **Context reference** (`Refs`) — A link that explains the change without claiming progress on the referenced issue.
+
 ### Release verification
 
 - **Nightly** — A public experimental release built on demand, with at most one release per commit. Nightly builds share their own **profile**, separate from numbered releases.

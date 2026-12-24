@@ -1,384 +1,196 @@
-"""Checks whether a pull request is ready for review (CONTRIBUTING.md, "When a PR is ready for review").
+"""Read-only validation of the current pull request description and changed paths."""
 
-Run by .github/workflows/pr-gate.yml under pull_request_target: it reads the PR as data
-through the API and never checks out or runs code from the PR.
-
-Locally, before a PR leaves draft: `python3 .github/scripts/pr_gate.py --dry-run <number>`.
-It prints what is missing and changes nothing on GitHub.
-"""
-
+from http.client import HTTPException
 import json
 import os
 import re
 import sys
-import time
-import urllib.error
-import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any
 
-TITLE_PATTERN = re.compile(r"^(feat|fix|perf|refactor|docs|test|chore|ci|build)(\([a-z0-9-]+\))?!?: \S")
-UI_DIRECTORIES = ("views", "settings", "components", "widgets")
-UI_PATH_PATTERN = re.compile(rf"^crates/app/src/({'|'.join(UI_DIRECTORIES)})/|^crates/app/src/[^/]+_view\.rs$|/locales/")
-IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\(|<img\s|<video\s|github\.com/user-attachments/|\.(png|jpe?g|gif|webp|mp4|webm)\b", re.IGNORECASE)
-REPOSITORY = os.environ.get("GITHUB_REPOSITORY") or "kijewskimateusz/rusty-teams-mcp"
-ISSUE_REFERENCE_PATTERN = re.compile(
-    rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https://github\.com/{re.escape(REPOSITORY)}/issues/|#)(\d+)", re.IGNORECASE
+IMAGE = re.compile(
+    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|(?P<path>(?:\\\S|[^\\<>\s])+))(?:\s+"[^"]*")?\s*\)'
+    r"""|<img\b[^>]*?\ssrc\s*=\s*(?P<quote>["'])[^"'\s>]+(?P=quote)[^>]*>""",
+    re.IGNORECASE,
 )
-NO_VISUAL_CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*no visible change", re.IGNORECASE | re.MULTILINE)
-PLANNING_FOLDERS = ("openspec", ".specify", ".kiro")
-FORBIDDEN_PATH_PATTERN = re.compile(rf"^({'|'.join(re.escape(folder) for folder in PLANNING_FOLDERS)})/")
-WINDOWS_CODE_PATTERN = re.compile(r"^\+.*(cfg\((all\()?windows|target_os\s*=\s*\"windows\")", re.MULTILINE)
-WINDOWS_PATH_PATTERN = re.compile(r"(^|/)(win32|windows)(/|_[a-z]+\.rs$)|_win(dows)?\.rs$")
-# "Not run: Windows" does not count: the line has to say where this build was tested.
-TESTED_EXAMPLE = "Tested: 0.9.0 on macOS"
-TESTED_ON_PATTERN = re.compile(
-    r"(?i)\btested:\s*(?:nightly|v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)\s+on\s+mac ?os\b"
-)
-# Open pull requests from before this instant keep the old Tests rule.
-TESTED_ON_SINCE = datetime(2026, 11, 30, tzinfo=timezone.utc)
-
-MIN_PROBLEM_CHARACTERS = 80
-MIN_REVIEW_LINES = 2
-REQUIRED_SECTIONS = ("Summary", "AI model", "Tests", "Review")
-SECTION_ALIASES = {"tests": ("test plan", "testing", "test")}
-
-LABEL_NEEDS_INFO = "status: needs info"
-LABEL_NEEDS_REVIEW = "status: needs review"
-STATUS_LABEL_PREFIX = "status: "
-EXEMPT_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-LABEL_ACCEPTED = "status: accepted"
-LABEL_NO_VISUAL = "gate: no visual"
-LABEL_SKIP = "gate: skip"
-
-COMMENT_MARKER = "<!-- pr-gate -->"
-GATE_WORKFLOW = "pr-gate.yml"
+NO_CHANGE = re.compile(r"[-*] +\[x\] +No visible change[\s:—–-].*\w", re.IGNORECASE)
+VENDOR = re.compile(r"\bvendor\b(?:/\S*)?", re.IGNORECASE)
 
 
-@dataclass
-class ChangedFile:
-    path: str
-    additions: int = 0
-    deletions: int = 0
-    patch: str = ""
+def balanced_path(path: str) -> bool:
+    depth = 0
+    for token in re.findall(r"\\.|[()]", path):
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            if not depth:
+                # The image ended before the rest of the line, e.g. two adjacent images.
+                return True
+            depth -= 1
+    return depth == 0
 
 
-@dataclass
-class PullRequest:
-    title: str
-    body: str
-    labels: list[str] = field(default_factory=list)
-    files: list[ChangedFile] = field(default_factory=list)
-    linked_issue_labels: dict[int, list[str]] = field(default_factory=dict)
-    created_at: str | None = None
-
-
-def strip_comments(text: str) -> str:
-    return re.sub(r"<!--.*?-->", "", text or "", flags=re.DOTALL)
-
-
-def parse_sections(body: str) -> dict[str, str]:
-    sections: dict[str, str] = {}
-    current_heading = None
-    current_lines: list[str] = []
-    for line in strip_comments(body).splitlines():
-        heading = re.match(r"^##\s+(.+?)\s*$", line)
-        if heading:
-            if current_heading is not None:
-                sections[current_heading] = "\n".join(current_lines).strip()
-            current_heading = heading.group(1).strip().lower()
-            current_lines = []
-        elif current_heading is not None:
-            current_lines.append(line)
-    if current_heading is not None:
-        sections[current_heading] = "\n".join(current_lines).strip()
-    return sections
-
-
-def find_section(sections: dict[str, str], name: str) -> str | None:
-    names = (name.lower(), *SECTION_ALIASES.get(name.lower(), ()))
-    for heading, content in sections.items():
-        if any(heading == wanted or heading.startswith(wanted + " ") or heading.startswith(wanted + ":") for wanted in names):
-            return content
-    return None
-
-
-def linked_issue_numbers(body: str) -> list[int]:
-    return sorted({int(number) for number in ISSUE_REFERENCE_PATTERN.findall(strip_comments(body))})
-
-
-def title_type(title: str) -> str:
-    return title.split("(", 1)[0].split(":", 1)[0].split("!", 1)[0].strip()
-
-
-def non_empty_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.strip()]
-
-
-def needs_tested_line(pull_request: PullRequest) -> bool:
-    """App and vendor diffs opened on or after TESTED_ON_SINCE name the version and OS."""
-    app_change = any(
-        path.startswith("crates/") or path.startswith("vendor/") for path in (changed.path for changed in pull_request.files)
-    )
-    if not app_change:
-        return False
-    if not pull_request.created_at:
+def has_evidence(lines: list[str]) -> bool:
+    if any(NO_CHANGE.match(line) for line in lines):
         return True
-    try:
-        opened = datetime.fromisoformat(pull_request.created_at.replace("Z", "+00:00"))
-    except ValueError:
-        return True
-    if opened.tzinfo is None:
-        opened = opened.replace(tzinfo=timezone.utc)
-    return opened >= TESTED_ON_SINCE
+    content = re.sub(r"`+[^`]*`+", "", "\n".join(lines))
+    for image in IMAGE.finditer(content):
+        start = content.rfind("\n", 0, image.start()) + 1
+        if not content.startswith(("    ", "\t"), start) and balanced_path(image["path"] or ""):
+            return True
+    return False
 
 
-def check(pull_request: PullRequest) -> list[str]:
-    """Returns one line per missing item, empty when the PR is ready for review."""
-    missing: list[str] = []
-    sections = parse_sections(pull_request.body)
-    issue_numbers = linked_issue_numbers(pull_request.body)
-    paths = [changed.path for changed in pull_request.files]
+def visible_lines(body: str):
+    fence = None
+    in_comment = False
+    for line in body.splitlines():
+        if fence:
+            if fence.fullmatch(line):
+                fence = None
+            continue
+        if in_comment:
+            _, end, line = line.partition("-->")
+            if not end:
+                continue
+            in_comment = False
+        if opening := re.match(r"( {0,3}(?:[-*+]|\d+[.)]) +)? {0,3}(`{3,}|~{3,})", line):
+            indent = " " * len(opening[1] or "")
+            marker = opening[2]
+            fence = re.compile(indent + r" {0,3}" + marker + marker[0] + r"*[ \t]*")
+            continue
+        line = re.sub(r"<!--.*?-->", "", line)
+        line, start, _ = line.partition("<!--")
+        in_comment = bool(start)
+        if line.strip():
+            yield line
 
-    if not TITLE_PATTERN.match(pull_request.title):
-        missing.append("**Title**: use `type(scope): message` from the user's view, e.g. `fix(chat): a sent image no longer blinks`.")
 
-    for name in REQUIRED_SECTIONS:
-        if not find_section(sections, name):
-            missing.append(f"**{name}**: the `## {name}` section is missing or empty.")
+def sections(body: str) -> dict[str, list[str]]:
+    result = {}
+    content = []
+    for line in visible_lines(body):
+        if heading := re.fullmatch(r" {0,3}(#{1,2})[ \t]+(.+?)\s*", line):
+            content = result.setdefault(heading[2].casefold(), []) if heading[1] == "##" else []
+        else:
+            content.append(line)
+    return result
 
-    if not issue_numbers:
-        problem = find_section(sections, "Problem") or ""
-        if len(problem) < MIN_PROBLEM_CHARACTERS:
-            missing.append(
-                "**Problem**: add a `## Problem` section: what is wrong or missing, when a user hits it "
-                "(steps or when/then) and what should happen instead. A fix needs no issue; "
-                "a linked issue (`Closes #123`) replaces this section."
-            )
 
-    if title_type(pull_request.title) == "feat":
-        accepted = any(LABEL_ACCEPTED in pull_request.linked_issue_labels.get(number, []) for number in issue_numbers)
-        if not accepted:
-            missing.append(
-                f"**Issue first**: this PR is a feature. Link an issue that a maintainer marked `{LABEL_ACCEPTED}`."
-            )
-
-    if any(UI_PATH_PATTERN.search(path) for path in paths) and LABEL_NO_VISUAL not in pull_request.labels:
-        screenshot = find_section(sections, "Screenshot") or ""
-        has_image = bool(IMAGE_PATTERN.search(strip_comments(pull_request.body)))
-        if not has_image and not NO_VISUAL_CHECKBOX_PATTERN.search(screenshot):
-            missing.append(
-                "**Screenshot**: the change touches UI code. Add a shot of the changed area taken with `--demo` data, "
-                "or tick `No visible change` and say why."
-            )
-
-    tests = find_section(sections, "Tests") or ""
-    if tests and needs_tested_line(pull_request) and not TESTED_ON_PATTERN.search(tests):
+def check(body: str, paths: list[str]) -> list[str]:
+    fields = sections(body)
+    missing = []
+    for name in ("Summary", "AI model", "Tests"):
+        if not fields.get(name.casefold()):
+            missing.append(f"**{name}** — fill in `## {name}`.")
+    reviews = {
+        entry[1].casefold()
+        for line in fields.get("review", [])
+        if (entry := re.fullmatch(r"(?:[-*+]|\d+[.)])\s+(\S.*?)\s*", line))
+    }
+    if len(reviews) < 2:
         missing.append(
-            f"**Tests**: name the server version tested on macOS, for example `{TESTED_EXAMPLE}`."
+            "**Review** — list two independent reviews as separate top-level bullets "
+            "in `## Review`. Indent findings."
         )
-    touches_windows = any(WINDOWS_CODE_PATTERN.search(changed.patch) or WINDOWS_PATH_PATTERN.search(changed.path) for changed in pull_request.files)
-    if tests and touches_windows and "windows" not in tests.lower():
-        missing.append("**Tests**: the change touches Windows-only code. Say whether you built and ran it on Windows.")
-
-    review = find_section(sections, "Review") or ""
-    if review and len(non_empty_lines(review)) < MIN_REVIEW_LINES:
-        missing.append("**Review**: list at least two independent reviews of the diff and what happened to each finding (AGENTS.md).")
-
-    forbidden = sorted({path.split("/", 1)[0] for path in paths if FORBIDDEN_PATH_PATTERN.match(path)})
-    if forbidden:
-        missing.append(f"**Scope**: remove planning folders from the PR: {', '.join(f'`{name}/`' for name in forbidden)}.")
-
-    if any(path.startswith("vendor/") for path in paths) and "vendor" not in strip_comments(pull_request.body).lower():
-        missing.append("**Scope**: the PR changes `vendor/`. Say in the summary why the fix belongs in the fork.")
-
+    if any(re.fullmatch(r"macos/[^/]+\.swift", path) for path in paths):
+        if not has_evidence(fields.get("screenshot", [])):
+            missing.append(
+                "**Screenshot** — embed a demo image in `## Screenshot` or write "
+                "`- [x] No visible change` with a reason on the same line."
+            )
+    for folder in ("openspec/", ".specify/", ".kiro/"):
+        if any(path.startswith(folder) for path in paths):
+            missing.append(f"**Scope** — remove `{folder}` from the diff.")
+    if any(path.startswith("vendor/") for path in paths):
+        remainder, references = VENDOR.subn("", " ".join(fields.get("summary", [])))
+        if not references or not re.search(r"\w", remainder):
+            missing.append("**Scope** — explain why `vendor/` changed in `## Summary`.")
     return missing
 
 
-def render_comment(missing: list[str]) -> str:
-    if not missing:
-        return f"{COMMENT_MARKER}\n**PR gate: ready for review.** Thanks, a maintainer will take a look."
-    items = "\n".join(f"- [ ] {item}" for item in missing)
-    return (
-        f"{COMMENT_MARKER}\n**PR gate: not ready for review yet.** Please add:\n\n{items}\n\n"
-        "Edit the description or push, and this comment updates itself. When everything is there, mark the PR "
-        "ready for review. The rules are in CONTRIBUTING.md under \"When a PR is ready for review\". "
-        f"A PR that stays `{LABEL_NEEDS_INFO}` for 14 days is closed; it can be reopened any time."
-    )
+def get_json(url: str):
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    if token := os.environ.get("GITHUB_TOKEN"):
+        request.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
 
 
-class GitHub:
-    def __init__(self, repository: str, token: str):
-        self.base_url = f"https://api.github.com/repos/{repository}"
-        self.token = token
-
-    def request(self, method: str, url: str, payload=None) -> Any:
-        full_url = url if url.startswith("https://") else self.base_url + url
-        data = json.dumps(payload).encode() if payload is not None else None
-        request = urllib.request.Request(full_url, data=data, method=method)
-        if self.token:
-            request.add_header("Authorization", f"Bearer {self.token}")
-        request.add_header("Accept", "application/vnd.github+json")
-        request.add_header("X-GitHub-Api-Version", "2022-11-28")
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(request) as response:
-                    content = response.read()
-                    return json.loads(content) if content else None
-            except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == 2:
-                    raise
-            time.sleep(2 * (attempt + 1))
-
-    def paged(self, url: str) -> list:
-        results, page = [], 1
-        while True:
-            separator = "&" if "?" in url else "?"
-            batch = self.request("GET", f"{url}{separator}per_page=100&page={page}")
-            results.extend(batch)
-            if len(batch) < 100:
-                return results
-            page += 1
+class DiffError(Exception):
+    """A fixed diagnostic safe for the public job summary."""
 
 
-def load_pull_request(github: GitHub, number: int) -> tuple[dict, PullRequest]:
-    raw = github.request("GET", f"/pulls/{number}")
-    files = [
-        ChangedFile(item["filename"], item.get("additions", 0), item.get("deletions", 0), item.get("patch", ""))
-        for item in github.paged(f"/pulls/{number}/files")
-    ]
-    body = raw.get("body") or ""
-    issue_labels: dict[int, list[str]] = {}
-    for issue_number in linked_issue_numbers(body):
-        try:
-            issue = github.request("GET", f"/issues/{issue_number}")
-            issue_labels[issue_number] = [label["name"] for label in issue.get("labels", [])]
-        except urllib.error.HTTPError:
-            issue_labels[issue_number] = []
-    labels = [label["name"] for label in raw.get("labels", [])]
-    return raw, PullRequest(raw["title"], body, labels, files, issue_labels, raw.get("created_at"))
+def changed_paths(url: str, count: int) -> list[str]:
+    if type(count) is not int or count < 0:
+        raise ValueError("Invalid file count")
+    if count > 3000:
+        raise DiffError("Split the diff to fit GitHub's 3,000-file API limit.")
+    paths = []
+    filenames = set()
+    for offset in range(0, count, 100):
+        page = get_json(f"{url}/files?per_page=100&page={offset // 100 + 1}")
+        if not isinstance(page, list) or len(page) != min(100, count - offset):
+            raise DiffError("The file list is incomplete. Check API access and retry.")
+        for file in page:
+            filename = file["filename"]
+            if filename in filenames:
+                raise DiffError("GitHub repeated a file. Retry against the latest revision.")
+            filenames.add(filename)
+            paths.append(filename)
+            if file.get("status") == "renamed" or "previous_filename" in file:
+                paths.append(file["previous_filename"])
+    if not all(isinstance(path, str) and path for path in paths):
+        raise ValueError("Invalid path")
+    return paths
 
 
-def is_exempt(raw: dict, labels: list[str]) -> bool:
-    return LABEL_SKIP in labels or raw["user"]["type"] == "Bot" or raw.get("author_association") in EXEMPT_ASSOCIATIONS
+def validate(url: str, expected_head: str | None) -> list[str]:
+    before = get_json(url)
+    if expected_head and before["head"]["sha"] != expected_head:
+        raise DiffError("The PR has new commits. Check the run for the latest revision.")
+    paths = changed_paths(url, before["changed_files"])
+    # Edits may arrive while paging through the diff. Use the latest body for this revision.
+    current = get_json(url)
+    if (before["changed_files"] != current["changed_files"]
+            or any(before[side]["sha"] != current[side]["sha"] for side in ("base", "head"))):
+        raise DiffError("The diff changed during validation. Check the run for the latest revision.")
+    body = current["body"]
+    return check("" if body is None else body, paths)
 
 
-def upsert_comment(github: GitHub, number: int, text: str) -> None:
-    for comment in github.paged(f"/issues/{number}/comments"):
-        if COMMENT_MARKER in (comment.get("body") or "") and comment["user"]["type"] == "Bot":
-            if comment["body"] != text:
-                github.request("PATCH", f"/issues/comments/{comment['id']}", {"body": text})
-            return
-    github.request("POST", f"/issues/{number}/comments", {"body": text})
-
-
-def add_label(github: GitHub, number: int, labels: list[str], name: str) -> None:
-    if name not in labels:
-        github.request("POST", f"/issues/{number}/labels", {"labels": [name]})
-
-
-def remove_label(github: GitHub, number: int, labels: list[str], name: str) -> None:
-    if name not in labels:
-        return
-    try:
-        github.request("DELETE", f"/issues/{number}/labels/{urllib.parse.quote(name)}")
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
-
-
-def update_labels(github: GitHub, number: int, labels: list[str], ready: bool) -> None:
-    """Sets only the gate's own labels (needs info, needs review); the maintainers' status labels stay as they are."""
-    if not ready:
-        remove_label(github, number, labels, LABEL_NEEDS_REVIEW)
-        add_label(github, number, labels, LABEL_NEEDS_INFO)
-        return
-    remove_label(github, number, labels, LABEL_NEEDS_INFO)
-    if not any(label.startswith(STATUS_LABEL_PREFIX) and label != LABEL_NEEDS_INFO for label in labels):
-        add_label(github, number, labels, LABEL_NEEDS_REVIEW)
-
-
-def convert_to_draft(github: GitHub, node_id: str) -> None:
-    query = "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { clientMutationId } }"
-    try:
-        github.request("POST", "https://api.github.com/graphql", {"query": query, "variables": {"id": node_id}})
-    except urllib.error.HTTPError as error:
-        print(f"::warning::could not convert to draft: {error}")
-
-
-def run_gate(github: GitHub, number: int, enforce: bool) -> bool:
-    raw, pull_request = load_pull_request(github, number)
-    if raw["state"] != "open":
-        return True
-    if is_exempt(raw, pull_request.labels):
-        print(f"#{number}: exempt")
-        return True
-    is_draft = bool(raw.get("draft"))
-    if is_draft and enforce and LABEL_NEEDS_INFO not in pull_request.labels:
-        print(f"#{number}: draft, gate runs when it is marked ready for review")
-        return True
-    missing = check(pull_request)
-    upsert_comment(github, number, render_comment(missing))
-    update_labels(github, number, pull_request.labels, ready=not missing)
-    if missing and enforce and not is_draft:
-        convert_to_draft(github, raw["node_id"])
-    print(f"#{number}: {'ready' if not missing else 'missing ' + str(len(missing))}")
-    for item in missing:
-        print(f"  - {item}")
-    return is_draft or not missing
-
-
-def rerun_failed_gate(github: GitHub, raw: dict) -> None:
-    """A sweep or an issue label passes the PR, but the red check sits on the head commit's own run: run that again."""
-    sha = urllib.parse.quote(raw["head"]["sha"])
-    runs = github.request("GET", f"/actions/workflows/{GATE_WORKFLOW}/runs?head_sha={sha}&event=pull_request_target&per_page=20")
-    latest = max((runs or {}).get("workflow_runs", []), key=lambda run: run["created_at"], default=None)
-    if latest and latest.get("conclusion") == "failure":
-        github.request("POST", f"/actions/runs/{latest['id']}/rerun")
-        print(f"#{raw['number']}: re-ran the failed gate run {latest['id']}")
-
-
-def dry_run(github: GitHub, number: int) -> int:
-    _, pull_request = load_pull_request(github, number)
-    missing = check(pull_request)
-    if not missing:
-        print(f"#{number}: ready for review")
-        return 0
-    print(f"#{number}: not ready, missing:")
-    for item in missing:
-        print(f"- {item.replace('**', '')}")
-    return 1
-
-
-def main() -> int:
-    github = GitHub(REPOSITORY, os.environ.get("GITHUB_TOKEN", ""))
-    if len(sys.argv) > 1:
-        number_argument = re.search(r"(\d+)$", sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--dry-run" else None
-        if not number_argument:
-            print("usage: python3 .github/scripts/pr_gate.py --dry-run <PR number or URL>", file=sys.stderr)
-            return 2
-        return dry_run(github, int(number_argument.group(1)))
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        print("Writes to GitHub only run in CI. Locally use --dry-run <PR number>.", file=sys.stderr)
+def main(args: list[str]) -> int:
+    repository = os.environ.get("GITHUB_REPOSITORY", "kijewskimateusz/rusty-teams-mcp")
+    if len(args) == 2 and args[0] == "--dry-run":
+        number = args[1].removeprefix(f"https://github.com/{repository}/pull/").rstrip("/")
+        expected_head = None
+    elif not args:
+        number = os.environ.get("PR_NUMBER", "")
+        expected_head = os.environ.get("PR_HEAD_SHA")
+    else:
+        number = ""
+    if not re.fullmatch(r"[1-9][0-9]*", number):
+        print("Usage: python3 .github/scripts/pr_gate.py --dry-run <PR number or URL>")
         return 2
-    number = os.environ.get("PR_NUMBER", "").strip()
-    if number:
-        return 0 if run_gate(github, int(number), enforce=True) else 1
-    issue = os.environ.get("ISSUE_NUMBER", "").strip()
-    failed = []
-    for raw in github.paged("/pulls?state=open"):
-        if issue and int(issue) not in linked_issue_numbers(raw.get("body") or ""):
-            continue
-        try:
-            if run_gate(github, raw["number"], enforce=False):
-                rerun_failed_gate(github, raw)
-        except urllib.error.HTTPError as error:
-            print(f"::warning::#{raw['number']}: {error}")
-            failed.append(raw["number"])
-    return 1 if failed else 0
+    try:
+        missing = validate(f"https://api.github.com/repos/{repository}/pulls/{number}", expected_head)
+    except (DiffError, HTTPException, OSError, ValueError, TypeError, KeyError) as error:
+        print(f"## #{number} — could not validate the current PR\n")
+        missing = [str(error) if isinstance(error, DiffError) else "Check GitHub API access and retry the file lookup."]
+        status = 2
+    else:
+        if not missing:
+            print(f"## #{number} — ready for review")
+            return 0
+        print(f"## #{number} — description needs work\n")
+        status = 1
+    for item in missing:
+        print(f"- {item}")
+        if not args and os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::error title=PR validation::{item}", file=sys.stderr)
+    if status == 1:
+        print("\nEdit the description or update the diff to refresh PR validation.")
+    return status
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

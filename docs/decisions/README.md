@@ -87,9 +87,12 @@ from GitHub Actions to a local Mac.
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
-| [0067](0067-portable-ci.md) | Proposed for this fork — Require portable checks on Ubuntu and run native tests locally |
+| [0067](0067-portable-ci.md) | Superseded by [0071](0071-pr-checks.md) — Require portable checks on Ubuntu and run native tests locally |
 | [0068](0068-local-release.md) | Proposed for this fork — Publish from a local Apple Silicon Mac with one command |
 | [0069](0069-release-dmg.md) | Proposed for this fork — Distribute the app and bundled server in one disk image |
 | [0070](0070-nightly-installation.md) | Proposed for this fork — Install nightly builds separately from numbered releases |
+| [0071](0071-pr-checks.md) | Proposed for this fork — Require separate results for code and pull request validation |
+| [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
+| [0073](0073-local-issue-guidance.md) | Proposed for this fork — Guide issue linking in the pull request workflow |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

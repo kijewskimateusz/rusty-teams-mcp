@@ -42,8 +42,19 @@ case "$1" in
         fi
         ;;
     formatting)
-        cargo fmt -p mcp -p teams-mcp --check
+        packages=$(cargo metadata --locked --offline --format-version 1 --no-deps |
+            python3 -c 'import json, sys
+for package in json.load(sys.stdin)["packages"]:
+    print(package["name"])')
+        format_args=()
+        while IFS= read -r package; do
+            format_args+=(-p "$package")
+        done <<< "$packages"
+        cargo fmt "${format_args[@]}" --check
         python3 -B "$root/scripts/check-dependencies.py"
         ;;
-    *) echo "Expected rust, security, integration or formatting" >&2; exit 2 ;;
+    clippy)
+        cargo clippy --locked --offline --workspace --all-targets --all-features
+        ;;
+    *) echo "Expected rust, security, integration, formatting or clippy" >&2; exit 2 ;;
 esac

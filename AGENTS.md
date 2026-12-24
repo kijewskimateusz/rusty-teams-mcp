@@ -14,7 +14,7 @@ To restore the local skills from `skills-lock.json` in a fresh checkout, run `np
 These project rules override the defaults in `.agents/skills/`. Pass the relevant rules to every reviewer and subagent. When a skill calls another skill and your agent has no Skill tool, read and follow `.agents/skills/<name>/SKILL.md`.
 
 - Use the shared [glossary](GLOSSARY.md) and [domain guide](docs/agents/domain.md). For `grill-with-docs`, `domain-modeling` and architecture work, record decisions only in `docs/decisions/`. Mark replaced records as superseded and link to their successors. Never delete them or create `docs/adr/`.
-- Use [GitHub Issues for this fork](docs/agents/issue-tracker.md). The tracker is already configured. Only a maintainer can accept a feature.
+- Use [GitHub Issues for this fork](docs/agents/issue-tracker.md). The tracker is already configured. Before implementing a feature, verify that a maintainer applied `status: accepted` to its issue. Never grant that label yourself.
 - For `diagnosing-bugs` and `tdd`, use synthetic fixtures. Never request, capture or replay a real account's traffic, HAR, logs or screenshots, even with secrets redacted. The stdio demo is read-only. Test writes with `cargo test --locked -p teams-mcp --lib browser_session::changes::`.
 - For `code-review` before a PR leaves draft, use the [review rules below](#before-the-pr-leaves-draft) and the [tracker guide](docs/agents/issue-tracker.md#review). Both reviewers must examine the committed diff even when there is no spec.
 
@@ -26,11 +26,12 @@ These project rules override the defaults in `.agents/skills/`. Pass the relevan
 | Format | `cargo fmt -p <package>`, never `cargo fmt --all` |
 | Test a changed module | `cargo test --locked -p <package> <module>`. Use the name from the crate manifest. The package for `crates/core` is `teams-core`. |
 | Native workspace checks | `task test` with Task 3.48+ and cached dependencies. Add `TAG=nightly` for the separate installation |
-| Portable Rust checks on Ubuntu | `scripts/test-portable.sh <rust\|security\|integration\|formatting>` after [staging and fetching dependencies](CONTRIBUTING.md#portable-checks) |
+| Portable Rust checks on Ubuntu | `scripts/test-portable.sh <rust\|security\|integration\|formatting\|clippy>` after [staging and fetching dependencies](CONTRIBUTING.md#portable-checks) |
+| Test PR validation and CI reporting | `python3 -B -m unittest discover -s .github/scripts` and `actionlint` |
 | Test release automation offline | `python3 -B -m unittest discover -s scripts` with Task 3.48+ |
 | Validate a native package | `task build REF=<commit>` for a commit. For local edits, run `task package` |
 
-The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). GitHub Actions runs seven portable suites on Ubuntu. The Linux server executable is for tests only. `Required CI` covers portable checks. Record native verification separately for the tested commit.
+The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). GitHub Actions runs nine required suites on Ubuntu. The Linux server executable is for tests only. `Required CI` covers portable checks. Record native verification separately for the tested commit.
 
 ## Rules
 
@@ -55,16 +56,34 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 
 ## Before the PR leaves draft
 
-Do this without being asked, before you mark the PR ready for review. Leave it a draft until every item below is in the description. The PR template's HTML comments do not count: a section that is only a comment is empty. The PR gate check enforces the same list (CONTRIBUTING.md, "When a PR is ready for review"). `gate: no visual` and `gate: skip` are for maintainers only.
+Do this without being asked. Keep the PR in draft until the checklist is complete.
+Use the [template](.github/pull_request_template.md) and [contribution rules](CONTRIBUTING.md#when-a-pr-is-ready-for-review).
+HTML hints do not count as content.
 
-The body has `## Summary`, `## AI model`, `## Tests` and `## Review`, plus `## Problem` when item 2 applies and `## Screenshot` when item 4 applies.
-
-1. Commit, run `git fetch origin`, and get at least two independent reviews of `git diff origin/main...HEAD`. A reviewer must not have written the change: a fresh agent session, a subagent, or a review command such as `/code-review` or `/review` (on Copilot, a Copilot code review on the draft PR counts as one). Fix or answer every valid finding. In `## Review`, write one line per review (what ran it), then one line per finding: fixed, or not fixed and why.
-2. No `Closes` / `Fixes` / `Resolves` plus `#n` or an issue URL on this repo: write `## Problem` (at least 80 characters). Say what is wrong or missing, when a user hits it (steps or when/then), and what should happen instead. Write `Closes #123` only when that issue exists.
-3. A `feat` PR needs an issue labelled `status: accepted`. A maintainer sets that label. Do not add it yourself. Without it, do not mark the PR ready: say so.
-4. A change under `crates/app/src/views/`, `settings/`, `components/`, `widgets/`, a `crates/app/src/*_view.rs` file, or `locales/` needs a screenshot in the body, taken with synthetic demo data. No visible change: tick `- [x] No visible change` and say why. Never a real account.
-5. In `## Tests`, say what ran and what did not. A change under `crates/` or `vendor/` names the app version and the OS where you tested (`Tested: 0.9.0 on macOS`). If the diff touches Windows-only code, say whether you built it on Windows. A bug report names the same version and OS where it happens.
-6. Scope: no planning folders in the diff (`openspec/`, `.specify/`, `.kiro/`). A `vendor/` change says why in the summary.
-7. At most 5 open PRs, drafts included.
-8. Title: `type(scope): message`. Type is one of `feat fix perf refactor docs test chore ci build`, the scope is lowercase, no emoji. Write it from the user's view. It becomes the release note line.
-9. Run `python3 .github/scripts/pr_gate.py --dry-run <PR number>`. It must print "ready for review". Only then mark the PR ready.
+1. Commit, run `git fetch origin` and get two independent reviews of the same
+   `git diff origin/main...HEAD`. Use reviewers who did not write the change,
+   such as fresh agent sessions, subagents or independent review commands.
+   Both reviewers must check changes to CI or validation rules. In `## Review`,
+   use one top-level bullet per review. Identify the reviewer and indent
+   findings under it. Record the fix or explain why you left each finding open.
+2. In `## Summary`, describe the problem and change. For existing issues in
+   this fork, use `Closes #123` only for completed work targeting `main`,
+   `Part of #124` for partial work and `Refs #125` for context. Verify feature
+   acceptance, closing links and commit messages using the [tracker guide](docs/agents/issue-tracker.md#review).
+3. In `## AI model`, name the tool and model, or write `None`. In `## Tests`,
+   list checks run and omitted. Give the app version, macOS version and SHA
+   for native results, or say you did not run native checks.
+4. Production `macos/*.swift` changes need `## Screenshot`. Embed a synthetic
+   demo image or write `- [x] No visible change` with a reason on the same line.
+   Check other files for visible changes too. Never use a real account.
+5. Keep `openspec/`, `.specify/` and `.kiro/` out of the diff. Explain any
+   `vendor/` change in the summary as well as in the commit body.
+6. Count drafts toward the limit of five open PRs. Use Conventional Commits
+   with optional lowercase scope for commits and PR titles, for example
+   `fix: preserve message order` or `fix(chat): preserve message order`.
+   Write PR titles from the user's perspective for release notes.
+7. Run `python3 .github/scripts/pr_gate.py --dry-run <PR number>`. It must
+   report `ready for review`. The read-only `PR validation` check covers
+   description structure and paths. Reviewers verify the content, issue links,
+   titles and review independence. See [missing checks](CONTRIBUTING.md#missing-checks)
+   if a run never starts.
