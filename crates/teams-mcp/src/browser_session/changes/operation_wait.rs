@@ -3,6 +3,69 @@ use super::*;
 use crate::PermissionChange;
 
 #[tokio::test(start_paused = true)]
+async fn stalled_verification_at_review_expiry_only_times_out_the_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let client = connect(&server).await;
+    let pending = server.submit(write("unsent", "Review")).await.unwrap();
+    let id = &pending["operation_id"];
+    tokio::time::advance(Duration::from_secs(298)).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let start = tokio::time::Instant::now();
+    let result = call(
+        &client,
+        "get_operation",
+        json!({"operation_id":id,"wait_seconds":30}),
+    )
+    .await;
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    assert_eq!(
+        result,
+        json!({"code":"request_timeout","reason":"wait_timeout","session_lost":false})
+    );
+    hold.notify_one();
+    assert_eq!(
+        call(&client, "get_operation", json!({"operation_id":id})).await["state"],
+        "expired"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unverified_rejection_cannot_extend_automatic_waiting_past_ten_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let client = connect(&server).await;
+    let pending = server.submit(write("rejected", "Review")).await.unwrap();
+    let id = &pending["operation_id"];
+    let preview = server.review().unwrap().unwrap();
+    decide(&server, &preview, false).await.unwrap();
+    tokio::time::advance(Duration::from_secs(599)).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let start = tokio::time::Instant::now();
+    let wait = json!({"operation_id":id,"wait_seconds":2});
+    let result = call(&client, "get_operation", wait.clone()).await;
+    assert_eq!(
+        result,
+        json!({"code":"request_timeout","reason":"confirmation_timeout","session_lost":false})
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    hold.notify_one();
+    assert_eq!(call(&client, "get_operation", wait).await, result);
+    assert_eq!(
+        call(&client, "get_operation", json!({"operation_id":id})).await["state"],
+        "rejected"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn approval_in_the_last_second_cannot_extend_a_queued_send() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -218,7 +281,18 @@ async fn timed_lookup_waits_for_a_change_without_blocking_approval_or_plain_look
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let client = connect(&server).await;
-    let pending = server.submit(write("timed", "Review")).await.unwrap();
+    let info = client.peer_info().unwrap();
+    let guidance = info.instructions.as_deref().unwrap();
+    assert!(guidance.contains("tell the user once"));
+    assert!(guidance.contains("Continue dependent work only after succeeded"));
+    let pending = call(
+        &client,
+        "write_message",
+        json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"timed"}),
+    )
+    .await;
+    assert_eq!(pending["next_action"], "wait_for_owner_approval");
+    assert!(pending["message_id"].is_null());
     let id = &pending["operation_id"];
     let status = |seconds: u64| {
         call(
@@ -244,6 +318,7 @@ async fn timed_lookup_waits_for_a_change_without_blocking_approval_or_plain_look
         call(&client, "get_operation", json!({"operation_id":id})).await,
         pending
     );
+    assert!(fake.sent().is_empty());
     let preview = server.review().unwrap().unwrap();
     let (result, decision) = tokio::join!(&mut wait, decide(&server, &preview, true));
     assert_eq!(decision.unwrap()["state"], "succeeded");
@@ -254,7 +329,16 @@ async fn timed_lookup_waits_for_a_change_without_blocking_approval_or_plain_look
         ),
         "{result}"
     );
-    assert_eq!(status(30).await["state"], "succeeded");
+    let confirmed = status(30).await;
+    assert_eq!(confirmed["state"], "succeeded");
+    assert_eq!(confirmed["operation_id"], *id);
     assert!(start.elapsed() < Duration::from_secs(5));
+    let message = call(
+        &client,
+        "get_message",
+        json!({"conversation_id":CHAT,"message_id":confirmed["message_id"]}),
+    )
+    .await;
+    assert_eq!(message["message"]["text"], "Review");
     assert_eq!(fake.sent().len(), 1);
 }

@@ -67,7 +67,7 @@ pub struct Record {
     pub created_at: DateTime<Utc>,
     pub deadline: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirmation_deadline: Option<DateTime<Utc>>,
+    confirmation_deadline: Option<DateTime<Utc>>,
     expires: DateTime<Utc>,
     pub client_id: String,
     pub error: Option<Failure>,
@@ -79,6 +79,18 @@ pub struct Record {
 }
 
 impl Record {
+    pub(super) fn automatic_wait_deadline(&self) -> Option<DateTime<Utc>> {
+        if self.scope.permission != Permission::Send {
+            return None;
+        }
+        // Even a rejection or expiry needs verification before it can be disclosed.
+        // Without a dispatch time, use the outer limit from message creation.
+        Some(
+            self.confirmation_deadline
+                .unwrap_or(self.created_at + MESSAGE_REVIEW + MESSAGE_CONFIRMATION),
+        )
+    }
+
     pub fn view(&self) -> Value {
         let c = &self.receipt;
         let mut data = json!({

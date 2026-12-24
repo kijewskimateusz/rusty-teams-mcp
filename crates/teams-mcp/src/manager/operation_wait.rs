@@ -35,20 +35,17 @@ impl Manager {
             )
         };
         let reviewing = matches!(initial.state, State::PendingReview | State::Queued);
-        let phase_end = initial
-            .confirmation_deadline
-            .or_else(|| reviewing.then_some(initial.deadline))
-            .map(|deadline| Instant::now() + (deadline - now).to_std().unwrap_or_default());
+        let phase_end = if reviewing {
+            Some(initial.deadline)
+        } else {
+            initial.automatic_wait_deadline()
+        }
+        .map(|deadline| Instant::now() + (deadline - now).to_std().unwrap_or_default());
         let end = phase_end.map_or(call_end, |deadline| deadline.min(call_end));
-        let timeout_reason = |latest: &super::journal::Record| {
-            // Dispatch can start while verification is waiting for the tab.
-            if phase_end == Some(end)
-                && latest.confirmation_deadline == initial.confirmation_deadline
-            {
-                CallReason::ConfirmationTimeout
-            } else {
-                CallReason::WaitTimeout
-            }
+        let timeout_reason = if !reviewing && phase_end == Some(end) {
+            CallReason::ConfirmationTimeout
+        } else {
+            CallReason::WaitTimeout
         };
         let current = || {
             let mut local = self.local.lock().unwrap();
@@ -87,12 +84,12 @@ impl Manager {
             // timeout_at polls its future once even if the deadline has passed.
             // A late waiter must not start a fresh browser verification.
             if Instant::now() >= end {
-                return Err(timed_out(timeout_reason(&item)));
+                return Err(timed_out(timeout_reason));
             }
             let lookup = self.lookup(Lookup::Operation(id.to_owned()));
             let result = timeout_at(end, lookup).await;
             let latest = current()?;
-            result.map_err(|_| timed_out(timeout_reason(&latest)))??;
+            result.map_err(|_| timed_out(timeout_reason))??;
             if !waiting || latest.state != initial.state {
                 return Ok(latest.view());
             }

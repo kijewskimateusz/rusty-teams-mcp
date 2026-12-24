@@ -1,4 +1,4 @@
-use super::client::{call, connect};
+use super::client::{answer, call, connect, start_call};
 use super::*;
 use crate::PermissionChange;
 
@@ -99,6 +99,45 @@ async fn only_a_local_block_on_a_readable_target_explains_the_missing_proposal()
     assert!(failed.get("reason").is_none());
     assert!(failed["operation_id"].is_string());
     assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn submission_denial_depends_on_continuous_access_during_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    let client = connect(&server).await;
+    for lose_read in [true, false] {
+        grant(&server, Some(CHAT), &[Send], false).await;
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+        let pending = start_call(
+            &client,
+            "write_message",
+            json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"interrupted"}),
+        )
+        .await;
+        fake.until(|script| script.hold_identity.is_none()).await;
+        for scope in [Access::None, Access::Selected([CHAT.into()].into())] {
+            let mut change = PermissionChange::default();
+            if lose_read {
+                change.chats = Some(scope);
+            } else {
+                change.send_chats = Some(scope);
+            }
+            edit(&server, change);
+        }
+        hold.notify_one();
+        let expected = if lose_read {
+            json!({"code":"access_denied","session_lost":false})
+        } else {
+            json!({"code":"access_denied","session_lost":false,"reason":"sending_not_allowed",
+                "operation_created":false,"next_action":"check_send_permissions"})
+        };
+        assert_eq!(answer(pending).await, expected);
+        assert!(server.review().unwrap().is_none());
+        assert!(fake.sent().is_empty());
+    }
 }
 
 #[tokio::test]

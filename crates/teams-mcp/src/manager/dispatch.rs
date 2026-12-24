@@ -30,9 +30,9 @@ fn submission_error(code: Failure, scope: &Scope, settings: &Settings) -> CallEr
 }
 
 impl Local {
-    fn check_scope(&self, scope: &Scope) -> Result<()> {
+    fn check_scope(&self, scope: &Scope, settings: &Settings) -> Result<()> {
         self.authorize(&Read::Me)?;
-        scope.authorize(&self.settings)?;
+        scope.authorize(settings)?;
         if let Some(source) = &scope.forward_source {
             for msg in &source.message_ids {
                 let root = source
@@ -135,8 +135,9 @@ impl Manager {
         let mut stage = Stage::Verification;
         let mut reason = None;
         let mut check_submission = |local: &Local| {
-            local.check_scope(&scope).inspect_err(|&code| {
-                reason = submission_error(code, &scope, &local.settings).reason;
+            let continuous = access.lock().unwrap();
+            local.check_scope(&scope, &continuous).inspect_err(|&code| {
+                reason = submission_error(code, &scope, &continuous).reason;
             })
         };
         let reserve = async {
@@ -267,7 +268,7 @@ impl Manager {
             if job.record.state != State::Queued {
                 return Ok(job.record.view());
             }
-            if let Err(err) = local.check_scope(&item.scope) {
+            if let Err(err) = local.check_scope(&item.scope, &local.settings) {
                 local
                     .queue
                     .finish_pending(&item.operation_id, State::Expired, Some(err))?;
@@ -295,7 +296,7 @@ impl Manager {
             }
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
-            local.check_scope(&item.scope)?;
+            local.check_scope(&item.scope, &local.settings)?;
             if !local
                 .queue
                 .pending

@@ -609,10 +609,12 @@ returns `request_timeout` with a `reason` and no operation data.
 | `wait_timeout` | Check the same ID again. The current call ran out of time. |
 | `confirmation_timeout` | Stop waiting and explain that delivery is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
 
-Once sending starts, all clients share **five minutes** to confirm the
-outcome, at most ten minutes from creation. A timeout or cancelled wait
-leaves the write alone. Never resend automatically. Continue tasks that
-depend on the send only after `succeeded`.
+If verification stalls when review expires, `wait_timeout` lets the client
+check the same ID again. Once sending starts, all clients share **five
+minutes** to confirm the outcome. Automatic waiting always ends within
+ten minutes of creation, even if the server cannot verify a rejection or
+expiry. A timeout or cancelled wait leaves the write alone. Never resend
+automatically. Continue tasks that depend on the send only after `succeeded`.
 
 Revoking an unsent operation invalidates its approval immediately, even if
 the journal cannot record the change. If you still have access, `get_operation`
