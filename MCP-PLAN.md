@@ -318,12 +318,13 @@ korzysta z weryfikacji sesji i wspólnej kolejki [Write Approvals](crates/teams-
 wprowadzonych w [PR #25](https://github.com/kijewskimateusz/rusty-teams-mcp/pull/25).
 Wybór źródła danych wyjaśnia [ADR 0076](docs/decisions/0076-menu-bar-readiness.md).
 
-**Wypełnione dymki oznaczają gotowość** (`active`). Serwer stdio lub HTTP
+**Wypełnione dymki oznaczają gotowość**. Serwer stdio lub HTTP
 działa i potwierdził bieżącą sesję Teams. Ograniczona dostępność jednej
 funkcji nie zmienia tego stanu, jeśli sesja pozostaje zweryfikowana.
 Klient nie musi być podłączony. W pozostałych przypadkach ikona pokazuje
-kontur (`inactive`). Właściciel może otworzyć panel, żeby osobno sprawdzić
-stan serwera i sesji Teams.
+kontur. Podpowiedź i VoiceOver informują, czy serwer jest zatrzymany lub
+sesja wymaga uwagi. Panel pokazuje stan sesji Teams. Osobna karta
+**MCP Server** pojawia się, gdy serwer działa lub sesja jest zweryfikowana.
 
 **Kropka w prawym górnym rogu oznacza, że co najmniej jedna operacja czeka na decyzję.**
 Liczą się wszystkie rodzaje zapisów ze wszystkich klientów tej instalacji.

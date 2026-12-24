@@ -155,8 +155,9 @@ See the [HTTP guide](crates/teams-mcp/README.md#streamable-http) for connection 
 
 Filled bubbles mean the server is running with a verified Teams session.
 A dot means a request is waiting in **Write Approvals**. If the bubbles
-are outlined, open the [menu](crates/teams-mcp/README.md#menu-bar) to
-check the server and session. A crescent identifies Nightly.
+are outlined, hover over the icon for the reason or open the
+[menu](crates/teams-mcp/README.md#menu-bar) to check your Teams session.
+A crescent identifies Nightly.
 
 <img src="macos/Tests/menu-indicator-demo.png" alt="Standard and Nightly icons with outlined or filled bubbles and a dot for pending reviews, on light and dark backgrounds" width="624">
 

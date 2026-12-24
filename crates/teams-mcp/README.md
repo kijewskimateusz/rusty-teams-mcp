@@ -109,8 +109,10 @@ speech bubble identifies **Teams MCP Nightly**. Each menu bar icon shows
 the readiness and pending requests of its own installation.
 
 - **Filled bubbles** mean the server is running with a verified Teams
-  session. An outline means readiness is unconfirmed. Click the icon to
-  check the server and session separately.
+  session. An outline means readiness is unconfirmed. The tooltip and
+  VoiceOver tell you if the server is stopped or the session needs attention.
+  Open the panel for Teams session details. The **MCP Server** card appears
+  when the server is running or the session is verified.
 - **A dot at the top right** means a write needs your [approval](#review-a-write).
   Check **Write Approvals**, hover over the icon or use VoiceOver for the
   number of pending requests across all clients. If you see a dot next to
