@@ -253,6 +253,8 @@ final class MessageReviewPage: ObservableObject {
         do {
             let receipt = try await model.decide(message, approve: approve)
             outcome = receipt.state.explanation
+        } catch HelperError.decisionNotSubmitted {
+            outcome = "Decision not submitted. Review the request again."
         } catch {
             outcome = approve ? DecisionResult.State.unknown.explanation :
                 "Couldn’t confirm your decision. Check the pending requests again."

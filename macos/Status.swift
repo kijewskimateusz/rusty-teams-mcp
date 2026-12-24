@@ -58,7 +58,7 @@ struct SessionStatus: Decodable, Equatable {
     }
 }
 
-enum HelperError: Error { case portInUse, invalidToken }
+enum HelperError: Error { case portInUse, invalidToken, decisionNotSubmitted }
 
 /// A helper runs only for a local snapshot or an explicit owner action.
 @MainActor
@@ -318,12 +318,13 @@ final class MenuModel: ObservableObject {
     }
 
     func decide(_ message: MessagePreview, approve: Bool) async throws -> DecisionResult {
-        guard canReview else { throw CocoaError(.fileReadUnknown) }
+        guard canReview else { throw HelperError.decisionNotSubmitted }
         busy = .decision
         defer { busy = nil }
         await refreshTask?.value
-        guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
-        let input = try message.decision(approve: approve)
+        guard !stopping, current.isReady, let input = try? message.decision(approve: approve) else {
+            throw HelperError.decisionNotSubmitted
+        }
         // Approval leaves the queue before Teams returns a delivery result.
         let data = try? await requestWhilePolling([Action.decision.rawValue], input)
         await loadStatus()

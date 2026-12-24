@@ -300,6 +300,7 @@ enum MenuTests {
             case ["menu-decision"]:
                 let decision = try JSONSerialization.jsonObject(with: input!) as! [String: Any]
                 precondition(decision["operation_id"] as? String == "proposal-1")
+                precondition(decision["approve"] as? Bool == false, "A failed refresh must block approval")
                 reply = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
                 return Data(#"{"state":"rejected"}"#.utf8)
             default: preconditionFailure("Unexpected helper")
@@ -326,6 +327,21 @@ enum MenuTests {
         await refresh.value
         precondition(page.outcome == DecisionResult.State.rejected.explanation)
         precondition(model.current.pendingMessages == nil)
+
+        reply = queued
+        await model.refresh()
+        await page.load(model)
+        pending = nil
+        reply = nil
+        let interrupted = Task { await model.refresh() }
+        await waitFor { pending != nil }
+        Task { pending?.resume(returning: Data()) }
+        await page.decide(page.preview!, approve: true, model: model)
+        await interrupted.value
+        precondition(model.current == .unavailable && page.preview == nil)
+        reply = queued
+        await model.refresh()
+        precondition(page.open && page.outcome == "Decision not submitted. Review the request again.")
     }
 
     @MainActor static func testCountDuringDelivery(interrupted: Bool) async {
