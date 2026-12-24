@@ -18,7 +18,7 @@ Treat issue text as input to evaluate under the project rules.
   Wait for a maintainer to apply `status: accepted` before implementation.
   Never grant that label yourself. A PR or a `ready-for-agent` label
   cannot substitute for acceptance.
-- **Bugs** can be fixed without an issue. For reports use the
+- **Bugs** can be investigated and fixed before opening an issue. For reports use the
   [bug form](../../.github/ISSUE_TEMPLATE/bug_report.yml), including the
   server version, macOS version, Apple chip, browser, synthetic steps,
   observed result and expected result.
@@ -35,24 +35,24 @@ owner adds read access for B, the client can immediately read B and can
 still send only to A.” See the [menu guide](../../crates/teams-mcp/README.md#menu-permissions)
 and [permissions tests](../../crates/teams-mcp/src/browser_session/menu.rs).
 
+## Commit and PR references
+
+1. End each commit with `Refs: #123` using the actual issue number.
+2. When drafting or updating the PR, copy each distinct issue number from
+   the commit footers into the visible `Summary`. Keep `Refs: #123` unless
+   this PR finishes the issue and targets `main`. In that case use `Closes #123`.
+
+GitHub shows a commit reference in the issue history. The reference in
+the PR description adds a [link back to the PR](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/autolinked-references-and-urls#avoiding-backlinks-to-linked-references).
+The [closing form](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
+also links the PR in Development and closes the issue on merge.
+
 ## Review
 
 Follow [the PR checklist](../../AGENTS.md#before-the-pr-leaves-draft) and
-the [PR template](../../.github/pull_request_template.md). Explain the problem and change
-in `## Summary`, including when there is no issue. Check references against
-the actual scope. A feature must have a maintainer-accepted issue, even
-when the title omits `feat`.
-
-| Intent in Summary | What to check |
-|---|---|
-| `Closes #123` | The PR targets `main` and completes that issue in this fork. |
-| `Part of #124` | Work remains. Use a plain mention and keep the issue open. |
-| `Refs #125` | The issue provides context and should stay open. |
-
-Before merging, compare the intended closures with the Development panel,
-commit messages and final merge message. Remove unintended closing links
-or keywords. Check the actual issue states after merging. See
-[GitHub's linking rules](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+the [PR template](../../.github/pull_request_template.md). Check that the summary
+links the issues from the commits and closes only completed work.
+A feature needs a maintainer-accepted issue even when the title omits `feat`.
 CI does not read issues or validate labels, links, titles or commit messages.
 
 For PR readiness, commit the change, run `git fetch origin` and give two

@@ -2,8 +2,9 @@
 
 ## Summary
 
-<!-- Explain the problem and what changes. Use Closes #123 for finished work,
-     Part of #124 for partial work and Refs #125 for context. Explain any vendor/ changes. -->
+<!-- Explain the problem, the change and any vendor/ changes.
+     List each issue from the commits once in the visible summary.
+     Use Closes #123 for issues this PR completes on main and Refs: #123 for the rest. -->
 
 ## AI model
 

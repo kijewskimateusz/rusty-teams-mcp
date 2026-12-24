@@ -21,7 +21,7 @@ zamknął #23 przez `Closes #23`.
 
 Uzgodnienia zawężają pierwotne kryteria #27. [ADR 0071](docs/decisions/0071-pr-checks.md)
 określa wymagane wyniki i ochronę gałęzi. Autor i recenzenci sprawdzają
-tytuł, [akceptację funkcji i powiązania](docs/decisions/0073-local-issue-guidance.md).
+tytuł, akceptację funkcji i [powiązania ze zgłoszeniami](docs/decisions/0077-commit-and-pr-references.md).
 Audyt zależności na tym etapie ma charakter informacyjny.
 
 ## Kryteria odbioru
@@ -33,7 +33,7 @@ Audyt zależności na tym etapie ma charakter informacyjny.
 | PR3 | Zmień wyłącznie opis, a następnie tytuł PR. Popraw opis dwukrotnie w krótkim odstępie. | Obowiązuje wynik dla ostatniego opisu. Tytuł nie wpływa na ocenę. Identyfikatory przebiegów testów kodu i audytu pozostają te same. |
 | PR4 | Zmień `macos/Panel.swift`. Sprawdź brak obrazu, samą nazwę pliku, obraz z danymi demo oraz zaznaczoną opcję bez uzasadnienia i z nim. Powtórz zmianę wyłącznie w `macos/Tests/`. | Dla kodu aplikacji przechodzi obraz w `Screenshot` lub zaznaczona opcja z uzasadnieniem. Same testy nie wymagają tej sekcji. |
 | PR5 | Dodaj plik do zakazanego katalogu. Osobno zmień `vendor/` bez wyjaśnienia. | Każdy przypadek daje wskazówkę, co poprawić. Awaria odczytu listy plików daje błąd techniczny. |
-| PR6 | Przygotuj PR kończący jedno zadanie, realizujący część drugiego i przywołujący trzecie. Sprawdź też PR bez zgłoszenia. | Recenzent rozpoznaje intencję w `Summary`. Po scaleniu do `main` zamyka się tylko ukończone zadanie. Brak odwołania nie powoduje błędu CI. |
+| PR6 | Przygotuj PR do `main` z dwoma commitami do #123 i jednym do #124. PR kończy tylko #123. | W `Summary` widać po jednym wpisie `Closes #123` i `Refs: #124`. Po scaleniu zamyka się tylko #123. CI nie sprawdza powiązań. |
 | PR7 | Zasymuluj kolejkę, błąd, anulowanie, pominięcie i brak wyniku obowiązkowego zadania. Podmień jedno zadanie na inne przy tej samej liczbie sukcesów. | Tylko sukces wszystkich wymaganych zadań dla tej samej rewizji daje zielone `Required CI`. Pozostałe zestawy mogą dokończyć pracę. |
 | PR8 | W testowej kopii wprowadź osobno błąd formatowania, błąd Clippy, ostrzeżenie Clippy i błąd w dodatkowym workflow wykrywany przez actionlint. | Błędy blokują scalenie. Samo ostrzeżenie pozostaje widoczne i nie blokuje. |
 | PR9 | Zasymuluj czysty audyt, znane podatności oraz niedostępną bazę. | Trzy rozróżnialne komunikaty. Żaden wynik audytu nie zmienia `Required CI`. |
@@ -101,7 +101,7 @@ None
 ```
 
 - `Summary`, `AI model`, `Tests` i `Review` muszą zawierać treść.
-  `None` oznacza pracę bez AI. Bez zgłoszenia autor opisuje problem
+  `None` oznacza pracę bez AI. Autor opisuje problem i zmianę
   w podsumowaniu. Nie ma osobnej sekcji `Problem`, progu 80 znaków
   ani obowiązkowej sekcji `Issues`.
 - `Review` zawiera co najmniej dwie odrębne pozycje. Uwagi i sposób
@@ -127,18 +127,11 @@ zakresem dla tytułów PR i commitów. Obowiązują [zasady recenzji](docs/agent
 i ograniczenie liczby otwartych PR-ów. Walidator nie ocenia tych deklaracji
 ani niezależności recenzentów.
 
-| Intencja w `Summary` | Przykład | Oczekiwany skutek scalenia do `main` |
-|---|---|---|
-| Ukończenie zadania | `Closes #123` | GitHub zamyka zgłoszenie. |
-| Część zadania | `Part of #124` | Zgłoszenie pozostaje otwarte. |
-| Kontekst | `Refs #125` | Stan zgłoszenia pozostaje bez zmian. |
-
-Przed scaleniem porównaj zakres pracy z treścią zgłoszenia i panelem
-Development. Sprawdź też komunikaty commitów oraz ostateczny komunikat
-scalenia. [GitHub może zamknąć zgłoszenie przez słowo kluczowe w commicie](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
-albo ręczne powiązanie. Dla pracy częściowej wystarczy zwykła wzmianka.
-Po scaleniu sprawdź rzeczywisty stan zgłoszeń. CI nie pobiera ich etykiet,
-nie porównuje list i nie zmienia stanu zgłoszeń.
+W stopce każdego commita wpisz `Refs: #123` z właściwym numerem zgłoszenia.
+Przy tworzeniu i aktualizacji PR-a przenieś każdy numer raz do `Summary`.
+Zachowaj `Refs: #123`, a dla zadań, które ten PR kończy na `main`, użyj
+`Closes #123`. GitHub pokaże wzmiankę w historii zgłoszenia i powiąże
+PR w sekcji Development ze zgłoszeniami do zamknięcia.
 
 ### Wyniki kodu i audytu
 

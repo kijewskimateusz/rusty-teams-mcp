@@ -35,6 +35,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 
 ## Rules
 
+- End each commit with `Refs: #123` using the actual GitHub issue number. Reserve closing keywords for the PR description.
 - No data from a real Teams account in code, tests, logs or screenshots. Use `--demo`.
 - Testing on a real account follows the table in `GUARDRAILS.md`: nothing to other people without the account owner's yes, clean up afterwards.
 - Teams behaviour you copy needs a source. `docs/research/` is local and may be missing. Name the source in the PR (Teams docs, a screenshot, the web client). If you have none, ask in the issue.
@@ -66,10 +67,10 @@ HTML hints do not count as content.
    Both reviewers must check changes to CI or validation rules. In `## Review`,
    use one top-level bullet per review. Identify the reviewer and indent
    findings under it. Record the fix or explain why you left each finding open.
-2. In `## Summary`, describe the problem and change. For existing issues in
-   this fork, use `Closes #123` only for completed work targeting `main`,
-   `Part of #124` for partial work and `Refs #125` for context. Verify feature
-   acceptance, closing links and commit messages using the [tracker guide](docs/agents/issue-tracker.md#review).
+2. When creating or updating a PR, describe the problem and change in
+   `## Summary`. Copy each distinct issue from the commit footers into
+   the visible summary as `Refs: #123`. Use `Closes #123` only if the PR
+   targets `main` and completes that issue. See the [tracker guide](docs/agents/issue-tracker.md#review).
 3. In `## AI model`, name the tool and model, or write `None`. In `## Tests`,
    list checks run and omitted. Give the app version, macOS version and SHA
    for native results, or say you did not run native checks.
