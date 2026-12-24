@@ -126,7 +126,7 @@ final class Helper {
             process.waitUntilExit()
             return data
         }
-        // A local probe can run while a decision is waiting for delivery.
+        // A local status check can run while an owner action waits on Teams.
         if command == "menu-status" { probe = process }
         else { running = (process, task) }
         defer {
@@ -158,7 +158,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var current = SessionStatus.unavailable
     @Published private(set) var busy: Action?
     @Published private var refreshTask: Task<Void, Never>?
-    private var awaitingDelivery = false
+    private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
     @Published private(set) var portInUse: UInt16?
@@ -180,7 +180,7 @@ final class MenuModel: ObservableObject {
     }
 
     func refresh() async {
-        guard busy == nil || awaitingDelivery, !stopping else { return }
+        guard busy == nil || pollingDuringAction, !stopping else { return }
         // A quick reopen can coincide with a user-initiated refresh.
         if let refreshTask {
             await refreshTask.value
@@ -192,6 +192,18 @@ final class MenuModel: ObservableObject {
         }
         refreshTask = task
         await task.value
+    }
+
+    private func requestWhilePolling(_ arguments: [String], _ input: Data?) async throws -> Data {
+        // Keep the queue visible during slow calls to Teams. Finish any older
+        // read before the action publishes its final status.
+        pollingDuringAction = true
+        let result: Result<Data, Error>
+        do { result = .success(try await request(arguments, input)) }
+        catch { result = .failure(error) }
+        pollingDuringAction = false
+        await refreshTask?.value
+        return try result.get()
     }
 
     private func loadStatus() async {
@@ -233,10 +245,14 @@ final class MenuModel: ObservableObject {
         defer { busy = nil }
         let succeeded: Bool
         do {
-            if (action == .login || action == .verify) && current.server == .inactive && current.ownerOnly != true {
-                _ = try await request(["menu-setup"], nil)
+            if action == .login || action == .verify {
+                if current.server == .inactive && current.ownerOnly != true {
+                    _ = try await request(["menu-setup"], nil)
+                }
+                _ = try await requestWhilePolling(arguments, nil)
+            } else {
+                _ = try await request(arguments, nil)
             }
-            _ = try await request(arguments, nil)
             succeeded = true
         } catch HelperError.portInUse {
             portInUse = port
@@ -277,8 +293,9 @@ final class MenuModel: ObservableObject {
         var input = ["directory": directory.rawValue, "revision": revision]
         input["cursor"] = cursor
         let data: Data
-        do { data = try await request(["menu-directory"], JSONEncoder().encode(input)) }
+        do { data = try await requestWhilePolling(["menu-directory"], JSONEncoder().encode(input)) }
         catch { await loadStatus(); throw error }
+        guard !stopping, current.canEdit else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(ConversationBatch.self, from: data)
     }
 
@@ -308,10 +325,7 @@ final class MenuModel: ObservableObject {
         guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
         let input = try message.decision(approve: approve)
         // Approval leaves the queue before Teams returns a delivery result.
-        awaitingDelivery = approve
-        let data = try? await request([Action.decision.rawValue], input)
-        awaitingDelivery = false
-        await refreshTask?.value
+        let data = try? await requestWhilePolling([Action.decision.rawValue], input)
         await loadStatus()
         guard let data else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(DecisionResult.self, from: data)

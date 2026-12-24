@@ -22,14 +22,16 @@ struct Panel: View {
         .padding(.vertical, 14)
         .frame(width: 336)
         .disabled(model.stopping)
-        .onChange(of: model.current) { previous, snapshot in
-            setup.sync(from: previous, to: snapshot)
-            if !snapshot.canEdit {
-                permissions.lock()
-                review.close()
-            }
-        }
+        .onChange(of: model.current, statusChanged)
         .onDisappear { setup.reset() }
+    }
+
+    func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
+        setup.sync(from: previous, to: snapshot)
+        if !snapshot.canEdit {
+            permissions.lock()
+            review.lock(during: model.busy)
+        }
     }
 
     private var dashboard: some View {

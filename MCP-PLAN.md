@@ -377,8 +377,12 @@ liczba jest nieznana.
 
 Po błędzie aplikacja ponawia odczyt po 5 s przy zamkniętym panelu lub po 2 s
 przy otwartym. Równoczesne odświeżenia korzystają z jednego odczytu.
-Akcja właściciela czeka na jego wynik i po zmianie pobiera nowy stan. Zamknięcie
-panelu zmienia częstotliwość odczytów, a zakończenie aplikacji je zatrzymuje.
+Akcja właściciela czeka na jego wynik i po zmianie pobiera nowy stan.
+Odczyty trwają również podczas logowania, weryfikacji sesji, pobierania
+listy rozmów i oczekiwania na wynik decyzji. Jeśli w tym czasie aplikacja
+utraci dostęp do sesji, usuwa podgląd i dowód zatwierdzenia. Po odzyskaniu
+dostępu właściciel nadal może zobaczyć wynik decyzji w otwartym panelu.
+Zamknięcie panelu zmienia częstotliwość odczytów, a zakończenie aplikacji je zatrzymuje.
 Odczyt nie uruchamia serwera ani przeglądarki, nie łączy się z Microsoftem
 i nie pobiera podglądu. Po restarcie gotowość może potwierdzić **Check Session**
 lub dozwolone żądanie do Teams.

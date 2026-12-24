@@ -328,7 +328,7 @@ enum MenuTests {
         precondition(model.current.pendingMessages == nil)
     }
 
-    @MainActor static func testCountDuringDelivery() async {
+    @MainActor static func testCountDuringDelivery(interrupted: Bool) async {
         var delivery: CheckedContinuation<Data, Never>?
         var status = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8)
         let model = MenuModel { args, _ in
@@ -341,6 +341,14 @@ enum MenuTests {
         }
         await model.refresh()
         let page = MessageReviewPage()
+        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
+        func refresh(_ data: Data) async {
+            let previous = model.current
+            status = data
+            await model.refresh()
+            panel.statusChanged(from: previous, to: model.current)
+        }
         await page.load(model)
         let approval = Task { await page.decide(page.preview!, approve: true, model: model) }
         await waitFor { delivery != nil }
@@ -348,10 +356,53 @@ enum MenuTests {
         await model.prepareForDisplay()
         precondition(model.current.pendingMessages == nil && !model.canReview)
         precondition(page.outcome.isEmpty && page.preview != nil)
+        if interrupted {
+            await refresh(Data())
+            precondition(model.current == .unavailable && !model.canReview && page.preview == nil)
+            await refresh(queued)
+        }
         status = queued
-        delivery?.resume(returning: Data(#"{"state":"succeeded"}"#.utf8))
+        let result: DecisionResult.State = interrupted ? .unknown : .succeeded
+        delivery?.resume(returning: Data(#"{"state":"\#(result.rawValue)"}"#.utf8))
         await approval.value
-        precondition(model.current.pendingMessages == 2 && page.outcome == DecisionResult.State.succeeded.explanation)
+        precondition(model.current.pendingMessages == 2)
+        precondition(page.open && page.outcome == result.explanation, "The delivery result must stay visible")
+        page.close()
+        await page.load(model)
+        precondition(page.preview != nil)
+        await refresh(Data())
+        precondition(!page.open && page.preview == nil)
+    }
+
+    @MainActor static func testStatusDuringSlowActions() async throws {
+        for command in ["menu-verify", "menu-directory", "menu-login"] {
+            var pending: CheckedContinuation<Data, Never>?
+            var status = command == "menu-login"
+                ? Data(#"{"server":"active","state":"login_required"}"#.utf8) : queued
+            let model = MenuModel { args, _ in
+                if args == ["menu-status"] { return status }
+                precondition(args == [command])
+                return await withCheckedContinuation { pending = $0 }
+            }
+            await model.refresh()
+            let action = Task {
+                if command == "menu-directory" {
+                    _ = try await model.directory(.chats, revision: "demo", cursor: nil)
+                } else {
+                    await model.performAction(command == "menu-login" ? .login : .verify)
+                }
+            }
+            await waitFor { pending != nil }
+            status = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+            await model.prepareForDisplay()
+            precondition(model.current.isReady && model.current.pendingMessages == nil,
+                         "Opening the panel must refresh status during " + command)
+            precondition(model.busy != nil && !model.canReview)
+            status = queued
+            pending?.resume(returning: Data(#"{"items":[],"partial":false}"#.utf8))
+            try await action.value
+            if command != "menu-directory" { precondition(model.current.pendingMessages == 2) }
+        }
     }
 
     @MainActor static func testCountDuringClientSetup() async throws {
@@ -611,7 +662,9 @@ enum MenuTests {
         try await testLockAndRecovery()
         try await testPicker()
         try await testReviewDuringRefresh()
-        await testCountDuringDelivery()
+        await testCountDuringDelivery(interrupted: false)
+        await testCountDuringDelivery(interrupted: true)
+        try await testStatusDuringSlowActions()
         try await testCountDuringClientSetup()
         try await testReview()
         let active = Data(#"{"server":"active","state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8)
