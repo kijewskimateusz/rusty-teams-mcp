@@ -63,6 +63,13 @@ class DescriptionTests(unittest.TestCase):
             self.assertTrue(check(BODY + "## Screenshot\n" + sample, ["macos/Menu.swift"]))
             self.assertEqual(check(sample + BODY, []), [])
 
+    def test_parentheses_in_image_names_do_not_replace_the_closing_delimiter(self):
+        body = BODY + "## Screenshot\n"
+        for image in ("![demo](menu(1).png", "![demo](menu(1.png)", r"![demo](menu\)"):
+            self.assertTrue(check(body + image, ["macos/Menu.swift"]))
+        for image in (r"![demo](menu\(1\).png)", "![demo](menu(1).png)"):
+            self.assertEqual(check(body + image, ["macos/Menu.swift"]), [])
+
     def test_only_production_swift_needs_evidence_in_screenshot(self):
         self.assertEqual(check(BODY, ["macos/Tests/Panel.swift", "macos/Info.plist"]), [])
         paths = ["macos/Panel.swift"]

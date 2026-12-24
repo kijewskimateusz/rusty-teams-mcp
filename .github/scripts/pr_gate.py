@@ -8,12 +8,25 @@ import sys
 import urllib.request
 
 IMAGE = re.compile(
-    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|[^<>\s]+)(?:\s+"[^"]*")?\s*\)'
-    r"""|<img\b[^>]*?\ssrc\s*=\s*(["'])[^"'\s>]+\1[^>]*>""",
+    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|(?P<path>(?:\\\S|[^\\<>\s])+))(?:\s+"[^"]*")?\s*\)'
+    r"""|<img\b[^>]*?\ssrc\s*=\s*(?P<quote>["'])[^"'\s>]+(?P=quote)[^>]*>""",
     re.IGNORECASE,
 )
 NO_CHANGE = re.compile(r"[-*] +\[x\] +No visible change[\s:—–-].*\w", re.IGNORECASE)
 VENDOR = re.compile(r"\bvendor\b(?:/\S*)?", re.IGNORECASE)
+
+
+def balanced_path(path: str) -> bool:
+    depth = 0
+    for token in re.findall(r"\\.|[()]", path):
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            if not depth:
+                # The image ended before the rest of the line, e.g. two adjacent images.
+                return True
+            depth -= 1
+    return depth == 0
 
 
 def has_evidence(lines: list[str]) -> bool:
@@ -22,7 +35,7 @@ def has_evidence(lines: list[str]) -> bool:
     content = re.sub(r"`+[^`]*`+", "", "\n".join(lines))
     for image in IMAGE.finditer(content):
         start = content.rfind("\n", 0, image.start()) + 1
-        if not content.startswith(("    ", "\t"), start):
+        if not content.startswith(("    ", "\t"), start) and balanced_path(image["path"] or ""):
             return True
     return False
 
