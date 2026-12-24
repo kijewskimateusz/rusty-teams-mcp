@@ -8,33 +8,51 @@ import sys
 import urllib.request
 
 IMAGE = re.compile(
-    r'(?<!\\)!\[[^\]]*\]\(\s*(?:<[^<>]+>|[^()<>\s]+)(?:\s+"[^"]*")?\s*\)'
+    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|(?:[^()<>\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\s*\)'
     r"""|<img\b[^>]*?\ssrc\s*=\s*(["'])[^"'\s>]+\1[^>]*>""",
     re.IGNORECASE,
 )
 NO_CHANGE = re.compile(r"[-*] +\[x\] +No visible change[\s:—–-].*\w", re.IGNORECASE)
+VENDOR = re.compile(r"\bvendor\b(?:/\S*)?", re.IGNORECASE)
 
 
-def has_evidence(line: str) -> bool:
-    if line.startswith(("    ", "\t")):
-        return False
-    visible = re.sub(r"`+[^`]*`+", "", line)
-    return bool(IMAGE.search(visible) or NO_CHANGE.match(visible))
+def has_evidence(lines: list[str]) -> bool:
+    if any(NO_CHANGE.match(line) for line in lines):
+        return True
+    content = "\n".join(line for line in lines if not line.startswith(("    ", "\t")))
+    return bool(IMAGE.search(re.sub(r"`+[^`]*`+", "", content)))
+
+
+def visible_lines(body: str):
+    fence = None
+    in_comment = False
+    for line in body.splitlines():
+        if fence:
+            if fence.fullmatch(line):
+                fence = None
+            continue
+        if in_comment:
+            _, end, line = line.partition("-->")
+            if not end:
+                continue
+            in_comment = False
+        if opening := re.match(r" {0,3}(`{3,}|~{3,})", line):
+            fence = re.compile(r" {0,3}" + opening[1] + opening[1][0] + r"*[ \t]*")
+            continue
+        line = re.sub(r"<!--.*?-->", "", line)
+        line, start, _ = line.partition("<!--")
+        in_comment = bool(start)
+        if line.strip():
+            yield line
 
 
 def sections(body: str) -> dict[str, list[str]]:
     result = {}
     content = []
-    fence = None
-    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL).splitlines():
-        if fence:
-            if line.lstrip(" ").startswith(fence) and not line.strip().strip(fence[0]):
-                fence = None
-        elif opening := re.match(r" {0,3}(`{3,}|~{3,})", line):
-            fence = opening[1]
-        elif heading := re.fullmatch(r" {0,3}##[ \t]+(.+?)\s*", line):
-            content = result.setdefault(heading[1].casefold(), [])
-        elif line.strip():
+    for line in visible_lines(body):
+        if heading := re.fullmatch(r" {0,3}(#{1,2})[ \t]+(.+?)\s*", line):
+            content = result.setdefault(heading[2].casefold(), []) if heading[1] == "##" else []
+        else:
             content.append(line)
     return result
 
@@ -56,7 +74,7 @@ def check(body: str, paths: list[str]) -> list[str]:
             "in `## Review`. Indent findings."
         )
     if any(re.fullmatch(r"macos/[^/]+\.swift", path) for path in paths):
-        if not any(map(has_evidence, fields.get("screenshot", []))):
+        if not has_evidence(fields.get("screenshot", [])):
             missing.append(
                 "**Screenshot** — embed a demo image in `## Screenshot` or write "
                 "`- [x] No visible change` with a reason on the same line."
@@ -65,7 +83,8 @@ def check(body: str, paths: list[str]) -> list[str]:
         if any(path.startswith(folder) for path in paths):
             missing.append(f"**Scope** — remove `{folder}` from the diff.")
     if any(path.startswith("vendor/") for path in paths):
-        if "vendor" not in " ".join(fields.get("summary", [])).casefold():
+        remainder, references = VENDOR.subn("", " ".join(fields.get("summary", [])))
+        if not references or not re.search(r"\w", remainder):
             missing.append("**Scope** — explain why `vendor/` changed in `## Summary`.")
     return missing
 
@@ -137,16 +156,21 @@ def main(args: list[str]) -> int:
         missing = validate(f"https://api.github.com/repos/{repository}/pulls/{number}", expected_head)
     except (DiffError, HTTPException, OSError, ValueError, TypeError, KeyError) as error:
         print(f"## #{number} — could not validate the current PR\n")
-        print(error if isinstance(error, DiffError) else "Check GitHub API access and retry the file lookup.")
-        return 2
-    if missing:
+        missing = [str(error) if isinstance(error, DiffError) else "Check GitHub API access and retry the file lookup."]
+        status = 2
+    else:
+        if not missing:
+            print(f"## #{number} — ready for review")
+            return 0
         print(f"## #{number} — description needs work\n")
-        for item in missing:
-            print(f"- {item}")
+        status = 1
+    for item in missing:
+        print(f"- {item}")
+        if not args and os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::error title=PR validation::{item}", file=sys.stderr)
+    if status == 1:
         print("\nEdit the description or update the diff to refresh PR validation.")
-        return 1
-    print(f"## #{number} — ready for review")
-    return 0
+    return status
 
 
 if __name__ == "__main__":
