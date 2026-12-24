@@ -165,7 +165,38 @@ enum MenuTests {
         precondition(ConversationSelection.linkID("https://evil.example/l/chat/foo") == nil)
     }
 
+    static let unverifiedSignIn = Data(#"{"server":"active","state":"unverified","last_verified_at":1797424200}"#.utf8)
+    static let emptyQueue = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+    static let onePendingRequest = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8)
     static let queued = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":2,"last_verified_at":1797424200}"#.utf8)
+
+    @MainActor static func checkIcon(_ button: NSButton, ready: Bool, pending: Bool) {
+        let detail = button.toolTip ?? "Missing status tooltip"
+        guard let icon = button.image, icon.isTemplate else { preconditionFailure(detail) }
+
+        // Sample the template's opacity, independent of the menu bar tint.
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 22, pixelsHigh: 20,
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        icon.draw(in: NSRect(x: 0, y: 0, width: 22, height: 20))
+        NSGraphicsContext.restoreGraphicsState()
+        func ink(_ x: Int, _ y: Int) -> Bool {
+            bitmap.colorAt(x: x, y: y)!.alphaComponent > 0.5
+        }
+        precondition(ink(14, 11) == ready, "Front bubble fill — \(detail)")
+        precondition(ink(17, 3) == pending, "Pending dot — \(detail)")
+        if pending {
+            precondition(!ink(17, 8), "The dot needs a gap around it")
+        }
+        // Nightly reverses the rear bubble's tint inside the crescent.
+        #if NIGHTLY
+        precondition(ink(3, 6) != ready, "Nightly crescent — \(detail)")
+        #else
+        precondition(ink(3, 6) == ready, "Plain rear bubble — \(detail)")
+        #endif
+    }
 
     @MainActor static func testMenuIndicator() throws {
         let button = NSButton()
@@ -173,30 +204,7 @@ enum MenuTests {
             MenuIndicator(try SessionStatus.decode(input)).display(on: button)
             precondition(button.toolTip == "\(Installation.name) — \(detail)", detail)
             precondition(button.accessibilityLabel() == button.toolTip)
-            guard let icon = button.image, icon.isTemplate else { preconditionFailure(detail) }
-
-            // Sample the template's opacity, independent of the menu bar tint.
-            let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 22, pixelsHigh: 20,
-                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-            icon.draw(in: NSRect(x: 0, y: 0, width: 22, height: 20))
-            NSGraphicsContext.restoreGraphicsState()
-            func ink(_ x: Int, _ y: Int) -> Bool {
-                bitmap.colorAt(x: x, y: y)!.alphaComponent > 0.5
-            }
-            precondition(ink(14, 11) == ready, "Front bubble fill — \(detail)")
-            precondition(ink(17, 3) == pending, "Pending dot — \(detail)")
-            if pending {
-                precondition(!ink(17, 8), "The dot needs a gap around it")
-            }
-            // Nightly reverses the rear bubble's tint inside the crescent.
-            #if NIGHTLY
-            precondition(ink(3, 6) != ready, "Nightly crescent — \(detail)")
-            #else
-            precondition(ink(3, 6) == ready, "Plain rear bubble — \(detail)")
-            #endif
+            checkIcon(button, ready: ready, pending: pending)
         }
         try check(queued, ready: true, pending: true, "Ready, 2 pending requests")
         try check(Data(#"{"server":"unavailable"}"#.utf8),
@@ -205,14 +213,12 @@ enum MenuTests {
                   ready: false, pending: false, "Server stopped, no pending requests")
         try check(Data(#"{"server":"active","owner_only":true,"state":"ready","verified":true}"#.utf8),
                   ready: false, pending: false, "Server stopped, no pending requests")
-        try check(Data(#"{"server":"active","state":"unverified","last_verified_at":1797424200}"#.utf8),
-                  ready: false, pending: false, "Not ready, no pending requests. Choose Check Session.")
+        try check(unverifiedSignIn, ready: false, pending: false, "Not ready, no pending requests. Choose Check Session.")
         try check(Data(#"{"server":"active","state":"degraded","pending_messages":1}"#.utf8),
                   ready: false, pending: true, "Not ready, 1 pending request. Choose Check Session.")
         try check(Data(#"{"server":"active","state":"degraded","verified":true}"#.utf8),
                   ready: true, pending: false, "Ready, no pending requests")
-        try check(Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8),
-                  ready: true, pending: true, "Ready, 1 pending request")
+        try check(onePendingRequest, ready: true, pending: true, "Ready, 1 pending request")
     }
 
     @MainActor static func waitFor(_ condition: () -> Bool, line: UInt = #line) async {
@@ -230,8 +236,8 @@ enum MenuTests {
         let ticks = PassthroughSubject<Void, Never>()
         let stopped = Data(#"{"server":"inactive","state":"unverified"}"#.utf8)
         var reply = stopped
-        let model = MenuModel { args, input in
-            precondition(args == ["menu-status"] && input == nil)
+        let model = MenuModel { arguments, input in
+            precondition(arguments == ["menu-status"] && input == nil)
             return reply
         }
         let monitor = MenuStatusMonitor(model: model, button: button, workspace: workspace) { seconds in
@@ -239,16 +245,21 @@ enum MenuTests {
             return ticks.eraseToAnyPublisher()
         }
         await waitFor { interval == 15 && button.toolTip?.contains("Server stopped") == true }
-        reply = Data(#"{"server":"active","state":"unverified"}"#.utf8)
+        checkIcon(button, ready: false, pending: false)
+        reply = unverifiedSignIn
         ticks.send()
         await waitFor { interval == 5 && button.toolTip?.contains("Check Session") == true }
+        checkIcon(button, ready: false, pending: false)
+        precondition(!model.canReview)
         reply = queued
         workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
         await waitFor { button.toolTip?.contains("2 pending requests") == true }
+        checkIcon(button, ready: true, pending: true)
         precondition(interval == 5 && model.current.pendingMessages == 2)
-        reply = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8)
+        reply = onePendingRequest
         ticks.send()
         await waitFor { button.toolTip?.contains("1 pending request") == true }
+        checkIcon(button, ready: true, pending: true)
         monitor.panelOpen = true
         precondition(interval == 2 && model.current.pendingMessages == 1)
         reply = Data(#"{"server":"active","state":"identity_unverified","pending_messages":1}"#.utf8)
@@ -264,13 +275,15 @@ enum MenuTests {
         reply = Data("invalid".utf8)
         ticks.send()
         await waitFor { button.toolTip == "\(Installation.name) — Local status unavailable" }
+        checkIcon(button, ready: false, pending: false)
         precondition(model.current.pendingMessages == nil && interval == 5)
         reply = queued
         ticks.send()
         await waitFor { button.toolTip?.contains("2 pending requests") == true }
-        reply = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+        reply = emptyQueue
         ticks.send()
         await waitFor { button.toolTip == "\(Installation.name) — Ready, no pending requests" }
+        checkIcon(button, ready: true, pending: false)
         reply = stopped
         ticks.send()
         await waitFor { interval == 15 }
@@ -291,8 +304,8 @@ enum MenuTests {
     @MainActor static func testReviewDuringRefresh() async throws {
         var pending: CheckedContinuation<Data, Never>?
         var reply: Data? = queued
-        let model = MenuModel { args, input in
-            switch args {
+        let model = MenuModel { arguments, input in
+            switch arguments {
             case ["menu-status"]:
                 if let reply { return reply }
                 return await withCheckedContinuation { pending = $0 }
@@ -301,7 +314,7 @@ enum MenuTests {
                 let decision = try JSONSerialization.jsonObject(with: input!) as! [String: Any]
                 precondition(decision["operation_id"] as? String == "proposal-1")
                 precondition(decision["approve"] as? Bool == false, "A failed refresh must block approval")
-                reply = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+                reply = emptyQueue
                 return Data(#"{"state":"rejected"}"#.utf8)
             default: preconditionFailure("Unexpected helper")
             }
@@ -311,7 +324,7 @@ enum MenuTests {
         await page.load(model)
         let message = page.preview!
         page.expanded = true
-        reply = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8)
+        reply = onePendingRequest
         await model.refresh()
         precondition(page.preview?.operationId == "proposal-1" && page.expanded)
         reply = nil
@@ -346,9 +359,9 @@ enum MenuTests {
 
     @MainActor static func testCountDuringDelivery(interrupted: Bool) async {
         var delivery: CheckedContinuation<Data, Never>?
-        var status = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":1}"#.utf8)
-        let model = MenuModel { args, _ in
-            switch args {
+        var status = onePendingRequest
+        let model = MenuModel { arguments, _ in
+            switch arguments {
             case ["menu-status"]: return status
             case ["menu-review"]: return sampleMessage
             case ["menu-decision"]: return await withCheckedContinuation { delivery = $0 }
@@ -368,7 +381,7 @@ enum MenuTests {
         await page.load(model)
         let approval = Task { await page.decide(page.preview!, approve: true, model: model) }
         await waitFor { delivery != nil }
-        status = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+        status = emptyQueue
         await model.prepareForDisplay()
         precondition(model.current.pendingMessages == nil && !model.canReview)
         precondition(page.outcome.isEmpty && page.preview != nil)
@@ -395,9 +408,9 @@ enum MenuTests {
             var pending: CheckedContinuation<Data, Never>?
             var status = command == "menu-login"
                 ? Data(#"{"server":"active","state":"login_required"}"#.utf8) : queued
-            let model = MenuModel { args, _ in
-                if args == ["menu-status"] { return status }
-                precondition(args == [command])
+            let model = MenuModel { arguments, _ in
+                if arguments == ["menu-status"] { return status }
+                precondition(arguments == [command])
                 return await withCheckedContinuation { pending = $0 }
             }
             await model.refresh()
@@ -409,7 +422,7 @@ enum MenuTests {
                 }
             }
             await waitFor { pending != nil }
-            status = Data(#"{"server":"active","state":"ready","verified":true}"#.utf8)
+            status = emptyQueue
             await model.prepareForDisplay()
             precondition(model.current.isReady && model.current.pendingMessages == nil,
                          "Opening the panel must refresh status during " + command)
@@ -424,8 +437,8 @@ enum MenuTests {
     @MainActor static func testCountDuringClientSetup() async throws {
         let empty = Data(#"{"server":"active","state":"ready","verified":true,"http_port":40615}"#.utf8)
         var status = empty
-        let model = MenuModel { args, _ in
-            switch args {
+        let model = MenuModel { arguments, _ in
+            switch arguments {
             case ["menu-status"]: return status
             case ["menu-token", "--regenerate"]:
                 status = empty

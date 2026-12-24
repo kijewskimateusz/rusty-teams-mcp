@@ -238,29 +238,30 @@ async fn connect(
 #[tokio::test]
 async fn menu_status_counts_reviews_across_clients_until_approval_or_session_loss() {
     use crate::Permission::{React, Send};
-    let dir = tempfile::tempdir().unwrap();
+    let profile_directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
+    let manager = fake.writable(&profile_directory).await;
     changes::grant(&manager, Some(CHAT), &[Send, React], false).await;
     let (port, owner) = launch(&manager).await;
     let secret = token(&manager, false).await;
-    let mut one = connect(port, &secret).await;
-    let mut two = connect(port, &secret).await;
-    for (peer, tool, args) in [
+    let mut message_client = connect(port, &secret).await;
+    let mut reaction_client = connect(port, &secret).await;
+    for (peer, tool, arguments) in [
         (
-            &one,
+            &message_client,
             "write_message",
             json!({"conversation_id":CHAT,"text":"fixture","idempotency_key":"message"}),
         ),
         (
-            &two,
+            &reaction_client,
             "add_reaction",
             json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"}),
         ),
     ] {
         let reply = peer
             .call_tool(
-                CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone()),
+                CallToolRequestParams::new(tool)
+                    .with_arguments(arguments.as_object().unwrap().clone()),
             )
             .await
             .unwrap();
@@ -290,7 +291,7 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
         .unwrap()
         .answers
         .push_back(("/conversations?".into(), 503, json!({})));
-    let failed = one
+    let failed = message_client
         .call_tool(CallToolRequestParams::new("list_chats"))
         .await
         .unwrap();
@@ -342,8 +343,8 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
     assert_eq!(restored["verified"], true);
     assert!(restored.get("pending_messages").is_none());
     assert!(review().await.unwrap().is_none());
-    one.close().await.unwrap();
-    two.close().await.unwrap();
+    message_client.close().await.unwrap();
+    reaction_client.close().await.unwrap();
     owner.abort();
 }
 
