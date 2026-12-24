@@ -83,7 +83,7 @@ from GitHub Actions to a local Mac.
 | [0060](0060-menu-server-start.md) | Proposed for this fork — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Proposed for this fork — Offer Streamable HTTP on loopback |
 | [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
-| [0063](0063-menu-message-review.md) | Proposed for this fork — Review outgoing messages in the macOS menu |
+| [0063](0063-menu-message-review.md) | Superseded by [0075](0075-wait-for-operation.md) — Review outgoing messages in the macOS menu |
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
@@ -94,5 +94,7 @@ from GitHub Actions to a local Mac.
 | [0071](0071-pr-checks.md) | Proposed for this fork — Require separate results for code and pull request validation |
 | [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
 | [0073](0073-local-issue-guidance.md) | Proposed for this fork — Guide issue linking in the pull request workflow |
+| [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message |
+| [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

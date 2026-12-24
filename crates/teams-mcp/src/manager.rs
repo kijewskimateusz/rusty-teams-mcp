@@ -2,6 +2,7 @@ pub(crate) mod directory;
 mod dispatch;
 mod events;
 pub(crate) mod journal;
+mod operation_wait;
 pub(crate) mod permissions;
 pub(crate) use events::GapReason;
 pub use events::WaitForEvent;
@@ -165,6 +166,15 @@ impl Local {
             return Err(Failure::AccessDenied);
         }
         self.authorize(&Read::Me)
+    }
+
+    fn operation(&mut self, profile: &Profile, id: &str) -> Result<journal::Record> {
+        self.authorize(&Read::Me)?;
+        if !self.settings.can_write() {
+            return Err(Failure::AccessDenied);
+        }
+        self.queue.open(profile)?;
+        self.queue.get(&self.settings, id)
     }
 
     fn authorize(&self, read: &Read) -> Result<()> {
@@ -412,11 +422,22 @@ impl Manager {
         self.lookup(Lookup::Page(read)).await
     }
 
-    pub async fn call_operation(self: &Arc<Self>, id: &str) -> CallResult<Value> {
+    pub async fn call_operation(
+        self: &Arc<Self>,
+        id: &str,
+        wait_seconds: Option<u64>,
+    ) -> CallResult<Value> {
         if uuid::Uuid::parse_str(id).is_err() {
             return Err(Failure::InvalidRequest.into());
         }
-        self.lookup(Lookup::Operation(id.into())).await
+        match wait_seconds {
+            None => self.lookup(Lookup::Operation(id.into())).await,
+            Some(seconds @ 1..=30) => {
+                self.wait_for_operation(id, Duration::from_secs(seconds))
+                    .await
+            }
+            Some(_) => Err(Failure::InvalidRequest.into()),
+        }
     }
 
     async fn lookup(self: &Arc<Self>, read: Lookup) -> CallResult<Value> {
@@ -435,12 +456,7 @@ impl Manager {
                     }
                 }
                 Lookup::Operation(id) => {
-                    local.authorize(&Read::Me)?;
-                    if !local.settings.can_write() {
-                        return Err(Failure::AccessDenied.into());
-                    }
-                    local.queue.open(&self.profile)?;
-                    local.queue.get(&local.settings, id)?;
+                    local.operation(&self.profile, id)?;
                 }
             }
             let generation = local.generation.clone();
@@ -512,6 +528,7 @@ impl Manager {
         let mut continuous = settings;
         continuous.restrict_to(&access.lock().unwrap());
         page.restrict(&read, &continuous)?;
+        page.add_sending_policy(&read, &local.settings);
         let data = local.cache.finish(&read, page)?;
         local.verified();
         Ok(data)

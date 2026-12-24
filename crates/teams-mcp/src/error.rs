@@ -54,12 +54,21 @@ pub enum Failure {
     ProtocolError,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CallReason {
+    SendingNotAllowed,
+    WaitTimeout,
+    ConfirmationTimeout,
+}
+
 /// Captured while the request still owns the tab. Current status can already
 /// describe a different session when the client receives the response.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CallError {
     pub code: Failure,
     pub session_lost: bool,
+    pub reason: Option<CallReason>,
 }
 
 pub(crate) type CallResult<T> = std::result::Result<T, CallError>;
@@ -69,6 +78,7 @@ impl From<Failure> for CallError {
         Self {
             code,
             session_lost: false,
+            reason: None,
         }
     }
 }
@@ -78,6 +88,7 @@ impl CallError {
         Self {
             code,
             session_lost: true,
+            reason: None,
         }
     }
 }

@@ -1,9 +1,15 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-17
+superseded-by: 0075-wait-for-operation.md
 ---
 
 # ADR 0063 — Review outgoing messages in the macOS menu
+
+Superseded by [ADR 0075](0075-wait-for-operation.md), which keeps private
+menu review and shortens the deadline for message proposals. See the
+[menu permissions guide](../../crates/teams-mcp/README.md#menu-permissions)
+for current sending scopes and review settings.
 
 ## Context
 

@@ -15,6 +15,7 @@ same terms apply in the macOS menu and the MCP tools.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
 - **Sending scope** — The readable chats and channels where clients may publish. Forwarding, posting files and creating or updating scheduled messages each need an additional grant at the destination.
+- **Sending policy** — The **owner**'s current rule for a new chat message, channel post or reply in a readable **conversation**. Sending is blocked, requires individual **approval** or can proceed without it under the **global review exception**.
 - **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
 
 ### Conversations and activity
@@ -34,8 +35,10 @@ same terms apply in the macOS menu and the MCP tools.
 
 - **Operation** — One requested write tracked by the server, from proposal through outcome. The server assigns an operation ID for checking its status.
 - **Proposal** — The specific action, target, recipients and content presented to the **owner** for review.
-- **Pending review** (`pending_review`) — The state of an **operation** awaiting the owner's decision. Closing the preview leaves the proposal pending until a decision or expiry.
-- **Approval** — The owner's one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
+- **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview leaves the **proposal** pending until a decision or expiry.
+- **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
+- **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting in the queue. A write already in progress can finish later.
+- **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.
 - **Global review exception** — The verified owner's confirmed choice to skip individual approvals across clients for all current and future permitted writes. This choice grants no access.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.

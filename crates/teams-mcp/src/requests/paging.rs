@@ -136,6 +136,25 @@ pub struct Page {
 }
 
 impl Page {
+    // Read access is continuous, but the next send uses the current grants.
+    // Refresh buffered rows before counting their bytes against the page limit.
+    pub(crate) fn add_sending_policy(&mut self, read: &Read, current: &Settings) {
+        match read {
+            Read::Chats(_) | Read::Channels(_) => {
+                for row in self.state.pending.iter_mut().take(self.limit) {
+                    if let Some(id) = row["id"].as_str() {
+                        row["sending_policy"] = json!(current.sending_policy(id));
+                    }
+                }
+            }
+            Read::Conversation(input) => {
+                self.output["sending_policy"] =
+                    json!(current.sending_policy(&input.conversation_id));
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn restrict(&mut self, read: &Read, settings: &Settings) -> Result<()> {
         read.authorize(settings)?;
         let allowed = |id: &str| super::allowed(settings, id);
