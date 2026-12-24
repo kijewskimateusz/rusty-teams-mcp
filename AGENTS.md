@@ -25,11 +25,12 @@ These project rules override the defaults in `.agents/skills/`. Pass the relevan
 | Run with demo data | `cargo run --locked -p teams-mcp -- stdio --demo` |
 | Format | `cargo fmt -p <package>`, never `cargo fmt --all` |
 | Test a changed module | `cargo test --locked -p <package> <module>`. Use the name from the crate manifest. The package for `crates/core` is `teams-core`. |
-| Workspace and packaging checks | `scripts/test-teams-mcp.sh` with cached dependencies |
-| Test release automation offline | `python3 -B -m unittest discover -s scripts` |
-| Validate a native package | `cargo build --locked --release -p teams-mcp` followed by `python3 scripts/package-teams-mcp.py` |
+| Native workspace checks | `task test` with Task 3.48+ and cached dependencies. Add `TAG=nightly` for the separate installation |
+| Portable Rust checks on Ubuntu | `scripts/test-portable.sh <rust\|security\|integration\|formatting>` after [staging and fetching dependencies](CONTRIBUTING.md#portable-checks) |
+| Test release automation offline | `python3 -B -m unittest discover -s scripts` with Task 3.48+ |
+| Validate a native package | `task build REF=<commit>` for a commit. For local edits, run `task package` |
 
-The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). Server CI runs on `macos-15`.
+The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64-apple-darwin`). GitHub Actions runs seven portable suites on Ubuntu. The Linux server executable is for tests only. `Required CI` covers portable checks. Record native verification separately for the tested commit.
 
 ## Rules
 
@@ -49,7 +50,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 | Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |
 | Microsoft APIs | `crates/graph/src/`, `crates/chatsvc/src/` and `docs/research/internal-endpoints.md` |
 | Shared models, message processing and storage | `crates/core/src/` and `crates/store/src/` |
-| Packaging and release drafts | `scripts/package-teams-mcp.py`, `scripts/prepare_release.py`, `.github/workflows/build.yml` and `RELEASE-PLAN.md` |
+| CI and local releases | `.github/workflows/test.yml`, `Taskfile.yml`, `scripts/package-teams-mcp.py`, `scripts/prepare_release.py`, `CI-PLAN.md` and `RELEASE-PLAN.md` |
 
 ## Before the PR leaves draft
 

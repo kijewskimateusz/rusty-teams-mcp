@@ -46,52 +46,44 @@ requires **macOS 14 or later**. To sign in, install Chrome (default), Chromium,
 Edge or Brave in `/Applications` or `~/Applications`. Only use Teams MCP where
 your organization permits it.
 
-Open [GitHub Releases](https://github.com/kijewskimateusz/rusty-teams-mcp/releases)
-and expand **Assets** for the version you want. Choose **one** package and its
-matching `.sha256` file. GitHub's **Source code** archives require a build.
-
-- **0.9.0 pilot** uses stdio and terminal commands for permissions and approvals.
-- **0.10.0** adds [Streamable HTTP](#streamable-http) and
-  [menu controls](#manage-permissions) for permissions and approvals.
-- **0.11.0** lets you select individual chats and channels in the menu.
-
-The examples below use 0.11.0. You can also [build from source](#build-and-test-from-source).
-
 ### Menu bar app
 
-1. Download `Teams-MCP-<version>-macOS-arm64.zip` and its checksum. For the
-   [0.11.0 release](https://github.com/kijewskimateusz/rusty-teams-mcp/releases/tag/v0.11.0),
-   use the [app ZIP](https://github.com/kijewskimateusz/rusty-teams-mcp/releases/download/v0.11.0/Teams-MCP-0.11.0-macOS-arm64.zip)
-   and [SHA-256 file](https://github.com/kijewskimateusz/rusty-teams-mcp/releases/download/v0.11.0/Teams-MCP-0.11.0-macOS-arm64.zip.sha256).
-2. In Terminal, run the check in the folder containing both files. Replace
-   `0.11.0` with the version you downloaded.
+1. Open [GitHub Releases](https://github.com/kijewskimateusz/rusty-teams-mcp/releases).
+   Download the **DMG** under **Assets**. GitHub's source archives require a build.
+2. In the download folder, run the checksum command in the release notes.
+   Continue only if it reports `OK`.
+3. Quit the old app and stop its MCP clients before updating. Open the DMG,
+   drag **Teams MCP.app** into **Applications** and open the app. Look for
+   the speech bubbles in the menu bar.
 
-   ```sh
-   shasum -a 256 -c Teams-MCP-0.11.0-macOS-arm64.zip.sha256
-   ```
-
-3. If the check reports `OK`, open the ZIP in Finder, drag **Teams MCP.app**
-   into **Applications** and open it. Look for two speech bubbles in the menu
-   bar. The app includes the server.
+Older releases such as [0.11.0](https://github.com/kijewskimateusz/rusty-teams-mcp/releases/tag/v0.11.0)
+use archives. For those versions, download the app ZIP and its matching
+`.sha256` file, verify with `shasum -a 256 -c <checksum-file>` using the
+actual filename, then extract the ZIP.
 
 The app is signed ad hoc and lacks Apple notarization. If macOS displays a
 warning, see [Apple's guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
 ### Standalone command line
 
-Download `teams-mcp-<version>-aarch64-apple-darwin.tar.gz` and its checksum.
-This archive also includes the app, guide and license. Run these commands in
-the download folder with the version you chose.
+The app includes the full CLI. To use the commands in this guide in your
+current terminal, run
 
 ```sh
-version=0.11.0
-name="teams-mcp-$version-aarch64-apple-darwin"
-shasum -a 256 -c "$name.tar.gz.sha256" &&
-  tar -xzf "$name.tar.gz" &&
-  "./$name/teams-mcp" --version
+export PATH="/Applications/Teams MCP.app/Contents/MacOS:$PATH"
+teams-mcp --version
 ```
 
-Move the extracted `teams-mcp` executable to a directory on your `PATH`.
+If you previously installed the standalone archive, update each MCP client's
+command to use the executable inside the app. The offline guide and license
+are inside `Contents/Resources`.
+
+### Nightly builds
+
+**Teams MCP Nightly.app** can run alongside **Teams MCP.app**. Open the
+nightly app and sign in separately. It starts without grants and uses its
+own HTTP token and port `40616`. Later nightlies update this same installation.
+Use **Copy JSON** in each app to configure both `teams` and `teams-nightly`.
 
 ## Connect a client
 
@@ -252,28 +244,30 @@ teams-mcp --version
 ```
 
 To test and package the app and CLI from the repository root, install
-rustfmt, Bash, Node.js and Python 3.11+. The offline suite uses cached Cargo
-dependencies. Packaging uses Swift and the macOS SDK from the Command Line Tools.
+rustfmt, [Task](https://taskfile.dev/docs/installation) 3.48+ (`brew install go-task`),
+Node.js 22 and Python 3.11.4+. The offline suite uses cached Cargo dependencies.
+Packaging uses Swift and the macOS SDK from the Command Line Tools.
 
 ```sh
 cargo fetch --locked --target aarch64-apple-darwin
-./scripts/test-teams-mcp.sh
-cargo build --locked --release -p teams-mcp
-python3 scripts/package-teams-mcp.py
+task test
+task package
 ```
 
-The packager verifies the app and server and writes a `.tar.gz` and its SHA-256
-checksum to `dist/`. Open the archive in Finder and move **Teams MCP.app** to
-**Applications**, then [connect your client](#connect-a-client).
+The packager tests a copy of the app from the finished DMG, saves the
+image in `dist/` and prints its SHA-256. To test and build a clean copy of
+a committed revision in one command, run `task build REF=HEAD`. Add
+`TAG=nightly` for the separate nightly installation. See [Taskfile.yml](Taskfile.yml)
+for the commands behind each step.
 The [optional Teams Web check](crates/teams-mcp/README.md#optional-teams-web-read-check)
 requires an approved test account and runs separately.
 
 ## Releases
 
-Merges to `main` run [tests](.github/workflows/test.yml). Maintainers use
-[Prepare release](.github/workflows/build.yml) to preview or draft a release
-and publish it manually on GitHub. See the [release guide](RELEASE-PLAN.md),
-[roadmap](ROADMAP.md) and [contributing guidelines](CONTRIBUTING.md).
+Pull requests and merges to `main` run [seven portable checks](.github/workflows/test.yml)
+on Ubuntu. Maintainers [publish from a local Apple Silicon Mac](RELEASE-PLAN.md).
+Each new release requires native tests and verification of the uploaded DMG.
+See the [roadmap](ROADMAP.md) and [contributing guidelines](CONTRIBUTING.md).
 
 Based on [Rusty Teams](https://github.com/danieldaeschle/rusty-teams).
 Distributed under the [MIT license](LICENSE).

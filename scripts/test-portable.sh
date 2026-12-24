@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run one Ubuntu suite after cargo fetch --locked --target <host>.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "${2:-$root}"
+export CARGO_NET_OFFLINE=true
+export TEAMS_MCP_LINUX_TESTS=1
+
+case "$1" in
+    rust)
+        cargo test --locked --workspace --exclude teams-mcp --no-fail-fast
+        cargo test --locked -p teams-mcp --lib --bins -- --skip browser_session::
+        cargo test --locked -p teams-mcp --doc
+        ;;
+    security)
+        log=$(mktemp)
+        trap 'rm -f "$log"' EXIT
+        cargo test --locked -p teams-mcp --lib browser_session:: -- --format pretty | tee "$log"
+        # A renamed filter or ignored regression must not give a green empty run.
+        for test in revocation_blocks_an_in_flight_page_even_if_the_same_grant_is_restored \
+            history::server_search_filters_before_paging_and_distinguishes_failure_from_zero_hits \
+            history::a_denial_blocks_previously_cached_data_and_access_changes_erase_it \
+            changes::review_is_exactly_once_and_never_stores_bodies_or_keys \
+            changes::rejection_revocation_and_changed_recipients_never_send \
+            changes::owner_socket_approves_the_exact_request_from_the_real_mcp_router; do
+            grep -Fxq "test browser_session::$test ... ok" "$log" || {
+                echo "Missing required test: $test" >&2
+                exit 1
+            }
+        done
+        ;;
+    integration)
+        cargo test --locked -p teams-mcp --test '*' --no-fail-fast
+        cargo test --locked -p teams-mcp --features nightly --test http
+        # The cached test build must not turn a normal Linux build into a success.
+        unset TEAMS_MCP_LINUX_TESTS
+        log=$(mktemp)
+        trap 'rm -f "$log"' EXIT
+        if cargo build --locked -p teams-mcp >"$log" 2>&1 || ! grep -Fq 'teams-mcp requires macOS on Apple Silicon' "$log"; then
+            cat "$log" >&2
+            exit 1
+        fi
+        ;;
+    formatting)
+        cargo fmt -p mcp -p teams-mcp --check
+        python3 -B "$root/scripts/check-dependencies.py"
+        ;;
+    *) echo "Expected rust, security, integration or formatting" >&2; exit 2 ;;
+esac

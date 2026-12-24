@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
-superseded-by:
+superseded-by: 0068-local-release.md
 ---
 
 # ADR 0057 — Verify the tested archive before handing over a release draft
+
+Superseded by [ADR 0068](0068-local-release.md), which retains the package
+verification requirements and moves native work to a local Mac.
 
 ## Context
 
@@ -15,7 +18,7 @@ Another merge can reach main before the maintainer retries.
 
 ## Decision
 
-[Prepare release](../../.github/workflows/build.yml) accepts a confirmed
+[Prepare release](https://github.com/kijewskimateusz/rusty-teams-mcp/blob/3c5b29b9b8eb596cf70868edb748d9b215eb11ef/.github/workflows/build.yml) accepts a confirmed
 Cargo version on protected main, pins the event SHA and defaults to a preview.
 Only the final job can write releases. It downloads the build artifact by ID,
 checks both files against the tested archive digest and generates notes from

@@ -1,6 +1,5 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -264,9 +263,14 @@ pub fn browser_busy(directory: &Path) -> bool {
 impl Profile {
     fn root() -> Result<PathBuf> {
         let base = directories::BaseDirs::new().ok_or(Failure::ProfileUnavailable)?;
+        let installation = if cfg!(feature = "nightly") {
+            "RustyTeamsMcpNightly"
+        } else {
+            "RustyTeamsMcp"
+        };
         let root = std::env::var_os("TEAMS_MCP_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| base.data_local_dir().join("RustyTeamsMcp"));
+            .unwrap_or_else(|| base.data_local_dir().join(installation));
         if !root.is_absolute() {
             return Err(Failure::ProfileUnavailable);
         }
@@ -312,8 +316,7 @@ impl Profile {
         })
     }
 
-    /// A missing socket does not prove that the profile is idle. Query the
-    /// existing lock without taking a competing lock during server startup.
+    /// A missing socket does not prove that the profile is idle.
     pub fn ensure_idle(&self) -> Result<()> {
         let file = OpenOptions::new()
             .read(true)
@@ -322,6 +325,22 @@ impl Profile {
         if !file.metadata()?.is_file() {
             return Err(Failure::ProfileUnavailable);
         }
+        Self::check_lock(&file)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_lock(file: &File) -> Result<()> {
+        // Linux F_GETLK cannot see flock locks. Only the test executable
+        // runs here. Drop the shared probe as soon as ensure_idle returns.
+        file.try_lock_shared()
+            .map_err(|_| Failure::OwnerUnavailable)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_lock(file: &File) -> Result<()> {
+        use std::os::fd::AsRawFd;
+
+        // Avoid competing with the server for the lock during startup.
         let mut query = libc::flock {
             l_type: libc::F_WRLCK as _,
             l_whence: libc::SEEK_SET as _,

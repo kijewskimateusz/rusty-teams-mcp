@@ -25,7 +25,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 
 - One topic per pull request. No unrelated refactors, no formatting of files you did not change.
 - Fill in the template. The PR gate below checks it.
-- CI stages the server workspace and runs tests on macOS on Apple Silicon for every pull request.
+- CI runs [seven independent checks](#portable-checks) on Ubuntu for every pull request and push to `main`. Include the tested SHA with local results from Apple Silicon.
 - Commit and PR title format: `type(scope): message`, with `type` one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`, `build`, a lowercase scope and no emoji.
 - GitHub uses PR titles in generated release notes. Describe the change from the user’s point of view, e.g. `fix(chat): keep replies in the selected thread`. See the [release guide](RELEASE-PLAN.md).
 - Rebase on `main` instead of merging it in. Answer actionable review comments or say that you will not.
@@ -50,9 +50,39 @@ A PR that passes gets `status: needs review` and goes into the review queue. `ga
 
 ## Build and test
 
-Follow the [server build instructions](README.md#build-and-test-from-source) on a Mac with Apple Silicon. Run `cargo test --locked -p <package> <module>` for the modules you change. For workspace and packaging changes run `scripts/test-teams-mcp.sh`. It uses cached dependencies. Keep account tests separate, with explicit grants and a disposable profile.
+Follow the [server build instructions](README.md#build-and-test-from-source) on a Mac with Apple Silicon. Run `cargo test --locked -p <package> <module>` for the modules you change. For workspace and packaging changes run `task test`. It uses cached dependencies. Keep account tests separate, with explicit grants and a disposable profile.
 
 The active workspace is listed in [Cargo.toml](Cargo.toml). The server demo runs with `cargo run --locked -p teams-mcp -- stdio --demo`. The client communicates over standard streams, so keep stdout free of unrelated output.
+
+### Portable checks
+
+[`Required CI`](.github/workflows/test.yml) passes when all seven Ubuntu
+jobs succeed. The [PR gate](.github/workflows/pr-gate.yml) separately
+checks the description and review requirements. Record any known native
+failure before merging. Use `task build REF=<commit>` on a
+Mac with Apple Silicon to verify Swift, macOS integration and the DMG.
+
+To reproduce the Ubuntu jobs, use stable Rust with rustfmt, a C compiler,
+Git, Python 3.11.4+ and Node.js 22. The release automation suite also needs
+[Task](https://taskfile.dev/docs/installation) 3.48+. It runs the actual
+[Taskfile](Taskfile.yml) with a local GitHub CLI double. Start with a fresh staging directory.
+
+```bash
+python3 -B scripts/package-teams-mcp.py --stage standalone
+(cd standalone && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')")
+scripts/test-portable.sh rust standalone
+scripts/test-portable.sh security standalone
+scripts/test-portable.sh integration standalone
+scripts/test-portable.sh formatting standalone
+python3 -B -m unittest discover -s scripts
+node --test crates/chatsvc/tests/trouter_observer.mjs crates/session/tests/file_transfer.mjs
+python3 -B -m unittest discover -s .github/scripts
+```
+
+The script sets `TEAMS_MCP_LINUX_TESTS=1` for its own Linux debug builds.
+The integration job also checks that a normal build stays blocked after
+the test build. Linux is unsupported for deployment. Maintainers can
+require `Required CI` on `main` once the first run has reported that name.
 
 ## Code
 

@@ -1,0 +1,168 @@
+version: '3.48'
+
+vars:
+  scripts: '{{dir .ROOT_TASKFILE}}/scripts'
+  target: '{{.CARGO_TARGET_DIR | default "target"}}'
+
+tasks:
+  build:
+    desc: Test a commit and save its verified DMG (REF=HEAD, optional TAG=nightly)
+    cmds:
+      - task: release
+        vars: {mode: build}
+
+  publish:
+    desc: Test, build and publish to origin (TAG=vX.Y.Z, vX.Y.Z-rc.N or nightly, REF=HEAD)
+    requires:
+      vars: [TAG]
+    cmds:
+      - task: release
+        vars: {mode: publish}
+
+  release:
+    internal: true
+    vars:
+      sha:
+        sh: git rev-parse --verify --end-of-options {{.REF | default "HEAD" | q}}^{commit}
+      details:
+        sh: python3 -B scripts/prepare_release.py inspect {{.mode}} {{.sha}} {{.TAG | default "" | q}}
+      release: {ref: 'fromJson .details'}
+    cmds:
+      - echo "Source commit {{.sha}} ({{.release.tag}})"
+      - cmd: echo {{.release.url | q}}
+        if: '{{ne .release.url ""}}'
+      - task: snapshot
+        if: '{{eq .release.url ""}}'
+        vars:
+          release: {ref: '.release'}
+
+  snapshot:
+    internal: true
+    vars:
+      work: '{{.ROOT_DIR}}/dist/.release-{{now.UnixNano}}'
+      source: '{{.work}}/source'
+      clean: env -u GH_TOKEN -u GITHUB_TOKEN -u TEAMS_MCP_HOME -u TEAMS_MCP_LINUX_TESTS -u WORKSPACE
+    cmds:
+      - mkdir -p dist
+      - mkdir -m 700 {{.work | q}}
+      - defer: rm -rf -- {{.work | q}}
+      - mkdir {{.source | q}}
+      - git archive --format=tar --output={{.work | q}}/source.tar {{.release.sha}}
+      - tar -xf {{.work | q}}/source.tar -C {{.source | q}}
+      - '{{.clean}} cargo fetch --locked --target aarch64-apple-darwin --manifest-path {{.source | q}}/Cargo.toml'
+      - >-
+        {{.clean}} CARGO_TARGET_DIR={{.work | q}}/target CARGO_NET_OFFLINE=true
+        task --taskfile {{.ROOT_TASKFILE | q}} --dir {{.source | q}}
+        test package CHECKSUM={{.work | q}}/checksum TAG={{if .release.nightly}}nightly{{else}}{{.release.tag}}{{end}}
+      - echo "Native tests passed for {{.release.sha}}"
+      - mkdir -p dist/{{.release.sha}}
+      - cp {{.source | q}}/dist/{{.release.image}} dist/{{.release.sha}}/
+      - shasum -a 256 dist/{{.release.sha}}/{{.release.image}}
+      - task: github
+        if: '{{ne .release.repository ""}}'
+        vars:
+          work: '{{.work}}'
+          release: {ref: '.release'}
+
+  test:
+    desc: Run the offline Apple Silicon suite in the working tree (optional TAG=nightly)
+    dir: '{{.WORKSPACE | default .ROOT_DIR}}'
+    vars:
+      features: '{{if eq .TAG "nightly"}}--features teams-mcp/nightly{{end}}'
+      swift: 'xcrun swiftc -target arm64-apple-macosx14.0 -parse-as-library {{if eq .TAG "nightly"}}-D NIGHTLY{{end}}'
+      menu: '{{.ROOT_DIR}}/macos'
+      tests: '{{.target}}/MenuTests-{{now.UnixNano}}'
+    cmds:
+      - python3 -B {{.scripts | q}}/package-teams-mcp.py --check-host
+      - python3 -B -m unittest discover -s {{.ROOT_DIR | q}}/scripts
+      - cargo fmt -p mcp -p teams-mcp --check
+      - python3 -B {{.scripts | q}}/check-dependencies.py
+      - cargo build --locked --offline {{.features}}
+      - '{{.swift}} -typecheck {{.menu | q}}/*.swift'
+      - defer: rm -f -- {{.tests | q}}
+      - >-
+        {{.swift}} {{.menu | q}}/{Status,ClientSetup,Permissions,ConversationPicker,MessageReview,Panel,Tests/MenuTests}.swift
+        -o {{.tests | q}}
+      - '{{.tests | q}} --helper {{.target | q}}/debug/teams-mcp'
+      - cargo test --locked --offline {{.features}} --workspace --no-fail-fast
+      - node --test crates/chatsvc/tests/trouter_observer.mjs crates/session/tests/file_transfer.mjs
+
+  package:
+    desc: Build and verify a DMG from the working tree (optional TAG=nightly)
+    vars:
+      package: 'python3 -B {{.scripts | q}}/package-teams-mcp.py {{if eq .TAG "nightly"}}--nightly{{end}}'
+      name: 'Teams MCP{{if eq .TAG "nightly"}} Nightly{{end}}'
+      work: '{{.ROOT_DIR}}/dist/.package-{{now.UnixNano}}'
+      stage: '{{.work}}/staging'
+      app: '{{.stage}}/{{.name}}.app'
+      image:
+        sh: '{{.package}} --image-name'
+    cmds:
+      - cargo build --locked --release -p teams-mcp {{if eq .TAG "nightly"}}--features nightly{{end}}
+      - mkdir -p dist
+      - mkdir -m 700 {{.work | q}}
+      - defer: rm -rf -- {{.work | q}}
+      - mkdir -p {{.app | q}}/Contents/MacOS {{.work | q}}/images
+      - >-
+        xcrun swiftc -O -parse-as-library -target arm64-apple-macosx14.0
+        {{if eq .TAG "nightly"}}-D NIGHTLY{{end}} macos/*.swift -o {{.app | q}}/Contents/MacOS/TeamsMCPMenu
+      - install -m 755 {{.target | q}}/release/teams-mcp {{.app | q}}/Contents/MacOS/
+      - '{{.package}} --resources {{.app | q}}'
+      - codesign --force --sign - --timestamp=none {{.app | q}}
+      - codesign --verify --deep --strict {{.app | q}}
+      - ln -s /Applications {{.stage | q}}/Applications
+      # Rock Ridge preserves the symlink and executable bits without adding FinderInfo to the signed files.
+      - >-
+        /usr/bin/tar --format iso9660 --no-mac-metadata --options 'iso9660:volume-id={{.name}},iso9660:!joliet'
+        -cf {{.work | q}}/staging.iso -C {{.stage | q}} .
+      - hdiutil convert {{.work | q}}/staging.iso -format UDZO -o {{.work | q}}/images/{{.image}}
+      - '{{.package}} --verify {{.work | q}} {{if .CHECKSUM}}--checksum {{.CHECKSUM | q}}{{end}}'
+      - mv {{.work | q}}/images/{{.image}} dist/
+      - shasum -a 256 dist/{{.image}}
+
+  github:
+    internal: true
+    dir: '{{.work}}'
+    vars:
+      releases: 'repos/{{.release.repository}}/releases'
+    cmds:
+      - printf '%s\n' {{.release | toJson | q}} > release.json
+      - python3 -B {{.scripts | q}}/prepare_release.py notes > notes.md
+      - cmd: gh api --hostname github.com -X DELETE {{.releases}}/{{.release.previous}}
+        if: '{{ne (int .release.previous) 0}}'
+      - >-
+        gh api --hostname github.com -X POST {{.releases}}
+        -f tag_name={{.release.tag}} -f target_commitish={{.release.sha}}
+        -f 'name=Teams MCP {{.release.tag}}' -F body=@notes.md
+        -F prerelease={{.release.prerelease}} -F draft=true
+        --jq '.id' > draft-id
+      - task: upload
+        vars:
+          work: '{{.work}}'
+          release: {ref: '.release'}
+
+  upload:
+    internal: true
+    dir: '{{.work}}'
+    vars:
+      id:
+        sh: cat {{.work | q}}/draft-id
+      repo: 'repos/{{.release.repository}}'
+      check: 'python3 -B {{.scripts | q}}/prepare_release.py'
+    preconditions:
+      - sh: 'test {{.id | q}} -gt 0'
+        msg: GitHub did not return a draft ID
+    cmds:
+      - >-
+        gh api -X POST 'https://uploads.github.com/{{.repo}}/releases/{{.id}}/assets?name={{.release.image}}'
+        -H 'Content-Type: application/x-apple-diskimage' --input source/dist/{{.release.image}} --silent
+      - '{{.check}} uploaded'
+      - cmd: >-
+          gh api --hostname github.com -X POST {{.repo}}/git/refs
+          -f ref=refs/tags/{{.release.tag}} -f sha={{.release.sha}} --silent
+        if: '{{not .release.tagged}}'
+      - '{{.check}} draft'
+      - >-
+        gh api --hostname github.com -X PATCH {{.repo}}/releases/{{.id}}
+        -F draft=false -F prerelease={{.release.prerelease}} -f make_latest={{not .release.prerelease}} --silent
+      - '{{.check}} published'

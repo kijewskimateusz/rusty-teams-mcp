@@ -111,7 +111,14 @@ enum Command {
     MenuServer,
     /// Serve MCP over Streamable HTTP on 127.0.0.1 with Bearer authentication.
     Http {
-        /// Listening port (default 40615). A successful start saves this port.
+        #[cfg_attr(
+            feature = "nightly",
+            doc = "Listening port (default 40616). A successful start saves this port."
+        )]
+        #[cfg_attr(
+            not(feature = "nightly"),
+            doc = "Listening port (default 40615). A successful start saves this port."
+        )]
         #[arg(long)]
         port: Option<std::num::NonZeroU16>,
         #[arg(long, hide = true)]

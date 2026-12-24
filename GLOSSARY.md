@@ -42,3 +42,10 @@ same terms apply in the macOS menu, the terminal and the MCP tools.
 - **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.
 - **Cache pending** (`cache_pending`) — A flag indicating that Teams acknowledged a write and a fresh read has yet to confirm it. The write's outcome is known.
 - **Scheduled message** — A private draft accepted by Teams for later delivery. Acceptance confirms the schedule, while delivery can happen after the local server stops.
+
+### Release verification
+
+- **Nightly** — A public experimental release built on demand, with at most one release per commit. Nightly builds share their own **profile**, separate from numbered releases.
+- **Native verification** — A check of the server and menu app together on a Mac with Apple Silicon. A passing result applies to the revision tested.
+- **Verified package** — The downloadable disk image whose copy of Teams MCP passed checks on Apple Silicon. Its checksum identifies the exact file that was tested.
+- **Changelog base** — The most recent published Teams MCP version in the selected commit's history with a tag of the form `vX.Y.Z`. This includes 0.x versions marked as pre-releases and excludes release candidates and **nightlies**.

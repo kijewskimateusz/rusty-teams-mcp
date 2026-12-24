@@ -43,7 +43,7 @@ struct Panel: View {
                 .keyboardShortcut("r")
                 .disabled(model.refreshing || model.busy != nil)
                 Spacer()
-                Button(model.stopping ? "Stopping…" : "Quit Teams MCP", action: quit)
+                Button(model.stopping ? "Stopping…" : "Quit \(Installation.name)", action: quit)
                     .help("Stop the MCP server and quit without signing out")
                     .keyboardShortcut("q")
             }
@@ -57,7 +57,7 @@ struct Panel: View {
         HStack(spacing: 8) {
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .foregroundStyle(.secondary)
-            Text("Teams MCP").font(.system(size: 14, weight: .semibold))
+            Text(Installation.name).font(.system(size: 14, weight: .semibold))
             Spacer()
         }
         .padding(.horizontal, 4)

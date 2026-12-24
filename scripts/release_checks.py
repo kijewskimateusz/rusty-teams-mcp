@@ -1,4 +1,4 @@
-"""Version and byte-level checks shared by the macOS builder and draft job."""
+"""Version and byte-level checks shared by packaging and local publication."""
 
 from dataclasses import dataclass
 import hashlib
@@ -10,8 +10,12 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-apple-darwin"
-WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
-VERSION = WORKSPACE["package"]["version"]
+
+
+def workspace(root):
+    return tomllib.loads((root / "Cargo.toml").read_text())["workspace"]
+
+
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 
@@ -19,22 +23,25 @@ STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 def check_version(version):
     if not re.fullmatch(rf"{STABLE}(?:-rc\.{NUMBER})?", version):
         raise ValueError("Confirm the version as X.Y.Z or X.Y.Z-rc.N without a v prefix")
-    if version != VERSION:
-        raise ValueError(f"Expected workspace version {VERSION}, got {version}")
 
 
-def check_cargo(version):
+def check_cargo(version, root=ROOT):
     check_version(version)
+    expected = workspace(root)["package"]["version"]
+    if version != expected:
+        raise ValueError(f"Expected workspace version {expected}, got {version}")
     metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"], cwd=ROOT,
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"], cwd=root,
     ))
     versions = [item["version"] for item in metadata["packages"] if item["name"] == "teams-mcp"]
     if versions != [version]:
         raise ValueError("The teams-mcp package version differs from the requested version")
 
 
-def archive_name(version):
-    return f"teams-mcp-{version}-{TARGET}.tar.gz"
+def image_name(version, nightly):
+    check_version(version)
+    prefix = "Teams-MCP-Nightly" if nightly else "Teams-MCP"
+    return f"{prefix}-{version}-macOS-arm64.dmg"
 
 
 def sha256(path):
@@ -53,19 +60,13 @@ class Asset:
         return self.path.name
 
 
-def verify_assets(directory, version, expected_digest):
-    check_version(version)
-    archive = directory / archive_name(version)
-    checksum = directory / (archive.name + ".sha256")
-    if directory.is_symlink() or set(directory.iterdir()) != {archive, checksum}:
-        raise ValueError("Expected exactly the archive and its checksum in the artifact")
-    for path in (archive, checksum):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"Expected a non-empty regular file for {path.name}")
-    digest = sha256(archive)
+def verify_image(directory, version, nightly, expected_digest):
+    image = directory / image_name(version, nightly)
+    if directory.is_symlink() or set(directory.iterdir()) != {image}:
+        raise ValueError("Expected exactly one disk image for the selected version")
+    if image.is_symlink() or not image.is_file() or image.stat().st_size == 0:
+        raise ValueError("Expected a non-empty regular disk image")
+    digest = sha256(image)
     if digest != expected_digest:
-        raise ValueError("Archive differs from the one tested by the build job")
-    if checksum.read_bytes() != f"{digest}  {archive.name}\n".encode("ascii"):
-        raise ValueError("Invalid archive checksum file")
-    return (Asset(archive, archive.stat().st_size, digest),
-            Asset(checksum, checksum.stat().st_size, sha256(checksum)))
+        raise ValueError("Disk image changed after verification")
+    return Asset(image, image.stat().st_size, digest)
