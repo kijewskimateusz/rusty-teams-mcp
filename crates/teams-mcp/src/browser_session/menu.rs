@@ -221,6 +221,132 @@ async fn check_immediate_scopes(manager: &Manager, clients: &[&rmcp::Peer<rmcp::
     }
 }
 
+async fn connect(
+    port: u16,
+    secret: &str,
+) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
+    ClientConfig::default()
+        .serve(StreamableHttpClientTransport::with_client(
+            client(),
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+                .auth_header(secret.to_owned()),
+        ))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn menu_status_counts_reviews_across_clients_until_approval_or_session_loss() {
+    use crate::Permission::{React, Send};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    changes::grant(&manager, Some(CHAT), &[Send, React], false).await;
+    let (port, owner) = launch(&manager).await;
+    let secret = token(&manager, false).await;
+    let mut one = connect(port, &secret).await;
+    let mut two = connect(port, &secret).await;
+    for (peer, tool, args) in [
+        (
+            &one,
+            "write_message",
+            json!({"conversation_id":CHAT,"text":"fixture","idempotency_key":"message"}),
+        ),
+        (
+            &two,
+            "add_reaction",
+            json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"}),
+        ),
+    ] {
+        let reply = peer
+            .call_tool(
+                CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.structured_content.unwrap()["state"], "pending_review");
+    }
+
+    let profile = &manager.profile;
+    let status = || async {
+        let before = fake.calls();
+        let snapshot = serde_json::to_value(crate::control::probe(profile).await.unwrap()).unwrap();
+        assert_eq!(fake.calls(), before);
+        snapshot
+    };
+    let review = || owner_request::<Option<Value>>(profile, &OwnerCommand::Review);
+    let ready = status().await;
+    assert_eq!(ready["verified"], true);
+    assert_eq!(ready["pending_messages"], 2);
+    let approval = |preview: &Value| {
+        OwnerCommand::Decision(crate::profile::WriteDecision {
+            operation_id: preview["operation_id"].as_str().unwrap().into(),
+            proof: preview["proof"].as_str().unwrap().into(),
+            approve: true,
+        })
+    };
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/conversations?".into(), 503, json!({})));
+    let failed = one
+        .call_tool(CallToolRequestParams::new("list_chats"))
+        .await
+        .unwrap();
+    assert_eq!(failed.structured_content.unwrap()["code"], "offline");
+    let limited = status().await;
+    assert_eq!(limited["state"], "degraded");
+    assert_eq!(limited["verified"], true);
+    assert_eq!(limited["pending_messages"], 2);
+    let message = review().await.unwrap().unwrap();
+    assert_eq!(message["request"]["tool"], "write_message");
+    let approve = approval(&message);
+
+    // Only the reaction still needs approval while delivery is in flight.
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_send = Some(hold.clone());
+    let check = async {
+        while fake.0.lock().unwrap().hold_send.is_some() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(status().await["pending_messages"], 1);
+        hold.notify_one();
+    };
+    let (receipt, ()) = timeout(LIMIT, async {
+        tokio::join!(owner_request::<Value>(profile, &approve), check)
+    })
+    .await
+    .unwrap();
+    assert_eq!(receipt.unwrap()["state"], "succeeded");
+    let reaction = review().await.unwrap().unwrap();
+    assert_eq!(reaction["request"]["tool"], "add_reaction");
+    // Losing the session revokes the outstanding reaction, even after recovery.
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/v1.0/me?".into(), 403, json!({})));
+    assert!(forward(profile, OwnerCommand::Verify).await.is_err());
+    let locked = status().await;
+    assert!(locked.get("verified").is_none());
+    assert!(locked.get("pending_messages").is_none());
+    assert!(review().await.is_err());
+    assert!(
+        owner_request::<Value>(profile, &approval(&reaction))
+            .await
+            .is_err()
+    );
+    forward(profile, OwnerCommand::Verify).await.unwrap();
+    let restored = status().await;
+    assert_eq!(restored["verified"], true);
+    assert!(restored.get("pending_messages").is_none());
+    assert!(review().await.unwrap().is_none());
+    one.close().await.unwrap();
+    two.close().await.unwrap();
+    owner.abort();
+}
+
 #[tokio::test]
 async fn two_clients_share_verified_edits_and_only_effective_publishing_tools() {
     let dir = tempfile::tempdir().unwrap();
@@ -228,15 +354,8 @@ async fn two_clients_share_verified_edits_and_only_effective_publishing_tools() 
     let manager = fake.signed_in(&dir).await;
     let (port, owner) = launch(&manager).await;
     let secret = token(&manager, false).await;
-    let connect = || {
-        ClientConfig::default().serve(StreamableHttpClientTransport::with_client(
-            client(),
-            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-                .auth_header(secret.clone()),
-        ))
-    };
-    let mut one = connect().await.unwrap();
-    let mut two = connect().await.unwrap();
+    let mut one = connect(port, &secret).await;
+    let mut two = connect(port, &secret).await;
     let mut changes = manager.tool_changes();
     change(
         &manager,

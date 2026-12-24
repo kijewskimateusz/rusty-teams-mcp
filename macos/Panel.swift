@@ -29,12 +29,6 @@ struct Panel: View {
                 review.close()
             }
         }
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2)) } catch { break }
-                await model.refresh()
-            }
-        }
         .onDisappear { setup.reset() }
     }
 
@@ -43,7 +37,7 @@ struct Panel: View {
             header
             sessionCard
             if model.current.canEdit || model.current.server == .active { serverCard }
-            if model.current.server == .active && model.current.canEdit {
+            if model.current.isReady {
                 approvalsButton
             }
             if model.current.canEdit { permissionsButton }
@@ -137,14 +131,14 @@ struct Panel: View {
                     }
                     .help(setup.http ? "Start Streamable HTTP on this Mac" : "Start a local server for one stdio client")
                     .controlSize(.small)
-                    .disabled(model.busy != nil || model.refreshing || (setup.http && setup.port == nil))
+                    .disabled(model.busy != nil || (setup.http && setup.port == nil))
                 } else if model.current.server == .active {
                     Button("Stop Server") {
                         Task { await model.performAction(.stop) }
                     }
                     .help("Disconnect clients to change the transport or port")
                     .controlSize(.small)
-                    .disabled(model.busy != nil || model.refreshing)
+                    .disabled(model.busy != nil)
                 }
             }
             .frame(minHeight: 20)
@@ -175,7 +169,7 @@ struct Panel: View {
                     actionButton(action)
                 }
                 .controlSize(.small)
-                .disabled(model.busy != nil || model.refreshing)
+                .disabled(model.busy != nil)
                 .padding(.top, 2)
             }
         }

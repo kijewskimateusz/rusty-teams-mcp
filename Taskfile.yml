@@ -81,7 +81,7 @@ tasks:
       - '{{.swift}} -typecheck {{.menu | q}}/*.swift'
       - defer: rm -f -- {{.tests | q}}
       - >-
-        {{.swift}} {{.menu | q}}/{Status,ClientSetup,Permissions,ConversationPicker,MessageReview,Panel,Tests/MenuTests}.swift
+        {{.swift}} {{.menu | q}}/{Status,MenuStatus,ClientSetup,Permissions,ConversationPicker,MessageReview,Panel,Tests/MenuTests}.swift
         -o {{.tests | q}}
       - '{{.tests | q}} --helper {{.target | q}}/debug/teams-mcp'
       - cargo test --locked --offline {{.features}} --workspace --no-fail-fast

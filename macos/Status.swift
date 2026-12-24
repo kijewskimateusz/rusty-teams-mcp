@@ -35,6 +35,7 @@ struct SessionStatus: Decodable, Equatable {
     var verified: Bool?
     var ownerOnly: Bool?
     var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
+    var isReady: Bool { server == .active && canEdit }
 
     static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
@@ -64,6 +65,7 @@ enum HelperError: Error { case portInUse, invalidToken }
 final class Helper {
     let executable: URL
     private var running: (process: Process, task: Task<Data, Error>)?
+    private var probe: Process?
     // The stdin pipe keeps a waiting stdio server or a menu HTTP server alive.
     private var server: Process?
 
@@ -124,8 +126,13 @@ final class Helper {
             process.waitUntilExit()
             return data
         }
-        running = (process, task)
-        defer { if running?.process === process { running = nil } }
+        // A local probe can run while a decision is waiting for delivery.
+        if command == "menu-status" { probe = process }
+        else { running = (process, task) }
+        defer {
+            if probe === process { probe = nil }
+            if running?.process === process { running = nil }
+        }
         let result = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
@@ -141,6 +148,7 @@ final class Helper {
     }
 
     func cancelHelper() {
+        if let probe, probe.isRunning { probe.terminate() }
         if let process = running?.process, process.isRunning { process.terminate() }
     }
 }
@@ -150,6 +158,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var current = SessionStatus.unavailable
     @Published private(set) var busy: Action?
     @Published private var refreshTask: Task<Void, Never>?
+    private var awaitingDelivery = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
     @Published private(set) var portInUse: UInt16?
@@ -166,13 +175,12 @@ final class MenuModel: ObservableObject {
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
 
     func prepareForDisplay() async {
-        guard busy == nil else { return }
-        failedAction = nil
+        if busy == nil { failedAction = nil }
         await refresh()
     }
 
     func refresh() async {
-        guard busy == nil, !stopping else { return }
+        guard busy == nil || awaitingDelivery, !stopping else { return }
         // A quick reopen can coincide with a user-initiated refresh.
         if let refreshTask {
             await refreshTask.value
@@ -278,6 +286,8 @@ final class MenuModel: ObservableObject {
         guard canReview else { throw CocoaError(.fileReadUnknown) }
         busy = .review
         defer { busy = nil }
+        await refreshTask?.value
+        guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
         let data: Data
         do { data = try await request([Action.review.rawValue], nil) }
         catch { await loadStatus(); throw error }
@@ -287,22 +297,29 @@ final class MenuModel: ObservableObject {
     }
 
     var canReview: Bool {
-        !refreshing && busy == nil && !stopping && current.server == .active && current.canEdit
+        busy == nil && !stopping && current.isReady
     }
 
     func decide(_ message: MessagePreview, approve: Bool) async throws -> DecisionResult {
         guard canReview else { throw CocoaError(.fileReadUnknown) }
         busy = .decision
         defer { busy = nil }
+        await refreshTask?.value
+        guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
         let input = try message.decision(approve: approve)
+        // Approval leaves the queue before Teams returns a delivery result.
+        awaitingDelivery = approve
         let data = try? await request([Action.decision.rawValue], input)
+        awaitingDelivery = false
+        await refreshTask?.value
         await loadStatus()
         guard let data else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(DecisionResult.self, from: data)
     }
 
     func token(regenerate: Bool) async throws -> String {
-        guard !refreshing, busy == nil, !stopping, current.canEdit,
+        await refreshTask?.value
+        guard busy == nil, !stopping, current.canEdit,
               current.server == .inactive || current.httpPort != nil else {
             throw HelperError.invalidToken
         }
@@ -311,6 +328,7 @@ final class MenuModel: ObservableObject {
         let data: Data
         do { data = try await request(regenerate ? ["menu-token", "--regenerate"] : ["menu-token"], nil) }
         catch { await loadStatus(); throw error }
+        if regenerate { await loadStatus() }
         let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         guard token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit }) else {
             throw HelperError.invalidToken

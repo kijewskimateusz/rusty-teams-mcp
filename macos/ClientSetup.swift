@@ -48,6 +48,9 @@ final class ClientSetup: ObservableObject {
     }
 
     func sync(from previous: SessionStatus, to status: SessionStatus) {
+        // A queue update must not interrupt a token confirmation or a port edit.
+        if status.canEdit && previous.canEdit && status.server == previous.server &&
+            status.httpPort == previous.httpPort { return }
         reset()
         guard status.canEdit else {
             isExpanded = false
@@ -137,7 +140,7 @@ struct ClientSetupView: View {
         }
         .font(.system(size: 12))
         .controlSize(.small)
-        .disabled(model.busy != nil || model.refreshing)
+        .disabled(model.busy != nil)
     }
 
     private var httpSettings: some View {
