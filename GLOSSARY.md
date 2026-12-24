@@ -52,8 +52,7 @@ same terms apply in the macOS menu and the MCP tools.
 
 - **Required CI** — The combined result of the portable code checks for a revision. **Native verification** covers the Mac separately.
 - **PR validation** — The check that a pull request's description contains the information required for review. Editing the description can change this result while **Required CI** stays the same.
-- **Issue reference** (`Refs: #123`) — A link from a commit or pull request to an issue that leaves its status unchanged.
-- **Closing reference** (`Closes #123`) — A link in the pull request description that closes the issue when the pull request merges into `main`.
+- **Closing reference** (`Resolves #123`) — A line in a commit message that tells GitHub to close the issue when the commit reaches the default branch.
 
 ### Release verification
 

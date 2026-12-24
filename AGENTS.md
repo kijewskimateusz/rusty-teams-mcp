@@ -35,7 +35,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 
 ## Rules
 
-- End each commit with `Refs: #123` using the actual GitHub issue number. Reserve closing keywords for the PR description.
+- If a commit relates to a GitHub issue, end its message with `Resolves #123` using the actual issue number.
 - No data from a real Teams account in code, tests, logs or screenshots. Use `--demo`.
 - Testing on a real account follows the table in `GUARDRAILS.md`: nothing to other people without the account owner's yes, clean up afterwards.
 - Teams behaviour you copy needs a source. `docs/research/` is local and may be missing. Name the source in the PR (Teams docs, a screenshot, the web client). If you have none, ask in the issue.
@@ -67,10 +67,7 @@ HTML hints do not count as content.
    Both reviewers must check changes to CI or validation rules. In `## Review`,
    use one top-level bullet per review. Identify the reviewer and indent
    findings under it. Record the fix or explain why you left each finding open.
-2. When creating or updating a PR, describe the problem and change in
-   `## Summary`. Copy each distinct issue from the commit footers into
-   the visible summary as `Refs: #123`. Use `Closes #123` only if the PR
-   targets `main` and completes that issue. See the [tracker guide](docs/agents/issue-tracker.md#review).
+2. In `## Summary`, describe the problem and the change.
 3. In `## AI model`, name the tool and model, or write `None`. In `## Tests`,
    list checks run and omitted. Give the app version, macOS version and SHA
    for native results, or say you did not run native checks.
@@ -85,6 +82,6 @@ HTML hints do not count as content.
    Write PR titles from the user's perspective for release notes.
 7. Run `python3 .github/scripts/pr_gate.py --dry-run <PR number>`. It must
    report `ready for review`. The read-only `PR validation` check covers
-   description structure and paths. Reviewers verify the content, issue links,
-   titles and review independence. See [missing checks](CONTRIBUTING.md#missing-checks)
-   if a run never starts.
+   description structure and paths. Reviewers verify the content, feature
+   acceptance, titles and review independence. See
+   [missing checks](CONTRIBUTING.md#missing-checks) if a run never starts.

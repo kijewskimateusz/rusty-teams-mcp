@@ -1,10 +1,12 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
-superseded-by:
+superseded-by: 0078-commit-issue-references.md
 ---
 
 # ADR 0077 — Carry issue references from commits into pull requests
+
+Superseded by [ADR 0078](0078-commit-issue-references.md) during design.
 
 ## Context
 

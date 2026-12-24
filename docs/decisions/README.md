@@ -97,6 +97,7 @@ from GitHub Actions to a local Mac.
 | [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message |
 | [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID |
 | [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
-| [0077](0077-commit-and-pr-references.md) | Proposed for this fork — Carry issue references from commits into pull requests |
+| [0077](0077-commit-and-pr-references.md) | Superseded by [0078](0078-commit-issue-references.md) — Carry issue references from commits into pull requests |
+| [0078](0078-commit-issue-references.md) | Proposed for this fork — Reference GitHub issues in commit messages |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).
