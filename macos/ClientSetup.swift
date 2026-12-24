@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+enum Installation {
+    #if NIGHTLY
+    static let name = "Teams MCP Nightly"
+    static let port: UInt16 = 40616
+    static let clientKey = "teams-nightly"
+    #else
+    static let name = "Teams MCP"
+    static let port: UInt16 = 40615
+    static let clientKey = "teams"
+    #endif
+}
+
 @MainActor
 final class ClientSetup: ObservableObject {
     enum CopyItem { case path, json, url }
@@ -18,7 +30,7 @@ final class ClientSetup: ObservableObject {
     init(executable: URL, status: SessionStatus = .unavailable) {
         command = executable.path
         http = status.httpPort != nil
-        portText = String(status.httpPort ?? 40615)
+        portText = String(status.httpPort ?? Installation.port)
     }
 
     var port: UInt16? {
@@ -43,7 +55,7 @@ final class ClientSetup: ObservableObject {
         // Copying a token can create settings with the default port. Keep a
         // typed port through that change and any unsuccessful start.
         if let port = status.httpPort,
-           status.server == .active || portText == String(previous.httpPort ?? 40615) {
+           status.server == .active || portText == String(previous.httpPort ?? Installation.port) {
             portText = String(port)
         }
     }
@@ -61,7 +73,7 @@ final class ClientSetup: ObservableObject {
         case .json:
             let server: [String: Any] = ["command": command, "args": [argument]]
             guard let data = try? JSONSerialization.data(
-                withJSONObject: ["mcpServers": ["teams": server]],
+                withJSONObject: ["mcpServers": [Installation.clientKey: server]],
                 options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]
             ) else {
                 feedback = "Copy failed"
@@ -126,7 +138,7 @@ struct ClientSetupView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Port").fontWeight(.medium)
-                TextField("40615", text: $setup.portText)
+                TextField(String(Installation.port), text: $setup.portText)
                     .frame(width: 62)
                     .disabled(model.current.server != .inactive)
                     .accessibilityLabel("HTTP port")

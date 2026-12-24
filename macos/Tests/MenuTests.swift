@@ -3,6 +3,14 @@ import SwiftUI
 
 @main
 enum MenuTests {
+    #if NIGHTLY
+    static let expectedPort: UInt16 = 40616
+    static let clientKey = "teams-nightly"
+    #else
+    static let expectedPort: UInt16 = 40615
+    static let clientKey = "teams"
+    #endif
+
     @MainActor static func testClientSetup() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -17,12 +25,12 @@ enum MenuTests {
         let json = Data(board.string(forType: .string)!.utf8)
         let config = try JSONSerialization.jsonObject(with: json) as! NSDictionary
         let server: [String: Any] = ["command": binary.path, "args": ["stdio"]]
-        precondition(config.isEqual(to: ["mcpServers": ["teams": server]]))
+        precondition(config.isEqual(to: ["mcpServers": [clientKey: server]]))
         precondition(setup.feedback == "JSON copied")
         setup.isExpanded = false
         precondition(setup.feedback.isEmpty)
         setup.http = true
-        precondition(setup.url == "http://127.0.0.1:40615/mcp")
+        precondition(setup.url == "http://127.0.0.1:\(expectedPort)/mcp")
         for value in ["", "0", "65536", "1234.5", "+123", "-123", "80 ", "localhost:80"] {
             setup.portText = value
             precondition(setup.url == nil)
@@ -63,7 +71,7 @@ enum MenuTests {
         await panel.performAction(.http, port: editing.port)
         editing.sync(from: initial, to: panel.current)
         precondition(panel.failedAction == .http && panel.portInUse == port)
-        precondition(panel.current.httpPort == 40615 && editing.port == port)
+        precondition(panel.current.httpPort == expectedPort && editing.port == port)
         Darwin.close(socket)
         await panel.performAction(.http, port: editing.port)
         precondition(panel.current.server == .active && panel.current.httpPort == port)

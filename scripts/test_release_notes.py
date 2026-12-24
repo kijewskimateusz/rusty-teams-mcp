@@ -1,16 +1,15 @@
 """Small Git histories for the first release, subsequent releases and RCs."""
 
-import hashlib
 from pathlib import Path
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import release_notes as notes
-from release_api import GitHub
+from release_build import Candidate
+from release_checks import Asset
 
 
 def release(tag, date, draft=False, prerelease=False):
@@ -49,6 +48,8 @@ class HistoryTests(unittest.TestCase):
         self.server = self.commit("Introduce server")
         self.api = Mock(repository="demo/server")
         self.api.pulls.return_value = []
+        self.api.tag_sha.side_effect = lambda tag: self.git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+        self.asset = Asset(Path("Teams-MCP-1.0.0-macOS-arm64.dmg"), 1234, "a" * 64)
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
@@ -64,13 +65,15 @@ class HistoryTests(unittest.TestCase):
         prs = {self.server: [pull(2, "feature")], first: [pull(2, "feature")],
                second: [pull(3)], end: [{**pull(4), "merged_at": None}]}
         self.api.pulls.side_effect = lambda sha: prs.get(sha, [])
-        previous, base = notes.previous_release([release("v8.0.0", "2026-01-01")], end)
+        candidate = Candidate(end, "1.0.0", "v1.0.0")
+        self.api.releases.return_value = [release("v8.0.0", "2026-01-01")]
+        previous, base = notes.previous_release(self.api, candidate)
         self.assertEqual((previous, base), (None, self.fork))
-        body = notes.generate(self.api, "1.0.0", end, previous, base)
+        body = notes.generate(self.api, candidate, self.asset)
         self.api.generate_notes.assert_not_called()
         self.assertEqual(body.count("Change 2"), 1)
         for text in ("New features", "Other changes", "Change 3", "Direct fix", "48:notes",
-                     "teams-mcp-1.0.0-aarch64-apple-darwin.tar.gz", self.fork, end):
+                     self.asset.name, self.asset.digest, self.fork, end):
             self.assertIn(text, body)
         for text in ("Change 4", "Old desktop", "Fork point", "Introduce server"):
             self.assertNotIn(text, body)
@@ -78,71 +81,55 @@ class HistoryTests(unittest.TestCase):
     def test_first_category_wins(self):
         breaking = pull(10, "feat")
         breaking["labels"].append({"name": "breaking"})
-        text = notes.first_notes({10: breaking, 11: pull(11, "fix"), 12: pull(12, "docs")}, "https://example.invalid")
+        text = notes.grouped_notes({10: breaking, 11: pull(11, "fix"), 12: pull(12, "docs")}, "https://example.invalid")
         self.assertIn("Breaking changes", text)
         self.assertIn("Fixes", text)
         self.assertIn("Documentation", text)
         self.assertNotIn("New features", text)
 
-    def test_instructions_stop_on_a_bad_checksum_or_extraction_error(self):
-        body = notes.generate(self.api, "1.0.0", self.server, None, self.fork)
+    def test_previous_zero_x_release_includes_prereleases_but_not_rc_or_other_branches(self):
+        self.git("tag", "-a", "v0.11.0", "-m", "published")
+        fix = self.commit("In a PR targeting an experimental branch")
+        self.git("tag", "v0.12.0-rc.1")
+        selected = self.commit("Direct fix")
+        self.git("tag", "v0.12.0")
+        self.commit("Different branch")
+        self.git("tag", "v1.0.0")
+        self.api.releases.return_value = [
+            release("v0.11.0", "2026-01-01", prerelease=True),
+            release("v0.12.0-rc.1", "2026-02-01", prerelease=True),
+            release("v0.12.0", "2026-03-01", prerelease=True),
+            release("v1.0.0", "2026-04-01"), release("v8.0.0", "2026-05-01"),
+            release("v0.13.0", None, draft=True), release("nightly-20260101-abc1234", "2026-03-02"),
+        ]
+        candidate = Candidate(selected, "0.12.0", "v0.12.0")
+        self.assertEqual(notes.previous_release(self.api, candidate), ("v0.11.0", self.server))
+        pr = pull(10, "fix")
+        pr["base"]["ref"] = "experiment"
+        self.api.pulls.side_effect = lambda sha: [pr] if sha == fix else []
+        body = notes.generate(self.api, candidate, self.asset)
+        for text in ("v0.11.0", "Fixes", "Change 10", "Direct fix"):
+            self.assertIn(text, body)
+        for text in ("Different branch", "In a PR targeting", "Introduce server"):
+            self.assertNotIn(text, body)
+
+    def test_nightly_at_a_release_commit_still_has_instructions_and_a_checksum(self):
+        self.git("tag", "v0.11.0")
+        self.api.releases.return_value = [release("v0.11.0", "2026-02-01", prerelease=True)]
+        nightly = Candidate(self.server, "0.11.0", "nightly-20260101-abc1234")
+        body = notes.generate(self.api, nightly, self.asset)
+        self.assertIn("No changes since v0.11.0", body)
+        self.assertIn("Teams MCP Nightly.app", body)
+        self.assertNotIn(".tar.gz", body)
+
+    def test_checksum_command_verifies_only_the_named_image(self):
+        self.api.releases.return_value = []
+        candidate = Candidate(self.server, "1.0.0", "v1.0.0")
+        asset = Asset(self.root / self.asset.name, 3,
+                      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        body = notes.generate(self.api, candidate, asset)
         commands = body.split("```sh\n", 1)[1].split("```", 1)[0]
-        archive = self.root / notes.archive_name("1.0.0")
-        checksum = Path(str(archive) + ".sha256")
-        stale = self.root / archive.name.removesuffix(".tar.gz") / "teams-mcp"
-        stale.parent.mkdir()
-        stale.write_text("#!/bin/sh\ntouch stale-executed\n")
-        stale.chmod(0o755)
-        with tarfile.open(archive, "w:gz") as tar:
-            tar.addfile(tarfile.TarInfo("extraction-ran"))
-        for error in ("checksum", "extraction"):
-            if error == "extraction":
-                archive.write_bytes(b"corrupted archive")
-            digest = "0" * 64 if error == "checksum" else hashlib.sha256(archive.read_bytes()).hexdigest()
-            checksum.write_text(f"{digest}  {archive.name}\n")
+        for data, succeeds in [(b"abc", True), (b"other", False)]:
+            asset.path.write_bytes(data)
             result = subprocess.run(["sh", "-c", commands], cwd=self.root, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((self.root / "extraction-ran").exists())
-            self.assertFalse((self.root / "stale-executed").exists())
-
-    def test_stable_and_rc_share_reachable_stable_base_and_ignore_newer_main(self):
-        self.git("tag", "-a", "v1.0.0", "-m", "stable")
-        self.commit("RC changes")
-        self.git("tag", "v1.1.0-rc.1")
-        selected = self.commit("Selected change")
-        self.commit("Too late for this release")
-        self.git("tag", "v1.2.0")
-        records = [release("v1.2.0", "2026-03-01"), release("v8.0.0", "2026-04-01"),
-                   release("v1.1.0-rc.1", "2026-02-01", prerelease=True),
-                   release("v1.0.0", "2026-01-01"), release("v1.1.0", None, draft=True)]
-        previous, base = notes.previous_release(records, selected)
-        self.assertEqual((previous, base), ("v1.0.0", self.server))
-        self.api.generate_notes.return_value = "Generated by GitHub"
-        for version in ("1.1.0-rc.2", "1.1.0"):
-            body = notes.generate(self.api, version, selected, previous, base)
-            self.api.generate_notes.assert_called_with("v" + version, selected, "v1.0.0")
-            self.assertIn("Generated by GitHub", body)
-            self.assertIn("RC changes", body)
-            self.assertIn("Selected change", body)
-            self.assertNotIn("Too late for this release", body)
-
-    def test_technical_tag_must_match_exact_fork_point(self):
-        self.git("tag", "mcp-base")
-        with self.assertRaisesRegex(ValueError, "fork point"):
-            notes.previous_release([], self.server)
-        self.git("tag", "-f", "mcp-base", self.fork)
-        self.assertEqual(notes.previous_release([], self.server), ("mcp-base", self.fork))
-
-    def test_github_note_generator_receives_both_endpoints_and_rejects_empty_response(self):
-        api = GitHub("demo/server", "fixture")
-        with patch.object(api, "_request", return_value={"body": "   "}) as request:
-            with self.assertRaisesRegex(ValueError, "empty"):
-                api.generate_notes("v1.0.0", self.server, "mcp-base")
-        request.assert_called_once_with("releases/generate-notes", method="POST", body={
-            "tag_name": "v1.0.0", "target_commitish": self.server,
-            "previous_tag_name": "mcp-base", "configuration_file_path": ".github/release.yml",
-        })
-
-
-if __name__ == "__main__":
-    unittest.main()
+            self.assertEqual(result.returncode == 0, succeeds, result.stderr)

@@ -169,7 +169,7 @@ extension Panel {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
-                .help("Return to Teams MCP and discard unsaved changes")
+                .help("Return to \(Installation.name) and discard unsaved changes")
                 Spacer()
                 Text("Permissions").font(.system(size: 14, weight: .semibold))
                 Spacer()

@@ -207,8 +207,11 @@ async fn menu_commands_never_follow_a_redirected_socket_or_report_a_locked_insta
 #[tokio::test]
 async fn menu_and_server_agree_when_an_alias_crosses_the_unix_socket_path_limit() {
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let padding = 100 - temp.path().join("x/p-work.sock").as_os_str().len();
-    let root = temp.path().join("x".repeat(padding + 1));
+    let parent = temp.path().join("x".repeat(104));
+    fs::create_dir(&parent).unwrap();
+    let alias = temp.path().join("short");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let root = alias.join("data");
     let mut server = Server::start(&root).await;
     let resolved = root.canonicalize().unwrap();
     assert!(root.join("p-work.sock").as_os_str().len() <= 103);

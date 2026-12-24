@@ -22,11 +22,11 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.item = item
         guard let button = item.button else { return }
         let icon = NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill",
-                           accessibilityDescription: "Teams MCP")
+                           accessibilityDescription: Installation.name)
         icon?.isTemplate = true
         button.image = icon
         if icon == nil { button.title = "MCP" }
-        button.toolTip = "Teams MCP"
+        button.toolTip = Installation.name
         button.target = self
         button.action = #selector(toggle)
 

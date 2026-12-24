@@ -264,10 +264,14 @@ async fn private_settings_validate_ports_and_preserve_the_last_working_configura
         .unwrap();
     assert!(!failure.status.success() && failure.stdout.is_empty());
     assert_eq!(failure.stderr, b"teams-mcp: http_port_in_use\n");
-    assert!(
-        owner(root, &["status"])
-            .await
-            .contains("\"http_port\":40615")
+    let status: Value = serde_json::from_str(&owner(root, &["status"]).await).unwrap();
+    assert_eq!(
+        status["http_port"],
+        if cfg!(feature = "nightly") {
+            40616
+        } else {
+            40615
+        }
     );
     assert!(owner(root, &["http-token"]).await == token);
     assert!(owner(root, &["http-token", "--regenerate"]).await != token);
@@ -304,4 +308,47 @@ async fn private_settings_validate_ports_and_preserve_the_last_working_configura
             .success()
     );
     assert!(owner(root, &["status"]).await.contains("inactive"));
+}
+
+#[tokio::test]
+async fn default_installation_never_uses_the_other_channels_profile_or_server() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("Library/Application Support");
+    std::fs::create_dir_all(&data).unwrap();
+    let (own, other, port) = if cfg!(feature = "nightly") {
+        ("RustyTeamsMcpNightly", "RustyTeamsMcp", 40616)
+    } else {
+        ("RustyTeamsMcp", "RustyTeamsMcpNightly", 40615)
+    };
+    let other = data.join(other);
+    let original = owner(&other, &["http-token"]).await;
+    let server = common::Server::start(&other).await;
+    let installed = |args: &[&str]| {
+        let mut command = cli(home.path());
+        command
+            .env_remove("TEAMS_MCP_HOME")
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", &data)
+            .args(args);
+        command
+    };
+    let fresh = installed(&["status"]).output().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fresh.stdout).unwrap(),
+        json!({"state": "login_required", "server":"inactive"})
+    );
+    let created = installed(&["http-token"]).output().await.unwrap();
+    assert!(created.status.success());
+    assert!(String::from_utf8(created.stdout).unwrap().trim() != original);
+    let status: Value = serde_json::from_str(&owner(&data.join(own), &["status"]).await).unwrap();
+    assert_eq!(status["http_port"], port);
+    for args in [&["http-token", "--regenerate"], &["logout", "--confirm"]] {
+        assert!(installed(args).output().await.unwrap().status.success());
+    }
+    assert!(owner(&other, &["http-token"]).await == original);
+    assert_eq!(
+        server.call("session_status", json!({}), false).await["state"],
+        "login_required"
+    );
+    server.close().await;
 }

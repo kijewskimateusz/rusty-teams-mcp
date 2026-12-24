@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Failure, Result};
 use crate::{OwnerCommand, Profile, control};
 
-pub const DEFAULT_PORT: NonZeroU16 = NonZeroU16::new(40615).unwrap();
+pub const DEFAULT_PORT: NonZeroU16 = NonZeroU16::new(if cfg!(feature = "nightly") {
+    40616
+} else {
+    40615
+})
+.unwrap();
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

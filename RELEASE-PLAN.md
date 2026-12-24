@@ -1,72 +1,126 @@
-# Wydawanie teams-mcp przez GitHub Releases
+# Wydawanie Teams MCP z Maca
 
-Wersję przygotowujesz w [Actions → Prepare release](https://github.com/kijewskimateusz/rusty-teams-mcp/actions/workflows/build.yml).
-Publikujesz ją później w [GitHub Releases](https://github.com/kijewskimateusz/rusty-teams-mcp/releases).
-Możesz scalić dowolną liczbę PR-ów pomiędzy wydaniami. Workflow będzie dostępny po scaleniu [jego definicji](.github/workflows/build.yml) do domyślnej gałęzi `main`.
+W katalogu repozytorium uruchom `task --list`, aby zobaczyć polecenia
+z [Taskfile.yml](Taskfile.yml). **`task publish` publikuje wydanie**
+po pomyślnych testach i weryfikacji przesłanego pliku. Sam push tagu
+nie uruchamia publikacji. Do lokalnej weryfikacji commita służy `task build`.
 
-| Czynność | Wynik |
+## Wymagania
+
+- Mac z Apple Silicon, macOS 14 lub nowszy, Xcode Command Line Tools,
+  Git, Python 3.11.4+, Node.js 22 i natywny Rust z rustfmt.
+  `rustc -vV` powinno pokazać `host: aarch64-apple-darwin`.
+- [Task](https://taskfile.dev/docs/installation) w wersji 3.48 lub nowszej.
+  Do publikacji potrzebny jest również [GitHub CLI](https://cli.github.com/manual/gh_api)
+  z obsługą `gh api --paginate --slurp`. Na Macu z Homebrew zainstalujesz oba
+  narzędzia przez `brew install go-task gh`. Sprawdź `task --version` i `gh --version`.
+- Lokalna kopia źródeł z historią forka. Sprawdź docelowe repozytorium przez
+  `git remote get-url origin`. Obsługiwane są adresy SSH i HTTPS na github.com.
+  Pobierz potrzebne gałęzie przez `git fetch origin`.
+- Do publikacji zaloguj się przez `gh auth login --hostname github.com`
+  lub ustaw `GH_TOKEN` albo `GITHUB_TOKEN`. Konto musi móc odczytywać PR-y
+  i zapisywać tagi oraz wydania. Przy różnicach w plikach workflow GitHub
+  może wymagać dodatkowego [uprawnienia do modyfikowania workflow](https://docs.github.com/en/rest/releases/releases#create-a-release).
+  `task build` działa bez logowania do GitHuba.
+
+Wybieraj zaufane rewizje. Kompilacja i testy uruchamiają kod z wybranego
+commita z uprawnieniami Twojego użytkownika. Próby wykorzystują dane
+syntetyczne i nie wymagają logowania do Teams.
+
+## Polecenia wydawcy
+
+| Cel | Polecenie |
 |---|---|
-| PR lub push do `main` | [Testy serwera](.github/workflows/test.yml). Numer wersji pozostaje bez zmian |
-| Push tagu | Nie uruchamia przygotowania ani publikacji |
-| `Prepare release` z zaznaczoną opcją `dry_run` (domyślnie) | Testy, paczka do pobrania z Actions i podgląd opisu w podsumowaniu. Bez zmian w tagach i wydaniach |
-| `Prepare release` z wyłączoną opcją `dry_run` | Testy i przygotowanie szkicu z opisem i dwoma sprawdzonymi załącznikami |
-| `Publish release` w GitHub Releases | Publikacja wybranego szkicu z jego plikami. Bez kolejnego budowania |
+| Sprawdzić bieżący commit i zbudować DMG | `task build` |
+| Sprawdzić nightly z gałęzi | `task build TAG=nightly REF=feature/new-menu` |
+| Wydać wersję z bieżącego commita | `task publish TAG=v0.12.0` |
+| Wydać kandydata z innej gałęzi | `task publish TAG=v0.12.0-rc.1 REF=origin/release/0.12` |
+| Opublikować nightly | `task publish TAG=nightly REF=feature/new-menu` |
 
-## Jak wydać wersję
+`REF` przyjmuje gałąź, tag lub SHA znany lokalnemu Gitowi. Domyślne
+`HEAD` oznacza bieżący commit. Task wypisuje pełny SHA, przygotowuje
+czystą kopię i osobny katalog kompilacji. Zmiany w katalogu roboczym
+i przesunięcie gałęzi po rozpoczęciu próby nie zmieniają źródeł paczki.
+Gotowy obraz znajdziesz w `dist/<SHA>/`.
 
-1. **Wybierz numer.** Sprawdź `workspace.package.version` w [Cargo.toml](Cargo.toml). Dopuszczalne formaty to `X.Y.Z` i `X.Y.Z-rc.N`, np. `0.9.0` i `0.10.0-rc.1`. Pierwsze wydanie może zachować odziedziczony numer `0.9.0`, jeżeli tag jest wolny. Przy zmianie numeru przygotuj jeden PR z manifestem i [Cargo.lock](Cargo.lock). Po zmianie manifestu uruchom `cargo metadata --format-version 1 > /dev/null`, sprawdź różnice w pliku blokady i uruchom testy. Nie twórz tagu z wyprzedzeniem.
-2. **Sprawdź podgląd.** W Actions wybierz [Run workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow), chronioną gałąź `main` i potwierdź wersję w polu `version` bez prefiksu `v`. Zostaw zaznaczone `dry_run`. W podsumowaniu sprawdź zakres zmian, pełny SHA, opis, rozmiary i sumy plików. Pobierz artefakt z tego uruchomienia, jeśli chcesz sprawdzić go lokalnie.
-3. **Przygotuj szkic.** Uruchom ten sam workflow z wyłączonym `dry_run`. To nowe uruchomienie pobiera bieżącą rewizję `main`. Porównaj ją z podglądem. Każde uruchomienie przypina jeden SHA na czas testów, pakowania i przygotowania opisu. Późniejsze scalenie PR-a nie zmienia już przygotowanego szkicu.
-4. **Przejrzyj szkic.** W podsumowaniu musi pojawić się `Ready for manual review`. Przejdź do szkicu przez link `Review draft`. Sprawdź tag, SHA, oba pliki i opis. Dopisz wymagane migracje i ograniczenia. Zachowaj ukryty komentarz `<!-- teams-mcp … -->` w treści. Łączy on wersję, rewizję, początek zakresu i sumę archiwum z wynikiem budowania.
-5. **Opublikuj w wybranym momencie.** Sprawdź, czy w międzyczasie nikt nie zajął tagu ani nie zmienił plików. Dla RC pozostaw zaznaczone `pre-release` i wyłączone `latest`. Dopiero [Publish release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) udostępnia wydanie. Do publikacji trafiają pliki ze szkicu.
+Możesz budować lokalny commit. Do publikacji musi on być dostępny również
+w repozytorium `origin` na GitHubie. Task nie wypycha gałęzi. Wynik
+[Required CI](CI-PLAN.md#co-potwierdza-required-ci) dotyczy scalania do
+`main`. Publikacja nie pyta o status CI.
 
-## Co sprawdza automatyzacja
+Aby sprawdzić zmiany przed commitem, uruchom `task test` z zależnościami
+w pamięci podręcznej Cargo. `task package` buduje aplikację i weryfikuje
+DMG w `dist/`. Oba zadania przyjmują `TAG=nightly`. Żadne z nich niczego
+nie publikuje. Każda nowa publikacja buduje paczkę z wybranego commita.
 
-- [Warunki uruchomienia](scripts/prepare_release.py) wymagają ręcznego wywołania z [chronionej gałęzi](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context) `main`. W tym repozytorium reguła blokuje jej usuwanie i force push. Własny fork musi mieć ochronę lub aktywny zestaw reguł obejmujący `main`. Jedna grupa współbieżności chroni trwające przygotowanie przed anulowaniem przez kolejne.
-- [Kontrola wersji](scripts/release_checks.py) porównuje formularz z manifestem i `cargo metadata --locked`. Workflow wyprowadza z wersji nazwę tagu `v<wersja>` oraz nazwy plików. Zajęty tag, opublikowana wersja lub inny aktywny szkic zatrzymują pracę. Przy istniejącym tagu [GitHub ignoruje wskazany SHA](https://docs.github.com/en/rest/releases/releases#create-a-release).
-- Na runnerze `macos-15` [skrypt pakowania](scripts/package-teams-mcp.py) wymaga natywnego Rust `aarch64-apple-darwin`. Kompiluje panel w Swift, sprawdza podpis ad hoc aplikacji, zgodność wbudowanego serwera z CLI oraz odczyt stanu bez zakładania katalogu sesji. Sprawdza architekturę i biblioteki rozpakowanych programów, `--version`, odpowiedzi MCP `initialize` i `tools/list` oraz zakończenie po EOF w trybie demo i bez zapisanej sesji. CI nie loguje się do Teams.
-- Tylko ostatnie zadanie ma `contents: write`. Uprawnienie to jest potrzebne także do [wygenerowania opisu](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release). Zadanie pobiera artefakt po identyfikatorze z tego samego uruchomienia, sprawdza jego zawartość i porównuje sumę z wynikiem zadania macOS. Nie uruchamia pobranego programu.
-- [Klient GitHuba](scripts/release_api.py) tworzy wyłącznie szkic z `draft: true`, przypiętym SHA i nazwą zaczynającą się od `[INCOMPLETE - do not publish]`. Przesyła oba pliki według ID wydania. Sprawdza [listę załączników](https://docs.github.com/en/rest/releases/assets#list-release-assets), nazwy, stan `uploaded`, rozmiary i SHA-256. W razie braku skrótu pobiera plik i oblicza sumę. Usuwa ostrzeżenie z tytułu po udanej weryfikacji.
+### Wersje i instalacje
 
-Automatyzacja wymaga dokładnie dwóch niepustych plików dla wersji `V`.
+- Numer w tagu `vX.Y.Z` lub `vX.Y.Z-rc.N` musi odpowiadać
+  `workspace.package.version` w [Cargo.toml](Cargo.toml) wybranej rewizji.
+  Zmianę wersji i [Cargo.lock](Cargo.lock) uwzględnij wcześniej w commicie.
+  Wersje 0.x i wszystkie RC są oznaczane jako pre-release.
+- Nightly to wydanie wstępne na żądanie. Tag zawiera datę commita i skrót
+  SHA, np. `nightly-20261223-3c5b29b`. Wersja w Cargo pozostaje bez zmian.
+  Wybierz kod obsługujący wariant `nightly`.
+- [Obie instalacje](docs/decisions/0070-nightly-installation.md) mogą działać
+  równocześnie. `Teams MCP.app` używa domyślnie portu `40615`, a
+  `Teams MCP Nightly.app` portu `40616`. Zaloguj się i nadaj uprawnienia
+  osobno. Kolejne nightly aktualizuje tylko instalację nightly.
 
-| Załącznik | Zawartość |
+## Jak sprawdzić wynik
+
+1. [Taskfile](Taskfile.yml) pobiera zależności z blokady Cargo i uruchamia
+   `test` oraz `package` na Apple Silicon. Te zadania pracują offline bez
+   zmiennych `GH_TOKEN` i `GITHUB_TOKEN`. Błąd zatrzymuje proces.
+2. Cargo i `swiftc` budują serwer i menu. Po dodaniu licencji i instrukcji
+   `codesign` podpisuje aplikację ad hoc, a `hdiutil` tworzy DMG.
+   Obraz zawiera też skrót do Applications. [Weryfikacja](scripts/package-teams-mcp.py)
+   montuje obraz tylko do odczytu, sprawdza podpis i kopiuje aplikację.
+   Obejmuje architekturę arm64, biblioteki, podpis, wersję, profil, port
+   serwera, `status`, `initialize`, `tools/list` i zakończenie po EOF.
+   Task wypisuje ścieżkę i SHA-256 obrazu.
+3. `task publish` tworzy [opis zmian](scripts/release_notes.py) od ostatniego
+   opublikowanego `vX.Y.Z` serwera w historii wybranego commita, w tym 0.x.
+   Pomija bieżący tag, szkice, RC i nightly. Bez takiego wydania zaczyna
+   od rozgałęzienia forka. Grupuje PR-y według [etykiet](.github/release.yml)
+   i dodaje bezpośrednie commity.
+4. Polecenia `gh api` w zadaniach `github` i `upload` tworzą tymczasowy
+   szkic i przesyłają jeden DMG. [Kontrola załącznika](scripts/prepare_release.py)
+   porównuje nazwę, stan, rozmiar i SHA-256 pliku.
+   Gdy GitHub nie podaje sumy, pobiera załącznik i oblicza ją lokalnie.
+   Po weryfikacji Task tworzy brakujący tag dla wybranego SHA, publikuje wydanie
+   i zwraca URL. Suma jest w opisie. GitHub osobno pokazuje archiwa źródeł.
+
+## Po błędzie
+
+Powtórz `task publish` z tym samym `TAG`. Każde nowe budowanie rozpoczyna się od testów.
+Aby zachować rewizję po zmianie gałęzi, użyj `REF=<pełny SHA>`
+z poprzedniej próby. Nie musisz zachowywać poprzedniego pliku.
+
+| Stan na GitHubie | Wynik kolejnej próby |
 |---|---|
-| `teams-mcp-V-aarch64-apple-darwin.tar.gz` | Serwer `teams-mcp`, panel `Teams MCP.app` dla macOS 14 lub nowszego na Apple Silicon, przewodnik użytkownika i licencja |
-| `teams-mcp-V-aarch64-apple-darwin.tar.gz.sha256` | SHA-256 archiwum oraz jego nazwa |
+| Szkic bez tagu w Git | Nowa próba może wskazać inny commit. Zastąpi szkic wraz z ręcznymi zmianami i plikami. |
+| Tag wskazuje ten sam commit, wydania brakuje lub próba była niekompletna | Task zachowa tag, przygotuje świeży DMG i opis, ponownie sprawdzi przesłany plik i opublikuje wydanie. |
+| Tag wskazuje inny commit | Task zatrzyma się bez przesuwania tagu. Wybierz pierwotny SHA albo nową wersję zgodną z Cargo. |
+| Zweryfikowane nightly z tego commita jest już publiczne | Task zwróci istniejący URL bez ponownego budowania. |
+| Kompletne wydanie numerowane jest już publiczne | Task zakończy pracę bez nadpisywania wersji. |
 
-GitHub może dodatkowo udostępnić własne archiwa kodu źródłowego. SHA-256 pozwala sprawdzić integralność. Podpis dystrybucyjny wydawcy i notaryzacja Apple pozostają poza tym procesem.
-
-## Skąd pochodzi opis wydania
-
-[Generator](scripts/release_notes.py) wyznacza zakres od ostatniego opublikowanego stabilnego wydania serwera osiągalnego z wybranego SHA. Pomija szkice, RC i wydania aplikacji desktopowej. RC również zawiera pełny zakres od poprzedniej wersji stabilnej.
-
-Przy pierwszym wydaniu lista PR-ów i bezpośrednich zmian zaczyna się po [rewizji rozgałęzienia forka](https://github.com/danieldaeschle/rusty-teams/commit/7210e57d4a73c4ba59b8cefe916f139445c51531). Jeśli istnieje techniczny tag `mcp-base`, musi wskazywać dokładnie tę rewizję. Workflow sam go nie tworzy. Przy znanym tagu początkowym GitHub generuje opis z jawnym `previous_tag_name`, `tag_name` i `target_commitish`. Błąd generatora zatrzymuje przygotowanie nowego szkicu.
-
-[Konfiguracja kategorii](.github/release.yml) grupuje PR-y według etykiet. Pozostałe PR-y trafiają do `Other changes`. Bezpośrednie commity mają osobną sekcję. [Szablon](.github/release-notes.md) zawiera instalację, logowanie, uprawnienia, aktualizację, sprawdzanie sumy i ograniczenia. Przed każdym wydaniem zaktualizuj opis znanych ograniczeń, jeśli wyniki testów na koncie się zmieniły.
-
-## Wznowienie i awarie
-
-- Przy przerwanym przesyłaniu wybierz **Re-run failed jobs** w tym samym uruchomieniu. Zachowasz sprawdzony artefakt i SHA. Wznowienie sprawdza identyfikator, tag, rewizję, komentarz i już dołączone pliki. Uzupełnia tylko brakujące załączniki. Zachowuje ręczne zmiany opisu. Ponowienie kompletu weryfikuje pliki bez ich nadpisywania.
-- Przy różnicy sum, obcym pliku, uszkodzonym załączniku, zmianie rewizji lub brakującym komentarzu wstrzymaj publikację. Obejrzyj szkic i zdecyduj, czy go odrzucić. Tylko po odrzuceniu nieopublikowanego szkicu przygotuj inną rewizję pod tym samym numerem. Nie usuwaj tagów opublikowanych wersji.
-- Osoby z prawem zapisu mogą publikować w interfejsie GitHuba. Ochrona gałęzi `main` nie ogranicza tej czynności do właściciela. Jeżeli jest to wymagane, sprawdź uprawnienia współpracowników oraz reguły tagów `v*`.
+Przy błędzie dostępu sprawdź `gh auth status`, uprawnienia konta, repozytorium
+`origin` i dostępność commita. Przy konflikcie z innym wydaniem sprawdź
+[zasady ponawiania](docs/decisions/0068-local-release.md#retrying-a-publication).
+Polecenie `python3 -B -m unittest discover -s scripts` uruchamia Task
+w tymczasowych repozytoriach z symulacją kompilacji i GitHub CLI.
+Te testy nie wymagają konta ani połączenia z GitHubem.
 
 ## Aktualizacja i powrót do poprzedniej wersji
 
-Pobierz oba pliki do osobnego katalogu. Zastąp numer w przykładzie wybraną wersją.
+Wykonaj polecenie sprawdzające SHA-256 z opisu wydania w katalogu pobranego
+pliku. Po wyniku `OK` zamknij klientów MCP i aplikację danego wariantu.
+Zachowaj kopię poprzedniej aplikacji. Otwórz DMG i przeciągnij aplikację
+do Applications. Przy przejściu z osobnego CLI ustaw ścieżkę do
+`Contents/MacOS/teams-mcp` w aplikacji zgodnie z [instrukcją](README.md#install).
+Przy aktualizacji pomiń `logout --confirm`, który usuwa sesję i uprawnienia.
 
-```sh
-version=0.9.0
-name="teams-mcp-$version-aarch64-apple-darwin"
-shasum -a 256 -c "$name.tar.gz.sha256" &&
-  tar -xzf "$name.tar.gz" &&
-  "./$name/teams-mcp" --version
-```
-
-Zamknij połączenie klienta MCP i poczekaj na zakończenie procesu. Jeżeli używasz panelu, zakończ go i wymień całą aplikację `Teams MCP.app`. Zachowaj kopię poprzedniej wersji. Podmień również osobno zainstalowany program `teams-mcp`, jeśli klient z niego korzysta. Jeżeli klient korzystał z nazwanych profili, zastosuj [instrukcję aktualizacji](crates/teams-mcp/README.md#upgrading-from-named-profiles). Serwer zachowuje sesję `work`, jej uprawnienia i dziennik operacji. Pozostałe pliki pozostają nietknięte. Usuń `--profile` i jego wartość z konfiguracji klienta i skryptów. Wznów tylko klienta, który ma korzystać z tej sesji. Sprawdź `session_status`. Przy aktualizacji pomiń `logout --confirm`, który usuwa dane sesji.
-
-Przy regresji przywróć poprzedni plik, jeśli format profilu pozostał zgodny. Przed nieodwracalną migracją opisz sposób wykonania lokalnej kopii. W repozytorium zachowaj opublikowany tag i załączniki, dodaj ostrzeżenie w opisie wadliwej wersji i przygotuj poprawkę z nowym numerem.
-
-## Sprawdzenie procesu
-
-`python3 -B -m unittest discover -s scripts` uruchamia lokalne testy, w tym historię Git i symulację API wydań. `scripts/test-teams-mcp.sh` obejmuje także testy serwera. Po scaleniu workflow do `main` wykonaj próbę `dry_run`. Do sprawdzenia rzeczywistej publikacji użyj świadomie wybranej wersji RC. Po publikacji pobierz oba załączniki, porównaj sumy z podsumowaniem Actions i sprawdź stdio na Macu z Apple Silicon.
+Jeżeli format profilu pozostał zgodny, możesz przywrócić poprzednią
+aplikację. Przed nieodwracalną migracją opisz sposób wykonania kopii
+profilu. Wadliwą wersję oznacz ostrzeżeniem i wydaj poprawkę z nowym numerem.

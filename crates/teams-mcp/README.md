@@ -5,7 +5,9 @@ The standalone server reads Teams data on demand and supports
 starts disabled. You can try the [offline demo](#run-the-demo) without signing in.
 
 The server requires **macOS on Apple Silicon** (`aarch64-apple-darwin`).
-Install `teams-mcp` on your PATH or use its absolute path for each command below.
+Open the DMG and drag the app into Applications. For the commands below,
+put `/Applications/Teams MCP.app/Contents/MacOS` on your PATH or use the
+full path to the bundled `teams-mcp` executable.
 The browser profile is separate from the desktop app and from your normal browser.
 
 For stdio, the MCP client runs `teams-mcp stdio`. It waits silently for one JSON-RPC message per
@@ -22,7 +24,11 @@ session lifetime or individual operations.
 
 Each installation supports one Teams account and one active transport.
 Different Macs keep their own sign-in and grants. On one Mac, all connected
-clients share the same session and grants.
+clients of one installation share the same session and grants.
+
+**Teams MCP Nightly.app** uses a separate session, grants, operation
+journal and HTTP token. It can run alongside **Teams MCP.app**.
+Use the menu and CLI from the same app. Updating nightly keeps its own data.
 
 1. Choose [Streamable HTTP](#streamable-http) for a URL and Bearer token,
    or configure one local **stdio** client as shown below.
@@ -85,7 +91,8 @@ For a CLI-only setup, start the server in a terminal.
 teams-mcp http --port 40615
 ```
 
-The default endpoint is `http://127.0.0.1:40615/mcp`. Omitting `--port`
+The default endpoint is `http://127.0.0.1:40615/mcp` for numbered releases
+and `http://127.0.0.1:40616/mcp` for nightly. Omitting `--port`
 reuses the saved port. If you see `http_port_in_use`, choose another port.
 A failed bind leaves the previous setting intact. In a second terminal,
 run `teams-mcp http-token | pbcopy` to copy the token without printing it on
@@ -136,7 +143,7 @@ Open **MCP Server → Client Setup** to see the connection settings, even when
 the server is inactive. For stdio, use **Copy Path** for the client's command field and
 enter `stdio` as the only argument. **Copy JSON** includes the full path to
 the executable in this app. If you have other servers configured, add just
-the `teams` entry to your existing `mcpServers` object. Copy the path again if
+the `teams` or `teams-nightly` entry to your existing `mcpServers` object. Copy the path again if
 you move the app. Call `session_status` from your client to test the connection.
 
 Choose **Start Server** to start a local server before connecting a client.
@@ -815,7 +822,8 @@ start retries it before allowing access.
   Chrome without the temporary app copy that can trigger a system warning.
   If a Chrome update interrupts the managed session, restart the server
   and choose **Check Session**.
-- The default directory is `~/Library/Application Support/RustyTeamsMcp`.
+- The default directory is `~/Library/Application Support/RustyTeamsMcp`
+  or `~/Library/Application Support/RustyTeamsMcpNightly` for nightly.
   If your installation overrides `TEAMS_MCP_HOME`, use the same private,
   absolute data directory for the client, menu and terminal. Finder does not
   inherit shell settings. Only the owner may access this directory. The browser
@@ -938,18 +946,20 @@ Write tools are unavailable even when called directly by name.
 
 From a checkout, use `cargo build --locked` for a debug binary or
 `cargo install --locked --path crates/teams-mcp` to install the executable.
-See the [implementation plan](../../MCP-PLAN.md) for the release criteria.
+See [CI and local verification](../../CI-PLAN.md) for the release criteria
+and the [release guide](../../RELEASE-PLAN.md) for packaging.
 
-The [offline suite](../../scripts/test-teams-mcp.sh) uses synthetic data and
+The [offline suite](../../Taskfile.yml) uses synthetic data and
 temporary profiles. It tests stdio over pipes and HTTP on loopback, checks the
 owner channel and simulates Teams at the browser transport boundary. It also
 checks that the server dependency tree stays independent of the desktop,
-Axum and calendar integrations. Run it from a checkout with Bash,
+Axum and calendar integrations. Run it from a checkout with Task 3.48+,
 a native `aarch64-apple-darwin` Rust toolchain including rustfmt, cached Cargo
-dependencies, Node.js and Python 3.11+.
+dependencies, Node.js 22 and Python 3.11.4+.
 
 ```sh
-./scripts/test-teams-mcp.sh
+task test
+task test TAG=nightly
 ```
 
 To run just the approval, delivery and recovery cases, use the following tests.

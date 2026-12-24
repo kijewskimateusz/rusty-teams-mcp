@@ -1,0 +1,18 @@
+name: Prepare portable Rust checks
+description: Stage the server workspace and fetch locked dependencies for this runner
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rustfmt
+    - run: python3 -B scripts/package-teams-mcp.py --stage standalone
+      shell: bash
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: standalone
+    - name: Fetch locked dependencies
+      working-directory: standalone
+      shell: bash
+      run: >-
+        cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"

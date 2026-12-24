@@ -16,9 +16,11 @@ Statuses: `proposed`, `accepted`, `superseded`.
 
 Records 0001–0042 describe the original [Rusty Teams source tree](https://github.com/danieldaeschle/rusty-teams/tree/7210e57d4a73c4ba59b8cefe916f139445c51531).
 Paths inside those records refer to that revision. Records from 0043 onwards
-describe this fork. [ADR 0056](0056-apple-silicon-only.md) updates the platform
-scope of 0045, 0049, 0054 and 0055. [ADR 0057](0057-release-draft-verification.md)
-implements the manual release process for the Apple Silicon package.
+describe this fork. [ADR 0056](0056-apple-silicon-only.md) updated the platform
+scope of 0045, 0049, 0054 and 0055. [ADR 0067](0067-portable-ci.md) retains
+Apple Silicon as the sole supported platform and moves portable checks to
+Ubuntu. [ADR 0068](0068-local-release.md) moves native release verification
+from GitHub Actions to a local Mac.
 
 | | Decision |
 |---|---|
@@ -73,9 +75,9 @@ implements the manual release process for the Apple Silicon package.
 | [0052](0052-mcp-message-transfers.md) | Proposed for this fork — Bind forwards and file transfers to reviewed destinations |
 | [0053](0053-mcp-scheduled-messages.md) | Proposed for this fork — Keep scheduled delivery in Teams and scope channel notifications |
 | [0054](0054-server-source-boundary.md) | Proposed for this fork — Keep the server source tree self-contained |
-| [0055](0055-release-approval.md) | Proposed for this fork — Prepare tested release drafts on demand |
-| [0056](0056-apple-silicon-only.md) | Proposed for this fork — Support only macOS on Apple Silicon |
-| [0057](0057-release-draft-verification.md) | Proposed for this fork — Verify the tested archive before handing over a release draft |
+| [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
+| [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
+| [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
 | [0058](0058-menu-bar.md) | Proposed for this fork — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
 | [0060](0060-menu-server-start.md) | Proposed for this fork — Start one stdio session from the menu |
@@ -85,5 +87,9 @@ implements the manual release process for the Apple Silicon package.
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
+| [0067](0067-portable-ci.md) | Proposed for this fork — Require portable checks on Ubuntu and run native tests locally |
+| [0068](0068-local-release.md) | Proposed for this fork — Publish from a local Apple Silicon Mac with one command |
+| [0069](0069-release-dmg.md) | Proposed for this fork — Distribute the app and bundled server in one disk image |
+| [0070](0070-nightly-installation.md) | Proposed for this fork — Install nightly builds separately from numbered releases |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

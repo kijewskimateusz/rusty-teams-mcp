@@ -1,7 +1,7 @@
 # teams-mcp roadmap
 
 The [standalone fork](MCP-PLAN.md) supports only
-[macOS on Apple Silicon](docs/decisions/0056-apple-silicon-only.md).
+[macOS on Apple Silicon](docs/decisions/0067-portable-ci.md).
 It uses interactive Teams Web sign-in, stdio or local Streamable HTTP and on-demand
 requests to Microsoft. The [server guide](crates/teams-mcp/README.md) describes
 access limits and the behavior of each tool.
@@ -77,12 +77,13 @@ access limits and the behavior of each tool.
 
 ## Distribution
 
-Each release packages the `aarch64-apple-darwin` executable, menu app, guide and license
-in one `.tar.gz` archive with a separate `.sha256` file. The
-[manual workflow](.github/workflows/build.yml) tests the selected commit and
-previews release notes by default. A maintainer can prepare a verified draft,
-review the notes and both files, then [publish on demand](RELEASE-PLAN.md).
-A merge to `main` runs tests only.
+[Portable checks](CI-PLAN.md) run on Ubuntu. The supported platform remains
+macOS on Apple Silicon. A maintainer [tests and publishes](RELEASE-PLAN.md)
+from a local Mac. Each release includes one verified DMG with the menu
+app, bundled server, guide and license. Its SHA-256 is in the release notes.
+
+[On-demand nightlies](docs/decisions/0070-nightly-installation.md) run
+alongside numbered releases with their own sign-in and permissions.
 
 ## Later work
 
