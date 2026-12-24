@@ -56,6 +56,13 @@ class DescriptionTests(unittest.TestCase):
         self.assertTrue(check("<!--\n" + BODY + "-->\n", []))
         self.assertTrue(check("<!--\n" + BODY, []))
 
+    def test_list_fences_hide_examples_without_hiding_later_sections(self):
+        for marker in ("- ", "1. ", "10. "):
+            indent = " " * len(marker)
+            sample = f"{marker}```markdown\n{indent}![demo](demo.png)\n{indent}```\n"
+            self.assertTrue(check(BODY + "## Screenshot\n" + sample, ["macos/Menu.swift"]))
+            self.assertEqual(check(sample + BODY, []), [])
+
     def test_only_production_swift_needs_evidence_in_screenshot(self):
         self.assertEqual(check(BODY, ["macos/Tests/Panel.swift", "macos/Info.plist"]), [])
         paths = ["macos/Panel.swift"]
@@ -68,7 +75,9 @@ class DescriptionTests(unittest.TestCase):
                 self.assertIn("**Screenshot**", " ".join(check(body + evidence, paths)))
         for evidence in (example, '<img width="200" src="https://example.org/demo.png">',
                          '<img width="200"\n src="https://example.org/demo.png">',
+                         '<img width="200"\n    src="https://example.org/demo.png">',
                          '![demo](menu(1).png)',
+                         '![demo](menu(round(1)).png)', '![demo](\n    demo.png\n)',
                          "- [x] No visible change — only the storage format changed."):
             with self.subTest(evidence=evidence):
                 self.assertEqual(check(body + evidence, paths), [])

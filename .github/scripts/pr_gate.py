@@ -8,7 +8,7 @@ import sys
 import urllib.request
 
 IMAGE = re.compile(
-    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|(?:[^()<>\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\s*\)'
+    r'(?<!\\)!\[[^\]\n]*\]\(\s*(?:<[^<>]+>|[^<>\s]+)(?:\s+"[^"]*")?\s*\)'
     r"""|<img\b[^>]*?\ssrc\s*=\s*(["'])[^"'\s>]+\1[^>]*>""",
     re.IGNORECASE,
 )
@@ -19,8 +19,12 @@ VENDOR = re.compile(r"\bvendor\b(?:/\S*)?", re.IGNORECASE)
 def has_evidence(lines: list[str]) -> bool:
     if any(NO_CHANGE.match(line) for line in lines):
         return True
-    content = "\n".join(line for line in lines if not line.startswith(("    ", "\t")))
-    return bool(IMAGE.search(re.sub(r"`+[^`]*`+", "", content)))
+    content = re.sub(r"`+[^`]*`+", "", "\n".join(lines))
+    for image in IMAGE.finditer(content):
+        start = content.rfind("\n", 0, image.start()) + 1
+        if not content.startswith(("    ", "\t"), start):
+            return True
+    return False
 
 
 def visible_lines(body: str):
@@ -36,8 +40,10 @@ def visible_lines(body: str):
             if not end:
                 continue
             in_comment = False
-        if opening := re.match(r" {0,3}(`{3,}|~{3,})", line):
-            fence = re.compile(r" {0,3}" + opening[1] + opening[1][0] + r"*[ \t]*")
+        if opening := re.match(r"( {0,3}(?:[-*+]|\d+[.)]) +)? {0,3}(`{3,}|~{3,})", line):
+            indent = " " * len(opening[1] or "")
+            marker = opening[2]
+            fence = re.compile(indent + r" {0,3}" + marker + marker[0] + r"*[ \t]*")
             continue
         line = re.sub(r"<!--.*?-->", "", line)
         line, start, _ = line.partition("<!--")
