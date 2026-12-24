@@ -37,6 +37,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 - No data from a real Teams account in code, tests, logs or screenshots. Use `--demo`.
 - Testing on a real account follows the table in `GUARDRAILS.md`: nothing to other people without the account owner's yes, clean up afterwards.
 - Teams behaviour you copy needs a source. `docs/research/` is local and may be missing. Name the source in the PR (Teams docs, a screenshot, the web client). If you have none, ask in the issue.
+- Test owner controls through the macOS menu and private Rust helper with an isolated synthetic profile. Keep permission edits and write decisions out of MCP.
 - Keep stdout for MCP frames. Preserve the owner approval, conversation scope and profile isolation checks.
 - The desktop forks under `vendor/` were removed. Explain any vendoring change in the commit body.
 

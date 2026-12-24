@@ -15,11 +15,9 @@ use crate::tools::LiveTools;
 
 const HANDSHAKE: Duration = Duration::from_secs(3);
 
-async fn accept(profile: &Profile) -> Result<UnixStream> {
-    let mut listener = Listener::bind(profile, Endpoint::Stdio)?;
+async fn accept(profile: &Profile, mut listener: Listener) -> Result<UnixStream> {
     let expected = profile.key()?;
-    // The menu keeps stdin open and waits for this signal on its private stderr pipe.
-    eprintln!("ready");
+
     loop {
         let mut stream = listener.accept().await?;
         if let Ok(Ok(key)) = timeout(HANDSHAKE, super::receive::<DirectoryKey>(&mut stream)).await
@@ -31,12 +29,8 @@ async fn accept(profile: &Profile) -> Result<UnixStream> {
     }
 }
 
-pub(crate) async fn serve(manager: Arc<Manager>) -> Result<()> {
-    let mut parent = tokio::io::stdin();
-    let stream = tokio::select! {
-        stream = accept(&manager.profile) => stream?,
-        _ = parent.read_u8() => return Ok(()),
-    };
+pub(super) async fn serve(manager: Arc<Manager>, listener: Listener) -> Result<()> {
+    let stream = accept(&manager.profile, listener).await?;
     // The listener has been dropped. The client now owns the session lifetime.
     let (input, output) = stream.into_split();
     LiveTools::run(manager, input, output)
@@ -44,7 +38,7 @@ pub(crate) async fn serve(manager: Arc<Manager>) -> Result<()> {
         .map_err(|_| Failure::ProtocolError)
 }
 
-async fn connect(profile: &Profile) -> Result<UnixStream> {
+pub(crate) async fn connect(profile: &Profile) -> Result<UnixStream> {
     let mut stream = platform::try_connect(profile, Endpoint::Stdio)
         .await?
         .ok_or(Failure::ProfileInUse)?;

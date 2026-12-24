@@ -154,6 +154,14 @@ impl Key {
         })
     }
 
+    fn visible(&self, settings: &Settings) -> bool {
+        (self.kind != Kind::Activity || settings.permissions().2)
+            && self.conversation_id.as_deref().map_or(
+                settings.activity == ActivityAccess::IncludingGeneral,
+                |id| allowed(settings, id),
+            )
+    }
+
     fn view(&self, at: DateTime<Utc>) -> Value {
         let mut data = json!(self);
         data["received_at"] = json!(at);
@@ -171,6 +179,7 @@ impl Key {
 }
 
 struct Entry {
+    revoked: bool,
     cursor: String,
     key: Key,
     at: DateTime<Utc>,
@@ -262,13 +271,18 @@ impl Journal {
     }
 
     fn record(&mut self, key: Key, at: DateTime<Utc>) -> bool {
-        if self.entries.iter().any(|item| item.key == key) {
+        if self
+            .entries
+            .iter()
+            .any(|item| !item.revoked && item.key == key)
+        {
             return false;
         }
         if self.entries.len() >= CAPACITY {
             self.gap(GapReason::JournalOverflow);
         }
         self.entries.push_back(Entry {
+            revoked: false,
             cursor: token(),
             key,
             at,
@@ -297,11 +311,12 @@ impl Journal {
             .index
             .filter(|_| after.epoch == self.epoch)
             .unwrap_or_default();
-        let event = self
-            .entries
-            .iter()
-            .skip(index)
-            .find(|e| self.connection == Connection::Connected && input.accepts(&e.key));
+        let event = self.entries.iter().skip(index).find(|e| {
+            self.connection == Connection::Connected
+                && input.accepts(&e.key)
+                && e.key.visible(settings)
+                && !e.revoked
+        });
         if event.is_none() && !expired {
             return Ok(None);
         }
@@ -376,6 +391,14 @@ impl Window {
         }
     }
 
+    pub(super) fn restrict(&self, settings: &Settings) {
+        self.update(|j| {
+            for entry in &mut j.entries {
+                entry.revoked |= !entry.key.visible(settings);
+            }
+        });
+    }
+
     pub(super) fn fail(&self, error: Failure) {
         self.update(|j| j.failure = Some(error));
         self.stop.cancel();
@@ -390,18 +413,20 @@ impl Window {
         &self,
         input: &WaitForEvent,
         after: &Checkpoint,
-        settings: &Settings,
+        access: &super::permissions::RequestAccess,
     ) -> Result<Value> {
         let mut changes = self.changes.subscribe();
         let deadline = tokio::time::sleep(Duration::from_secs(input.timeout_seconds.unwrap_or(30)));
         tokio::pin!(deadline);
         loop {
             let expired = deadline.is_elapsed();
+            let settings = access.lock().unwrap().clone();
+            input.validate(&settings)?;
             if let Some(answer) = self
                 .journal
                 .lock()
                 .unwrap()
-                .answer(input, after, expired, settings)?
+                .answer(input, after, expired, &settings)?
             {
                 return Ok(answer);
             }
@@ -415,11 +440,11 @@ impl Window {
 
 impl Manager {
     pub async fn call_wait(self: &Arc<Self>, input: WaitForEvent) -> CallResult<Value> {
-        let (window, lease, settings, generation, after, loss) = {
+        let (window, lease, access, generation, after, loss) = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
             input.validate(&local.settings)?;
-            let settings = local.settings.clone();
+
             let generation = local.generation.clone();
             let (window, after) = loop {
                 if let Some(window) = &local.window {
@@ -431,15 +456,12 @@ impl Manager {
                 }
                 let window = Arc::new(Window::new());
                 local.window = Some(window.clone());
-                tokio::spawn(
-                    self.clone()
-                        .observe(window, settings.clone(), generation.clone()),
-                );
+                tokio::spawn(self.clone().observe(window, generation.clone()));
             };
             (
                 window.clone(),
                 Lease(window),
-                settings,
+                local.track(),
                 generation,
                 after,
                 local.loss.clone(),
@@ -448,7 +470,7 @@ impl Manager {
         let result = tokio::select! {
             biased;
             _ = generation.cancelled() => Err(Failure::AccessDenied),
-            result = window.wait(&input,&after,&settings) => result,
+            result = window.wait(&input, &after, &access) => result,
         };
         drop(lease);
         if window.stop.is_cancelled() {
@@ -461,29 +483,38 @@ impl Manager {
         // Never expose buffered identifiers across a switch of account or grant.
         tokio::select! {
             biased;
-            _ = generation.cancelled() => Err(Failure::AccessDenied.into()),
-            result = self.call_read(Read::Me) => {
-                result?;
-                if let Some(&error) = loss.get() {return Err(CallError::lost(error));}
-                if generation.is_cancelled() {return Err(Failure::AccessDenied.into());}
-                Ok(answer)
+            _ = generation.cancelled() => return Err(Failure::AccessDenied.into()),
+            result = self.call_read(Read::Me) => result?,
+        };
+        if let Some(&error) = loss.get() {
+            return Err(CallError::lost(error));
+        }
+        if generation.is_cancelled() {
+            return Err(Failure::AccessDenied.into());
+        }
+        let settings = access.lock().unwrap();
+        input.validate(&settings)?;
+        let event = &answer["event"];
+        if event.is_object() {
+            let visible = event["conversation_id"].as_str().map_or(
+                settings.activity == ActivityAccess::IncludingGeneral,
+                |id| allowed(&settings, id),
+            );
+            if !visible || (event["kind"] == "activity" && !settings.permissions().2) {
+                return Err(Failure::AccessDenied.into());
             }
         }
+        Ok(answer)
     }
 
-    async fn observe(
-        self: Arc<Self>,
-        window: Arc<Window>,
-        settings: Settings,
-        generation: CancellationToken,
-    ) {
+    async fn observe(self: Arc<Self>, window: Arc<Window>, generation: CancellationToken) {
         let _slot = self.listener.lock().await;
         let mut listener = None;
         let result = tokio::select! {
             biased;
             _ = window.stop.cancelled()=>Ok(()),
             _ = generation.cancelled()=>Ok(()),
-            result = self.listen(&window,&settings,&generation,&mut listener)=>result,
+            result = self.listen(&window,&generation,&mut listener)=>result,
         };
         if let Err(error) = result {
             let mut active = self.active.lock().await;
@@ -516,7 +547,6 @@ impl Manager {
     async fn listen(
         self: &Arc<Self>,
         window: &Window,
-        settings: &Settings,
         generation: &CancellationToken,
         listener: &mut Option<Realtime>,
     ) -> Result<()> {
@@ -525,10 +555,11 @@ impl Manager {
             if window.stop.is_cancelled() || generation.is_cancelled() {
                 return Ok(());
             }
+            let settings = self.settings();
             let mut stage = Stage::Verification;
             let result = tokio::time::timeout(
                 Duration::from_secs(100),
-                self.connect(&mut active, settings, &mut stage, generation),
+                self.connect(&mut active, &settings, &mut stage, generation),
             )
             .await
             .unwrap_or(Err(Failure::RequestTimeout));
@@ -600,10 +631,10 @@ impl Manager {
                 },
                 RealtimeEvent::Message(event) => {
                     let at = event.received_at;
-                    let Some(key) = Key::decode(event, settings) else {
+                    let mut local = self.local.lock().unwrap();
+                    let Some(key) = Key::decode(event, &local.settings) else {
                         continue;
                     };
-                    let mut local = self.local.lock().unwrap();
                     if generation.is_cancelled() {
                         return Ok(());
                     }

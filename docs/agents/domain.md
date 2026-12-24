@@ -1,6 +1,6 @@
 # Domain documentation
 
-The menu, CLI and MCP tools share one vocabulary. Read the relevant terms
+The menu and MCP tools share one vocabulary. Read the relevant terms
 in [GLOSSARY.md](../../GLOSSARY.md) before naming a behavior in an issue,
 test or interface. For example, a grant to send can outlive many one-use
 approvals. Specify which one changes when describing a permissions bug.
@@ -19,8 +19,8 @@ approvals. Specify which one changes when describing a permissions bug.
 |---|---|
 | Which session does an HTTP client use? | [One Teams session](../decisions/0059-single-session.md) and [Streamable HTTP](../decisions/0061-streamable-http.md) |
 | How is a reply addressed? | [Conversation history and thread roots](../decisions/0046-mcp-history.md) |
-| Who can send, approve or retry a write? | [Reviewed writes](../decisions/0048-mcp-reviewed-writes.md), [menu permissions](../decisions/0062-menu-permissions.md) and [message review](../decisions/0063-menu-message-review.md) |
-| What changes when the owner edits a selection? | [Conversation picker](../decisions/0065-conversation-picker.md) |
+| Who can send, approve or retry a write? | [Write approvals](../../crates/teams-mcp/README.md#review-a-write) and [delivery checks](../decisions/0048-mcp-reviewed-writes.md) |
+| What changes when the owner edits a selection? | [Menu permissions](../../crates/teams-mcp/README.md#menu-permissions) and [private picker](../decisions/0065-conversation-picker.md) |
 
 ## Record a decision
 

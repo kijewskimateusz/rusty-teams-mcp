@@ -110,18 +110,13 @@ fn saved(id: &str, root: &str, msg: &str) -> Value {
 }
 
 async fn saved_access(server: &Manager, enabled: bool) {
-    server
-        .owner(
-            OwnerCommand::Access {
-                chats: None,
-                channels: None,
-                activity: None,
-                saved: Some(enabled),
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &server,
+        crate::PermissionChange {
+            saved: Some(enabled),
+            ..Default::default()
+        },
+    );
 }
 
 fn target(key: &str, id: &str, msg: &str, root: Option<&str>) -> MessageAction {
@@ -270,20 +265,22 @@ async fn saving_notes_uses_the_message_as_its_root_and_cannot_modify_another_cha
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    manager
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::Selected(
-                    [CHAT.to_owned(), "48:notes".to_owned()].into(),
-                )),
-                channels: None,
-                activity: None,
-                saved: Some(true),
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected(
+                [CHAT.to_owned(), "48:notes".to_owned()].into(),
+            )),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
     grant(&manager, Some("48:notes"), &[Save], true).await;
     fake.service(|s| {
         s.messages
@@ -342,20 +339,22 @@ async fn saved_sources_share_the_directory_and_keep_distinct_channel_addresses()
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     let other = "19:hidden@thread.tacv2";
-    manager
-        .owner(
-            OwnerCommand::Access {
-                chats: None,
-                channels: Some(Access::Selected(
-                    [CHANNEL.to_owned(), other.to_owned()].into(),
-                )),
-                activity: None,
-                saved: Some(true),
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            channels: Some(Access::Selected(
+                [CHANNEL.to_owned(), other.to_owned()].into(),
+            )),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
     fake.service(|s| {
         s.collections.saved = vec![
             saved(CHANNEL, "10", "10"),

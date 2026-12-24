@@ -5,8 +5,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Profile;
 use crate::error::{Failure, Result};
-use crate::{OwnerCommand, Profile, control};
 
 pub const DEFAULT_PORT: NonZeroU16 = NonZeroU16::new(if cfg!(feature = "nightly") {
     40616
@@ -76,27 +76,12 @@ pub(crate) fn saved_port(profile: &Profile) -> Option<u16> {
     Settings::load(profile).ok().flatten().map(|s| s.port.get())
 }
 
-/// Only this explicit owner command returns the secret. When serving, ask the
-/// profile lock holder to rotate it and read the new value locally.
-pub async fn http_token(regenerate: bool) -> Result<String> {
-    let profile = Profile::open()?;
-    let lock = profile.try_lock()?;
-    if profile.logout_pending()? {
-        return Err(Failure::LogoutPending);
-    }
-    if lock.is_none() {
-        if regenerate {
-            control::forward(&profile, OwnerCommand::RegenerateHttpToken).await?;
-        }
-        return Ok(Settings::load(&profile)?
-            .ok_or(Failure::ProfileInUse)?
-            .token);
-    }
-    let saved = Settings::load(&profile)?;
+pub(crate) fn http_token(profile: &Profile, regenerate: bool) -> Result<String> {
+    let saved = Settings::load(profile)?;
     if !regenerate && let Some(settings) = saved {
         return Ok(settings.token);
     }
     let settings = Settings::generate(saved.map_or(DEFAULT_PORT, |s| s.port))?;
-    settings.save(&profile)?;
+    settings.save(profile)?;
     Ok(settings.token)
 }

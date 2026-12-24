@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::time::timeout;
 
 async fn status(root: &std::path::Path) -> serde_json::Value {
-    let output = cli(root).arg("status").output().await.unwrap();
+    let output = cli(root).arg("menu-status").output().await.unwrap();
     assert!(output.status.success() && output.stderr.is_empty());
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -22,7 +22,7 @@ async fn menu_status_is_one_local_snapshot_without_creating_browser_data() {
         assert_eq!(status(&root).await, fresh);
         assert!(
             !cli(&root)
-                .arg("verify")
+                .arg("menu-verify")
                 .output()
                 .await
                 .unwrap()
@@ -36,13 +36,13 @@ async fn menu_status_is_one_local_snapshot_without_creating_browser_data() {
             status(&root).await,
             json!({"server":"active","state":"login_required","last_verified_at":null})
         );
-        let checked = cli(&root).arg("verify").output().await.unwrap();
+        let checked = cli(&root).arg("menu-verify").output().await.unwrap();
         assert!(!checked.status.success() && checked.stdout.is_empty());
         assert!(String::from_utf8_lossy(&checked.stderr).contains("login_required"));
         assert!(!root.join("p-work.browser").exists());
         let local = server.call("session_status", json!({}), false).await;
         assert_eq!(local["state"], "login_required");
-        assert_eq!(local["login_command"], "teams-mcp login");
+        assert_eq!(local["sign_in"], "Teams MCP menu");
         assert!(local.get("profile").is_none());
         server.close().await;
         assert_eq!(status(&root).await, fresh);
@@ -57,7 +57,7 @@ async fn previous_default_retains_its_sign_in_grants_and_journal_after_stop() {
         let root = temp.path().join("data");
         assert!(
             cli(&root)
-                .arg("stop")
+                .arg("menu-stop")
                 .output()
                 .await
                 .unwrap()
@@ -75,7 +75,7 @@ async fn previous_default_retains_its_sign_in_grants_and_journal_after_stop() {
         fs::write(root.join("p-work.operations.sqlite3"), "untouched").unwrap();
         fs::create_dir(root.join("p-work.browser")).unwrap();
         let mut server = Server::start(&root).await;
-        let output = cli(&root).arg("stop").output().await.unwrap();
+        let output = cli(&root).arg("menu-stop").output().await.unwrap();
         assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
         assert_eq!(
             status(&root).await,
@@ -127,7 +127,7 @@ async fn legacy_named_data_is_never_discovered_adopted_or_cleared() {
     assert_eq!(session["chat_access"], "none");
     assert!(
         cli(&root)
-            .args(["logout", "--confirm"])
+            .args(["menu-remove", "--confirm"])
             .output()
             .await
             .unwrap()
@@ -189,11 +189,11 @@ async fn menu_commands_never_follow_a_redirected_socket_or_report_a_locked_insta
             fs::remove_file(&local_socket).unwrap();
             fs::rename(&other_socket, &local_socket).unwrap();
             assert_eq!(status(&other_root).await["server"], "unavailable");
-            let missing = cli(&other_root).arg("stop").output().await.unwrap();
+            let missing = cli(&other_root).arg("menu-stop").output().await.unwrap();
             assert!(!missing.status.success());
         }
         assert_eq!(status(&root).await["server"], "unavailable");
-        let stop = cli(&root).arg("stop").output().await.unwrap();
+        let stop = cli(&root).arg("menu-stop").output().await.unwrap();
         assert!(!stop.status.success());
         assert_eq!(
             other.call("session_status", json!({}), false).await["state"],
@@ -217,7 +217,7 @@ async fn menu_and_server_agree_when_an_alias_crosses_the_unix_socket_path_limit(
     assert!(root.join("p-work.sock").as_os_str().len() <= 103);
     assert!(resolved.join("p-work.sock").as_os_str().len() > 103);
     assert_eq!(status(&resolved).await["server"], "active");
-    let stop = cli(&resolved).arg("stop").output().await.unwrap();
+    let stop = cli(&resolved).arg("menu-stop").output().await.unwrap();
     assert!(stop.status.success());
     assert!(
         timeout(Duration::from_secs(5), server.child.wait())
@@ -239,14 +239,14 @@ async fn menu_probe_rejects_an_unsafe_root_and_never_completes_pending_logout() 
     fs::write(root.join("p-work.logout"), "").unwrap();
     fs::create_dir(root.join("p-work.browser")).unwrap();
     assert_eq!(status(&root).await["server"], "unavailable");
-    let verify = cli(&root).arg("verify").output().await.unwrap();
+    let verify = cli(&root).arg("menu-verify").output().await.unwrap();
     assert!(
         !verify.status.success()
             && String::from_utf8_lossy(&verify.stderr).contains("logout_pending")
     );
     assert!(root.join("p-work.logout").exists() && root.join("p-work.browser").exists());
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-    let rejected = cli(&root).arg("status").output().await.unwrap();
+    let rejected = cli(&root).arg("menu-status").output().await.unwrap();
     assert!(!rejected.status.success() && rejected.stdout.is_empty());
 }
 
@@ -263,11 +263,11 @@ async fn one_server_owns_the_session_until_eof_and_logout_requires_confirmation(
         let sibling = root.join("p-other.browser");
         fs::create_dir(&selected).unwrap();
         fs::create_dir(&sibling).unwrap();
-        let denied = cli(&root).arg("logout").output().await.unwrap();
+        let denied = cli(&root).arg("menu-remove").output().await.unwrap();
         assert!(!denied.status.success());
         assert!(selected.exists());
         let logout = cli(&root)
-            .args(["logout", "--confirm"])
+            .args(["menu-remove", "--confirm"])
             .output()
             .await
             .unwrap();
@@ -332,14 +332,18 @@ async fn all_commands_reject_legacy_profile_selection_before_touching_local_data
     for action in [
         "stdio",
         "menu-server",
-        "status",
-        "verify",
-        "login",
-        "access",
-        "policy",
-        "review",
-        "stop",
-        "logout",
+        "menu-status",
+        "menu-setup",
+        "menu-verify",
+        "menu-login",
+        "menu-stop",
+        "menu-http",
+        "menu-token",
+        "menu-remove",
+        "menu-permissions",
+        "menu-directory",
+        "menu-review",
+        "menu-decision",
     ] {
         let help = cli(&root).args([action, "--help"]).output().await.unwrap();
         assert!(help.status.success());
@@ -364,7 +368,7 @@ async fn long_data_directory_still_supports_owner_commands() {
     let root = temp.path().join("data-directory".repeat(10));
     let server = Server::start(&root).await;
     let logout = cli(&root)
-        .args(["logout", "--confirm"])
+        .args(["menu-remove", "--confirm"])
         .output()
         .await
         .unwrap();
@@ -398,7 +402,7 @@ async fn a_logout_marker_cannot_redirect_cleanup_to_another_file() {
     std::os::unix::fs::symlink(&unrelated, root.join("p-work.logout")).unwrap();
     let directory = root.join("p-work.browser");
     fs::create_dir(&directory).unwrap();
-    for args in [&["logout", "--confirm"][..], &["stdio"]] {
+    for args in [&["menu-remove", "--confirm"][..], &["stdio"]] {
         let output = cli(&root).args(args).output().await.unwrap();
         assert!(!output.status.success());
         assert!(directory.exists());
@@ -417,7 +421,7 @@ async fn logout_refuses_an_unknown_browser_owner_or_a_shared_directory() {
     let lock = directory.join("SingletonLock");
     symlink("unknown-host-40000", &lock).unwrap();
     let logout = cli(&root)
-        .args(["logout", "--confirm"])
+        .args(["menu-remove", "--confirm"])
         .output()
         .await
         .unwrap();
@@ -425,7 +429,7 @@ async fn logout_refuses_an_unknown_browser_owner_or_a_shared_directory() {
     assert!(root.join("p-work.logout").exists() && directory.exists());
     fs::remove_file(lock).unwrap();
     let retry = cli(&root)
-        .args(["logout", "--confirm"])
+        .args(["menu-remove", "--confirm"])
         .output()
         .await
         .unwrap();
@@ -439,7 +443,7 @@ async fn start_menu(root: &std::path::Path) -> tokio::process::Child {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut child = cli(root)
-        .arg("menu-server")
+        .arg("menu-setup")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -456,84 +460,37 @@ async fn start_menu(root: &std::path::Path) -> tokio::process::Child {
 }
 
 #[tokio::test]
-async fn menu_start_serves_one_real_stdio_client_and_stops_on_eof() {
+async fn setup_only_holds_one_profile_until_parent_exit_or_stop() {
     timeout(Duration::from_secs(20), async {
         for folder in ["data", &"long-folder".repeat(12)] {
             let temp = tempfile::tempdir_in("/tmp").unwrap();
             let root = temp.path().join(folder);
-            let menu = start_menu(&root).await;
-            let duplicate = cli(&root).arg("menu-server").output().await.unwrap();
-            assert!(!duplicate.status.success());
-            let server = Server::start(&root).await;
-            assert_eq!(
-                server.call("session_status", json!({}), false).await["state"],
-                "login_required"
-            );
-            let busy = cli(&root).arg("stdio").output().await.unwrap();
-            assert!(!busy.status.success());
-            assert!(String::from_utf8_lossy(&busy.stderr).contains("profile_in_use"));
-            assert!(busy.stdout.is_empty());
-            assert_eq!(status(&root).await["server"], "active");
-            server.close().await;
-            let output = menu.wait_with_output().await.unwrap();
-            assert!(
-                output.status.success() && output.stdout.is_empty() && output.stderr.is_empty()
-            );
-            assert_eq!(status(&root).await["server"], "inactive");
-            assert!(!root.join("p-work.browser").exists());
-            Server::start(&root).await.close().await;
-        }
-    })
-    .await
-    .unwrap()
-}
-
-#[tokio::test]
-async fn menu_wait_ends_on_parent_exit_and_stop_disconnects_an_attached_client() {
-    timeout(Duration::from_secs(15), async {
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("data");
-        let mut menu = start_menu(&root).await;
-        drop(menu.stdin.take());
-        assert!(menu.wait().await.unwrap().success());
-        assert_eq!(status(&root).await["server"], "inactive");
-        for connected in [false, true] {
-            let mut menu = start_menu(&root).await;
-            let client = if connected {
-                Some(Server::start(&root).await)
-            } else {
-                None
-            };
-            let stop = cli(&root).arg("stop").output().await.unwrap();
-            assert!(stop.status.success());
-            assert_eq!(status(&root).await["server"], "inactive");
-            if let Some(mut client) = client {
-                assert!(client.child.wait().await.unwrap().success());
+            for stop in [false, true] {
+                let mut menu = start_menu(&root).await;
+                assert_eq!(status(&root).await["owner_only"], true);
+                for name in ["menu-server", "menu-setup", "stdio"] {
+                    let denied = cli(&root).arg(name).output().await.unwrap();
+                    assert!(!denied.status.success() && denied.stdout.is_empty());
+                }
+                if stop {
+                    assert!(
+                        cli(&root)
+                            .arg("menu-stop")
+                            .output()
+                            .await
+                            .unwrap()
+                            .status
+                            .success()
+                    );
+                } else {
+                    drop(menu.stdin.take());
+                }
+                assert!(menu.wait().await.unwrap().success());
+                assert_eq!(status(&root).await["server"], "inactive");
+                assert!(!root.join("p-work.browser").exists());
+                Server::start(&root).await.close().await;
             }
-            assert!(menu.wait().await.unwrap().success());
         }
-    })
-    .await
-    .unwrap()
-}
-
-#[tokio::test]
-async fn a_redirected_stdio_socket_cannot_attach_to_another_installation() {
-    timeout(Duration::from_secs(10), async {
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("first");
-        let other = temp.path().join("second");
-        let server = Server::start(&root).await;
-        let mut menu = start_menu(&other).await;
-        let socket = other.join("p-work.stdio");
-        let redirected = root.join("p-work.stdio");
-        fs::rename(&socket, &redirected).unwrap();
-        let refused = cli(&root).arg("stdio").output().await.unwrap();
-        assert!(!refused.status.success() && refused.stdout.is_empty());
-        fs::rename(&redirected, &socket).unwrap();
-        Server::start(&other).await.close().await;
-        assert!(menu.wait().await.unwrap().success());
-        server.close().await;
     })
     .await
     .unwrap()

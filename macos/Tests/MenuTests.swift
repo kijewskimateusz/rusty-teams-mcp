@@ -38,6 +38,9 @@ enum MenuTests {
         setup.portText = "65535"
         setup.copy(.url, to: board)
         precondition(board.string(forType: .string) == "http://127.0.0.1:65535/mcp")
+        setup.isExpanded = true
+        setup.sync(from: .unavailable, to: .unavailable)
+        precondition(!setup.isExpanded && !setup.http && setup.port == expectedPort)
     }
 
     /// Keep a loopback port busy for the first start, then release it for the next start.
@@ -98,88 +101,6 @@ enum MenuTests {
         precondition(board.string(forType: .string) == replacement)
     }
 
-    @MainActor static func testPermissions(_ model: MenuModel, home: URL) async throws {
-        let page = PermissionPage()
-        let settings = home.appendingPathComponent("p-work.json")
-        let fixture = Data(#"{"browser":"chrome","chats":{"selected":["48:notes"]},"identity":{"user_id":"example","tenant_id":"org"},"mismatch":false}"#.utf8)
-        try fixture.write(to: settings)
-        await model.prepareForDisplay()
-        await page.load(model)
-        precondition(page.open && !page.failed && !page.dirty)
-        precondition(page.draft.chats == .selected && page.draft.send == .off)
-        precondition(page.draft.selectedChats == ["48:notes"])
-        await page.choose(.chats, model: model)
-        precondition(page.picker?.results.first?.id == "48:notes")
-        page.cancelPicker()
-        precondition(!page.dirty)
-        // A temporary change of mode must not resurrect the saved list over the draft.
-        await page.choose(.chats, model: model)
-        page.picker?.selected = ["19:alpha@thread.v2"]
-        page.finishPicking()
-        page.setScope(\.chats, .all)
-        await page.choose(.chats, model: model)
-        precondition(page.picker?.selected == ["19:alpha@thread.v2"])
-        page.cancelPicker()
-        await page.load(model)
-        await page.choose(.chats, model: model)
-        precondition(page.picker?.selected == ["48:notes"])
-        page.cancelPicker()
-        page.draft.saved = true
-        page.draft.activity = .scoped
-        await page.save(model)
-        precondition(page.saved && page.draft.chats == .selected && !page.dirty)
-        let stale = PermissionPage()
-        await stale.load(model)
-        let (socket, port) = reservePort()
-        Darwin.close(socket)
-        await model.performAction(.http, port: port)
-        precondition(model.current.httpPort == port && model.current.server == .active)
-        page.setScope(\.channels, .all)
-        page.draft.send = .review
-        precondition(!page.enablingSend)
-        await page.save(model)
-        precondition(page.saved && page.draft.send == .review && !page.dirty)
-        let empty = try await model.reviewMessage()
-        precondition(empty == nil)
-        let staleMessage = try MessagePreview.decode(sampleMessage)!
-        let result = try await model.decide(staleMessage, approve: true)
-        precondition(result.state == .expired)
-        page.draft.send = .direct
-        precondition(page.enablingSend)
-        await page.save(model)
-        precondition(page.saved && page.draft.send == .direct && !page.dirty)
-        var selection = ConversationSelection(directory: .chats, selected: ["48:notes"])
-        selection.append(sampleChats)
-        selection.selected.insert("19:alpha@thread.v2")
-        page.picker = selection
-        page.finishPicking()
-        precondition(page.dirty && page.draft.send == .off)
-        page.draft.send = .direct
-        precondition(page.enablingSend)
-        await page.save(model)
-        precondition(page.saved && page.draft.selectedChats == selection.selected && page.draft.send == .direct)
-        stale.draft.saved = false
-        await stale.save(model)
-        precondition(stale.failed && !stale.saved)
-        await stale.load(model)
-        precondition(stale.draft == page.draft && !stale.failed)
-        stale.setScope(\.chats, .all)
-        precondition(stale.draft.send == .off)
-        stale.draft.send = .direct
-        precondition(stale.enablingSend)
-        await stale.save(model)
-        precondition(stale.draft.send == .direct && !stale.failed)
-        await model.performAction(.stop)
-        await page.load(model)
-        precondition(page.draft == stale.draft)
-        page.setScope(\.chats, .none)
-        page.setScope(\.channels, .none)
-        precondition(!page.draft.canSend && page.draft.send == .off)
-        await page.save(model)
-        precondition(page.saved && !page.dirty)
-        precondition(!FileManager.default.fileExists(atPath: home.appendingPathComponent("p-work.browser").path))
-    }
-
     static let sampleChats = ConversationBatch(items: [
         .init(id: "19:alpha@thread.v2", title: "Platform planning", team: nil, kind: "group"),
         .init(id: "19:ada@unq.gbl.spaces", title: "Ada Example", team: nil, kind: "oneOnOne"),
@@ -190,66 +111,60 @@ enum MenuTests {
     ], cursor: "more", partial: true)
 
     @MainActor static func testPicker() async throws {
-        let initial = Data(#"{"chats":"none","channels":"none","activity":"none","saved":false,"send":"off","revision":"current"}"#.utf8)
-        var slow = false
+        var stored: [String: Any] = ["revision": "1", "chats": "all", "send_chats": "none",
+            "channels": "none", "send_channels": "none", "activity": "none", "grants": [],
+            "saved": false, "skip_review": false]
+        var edits = 0
+        var fail = false
         let model = MenuModel { arguments, data in
             switch arguments.first {
-            case "status": return Data(#"{"server":"active","state":"ready"}"#.utf8)
-            case "menu-permissions": return initial
+            case "menu-status": return Data(#"{"server":"active","state":"degraded","verified":true}"#.utf8)
+            case "menu-permissions":
+                let update = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
+                if let revision = update["revision"] as? String {
+                    precondition(revision == stored["revision"] as! String)
+                    if fail { throw CocoaError(.fileWriteUnknown) }
+                    edits += 1
+                    stored.merge(update) { _, value in value }
+                    stored["revision"] = String(edits + 1)
+                }
+                return try JSONSerialization.data(withJSONObject: stored)
             case "menu-directory":
-                if slow { try await Task.sleep(for: .seconds(30)) }
-                let query = try JSONDecoder().decode([String:String].self, from: data!)
-                precondition(query == ["revision":"current", "directory":"channels"])
-                return Data(#"{"items":[{"id":"19:s@thread.tacv2","team":"Platform","title":"General","kind":"channel"}],"partial":false}"#.utf8)
-            default: preconditionFailure("Unexpected helper command")
+                let request = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
+                precondition(request["directory"] as? String == "chats")
+                return Data(#"{"items":[{"id":"19:alpha@thread.v2","kind":"group","title":"Alpha"}],"partial":false}"#.utf8)
+            default: preconditionFailure("Unexpected helper")
             }
         }
         await model.refresh()
+        precondition(model.current.canEdit)
         let page = PermissionPage()
         await page.load(model)
-        await page.choose(.channels, model: model)
-        page.picker?.search = "plat"
-        precondition(page.picker?.results.first?.title == "General")
-        page.picker?.search = "https://teams.microsoft.com/l/channel/19%3As%40thread.tacv2/General"
-        precondition(page.picker?.results.count == 1 && !page.dirty)
-        page.picker?.selected.insert("19:s@thread.tacv2")
-        page.finishPicking()
-        let changes = page.draft.changes(from: page.original!)
-        precondition(changes.selectedChannels == ["19:s@thread.tacv2"] && changes.channels == nil)
-        precondition(changes.chats == nil && changes.selectedChats == nil)
-        await page.choose(.channels, model: model)
-        page.picker?.selected.removeAll()
-        page.finishPicking()
-        precondition(!page.dirty && page.draft.channels == .none)
-
-        slow = true
-        let loading = Task { await page.choose(.channels, model: model) }
-        while model.busy == nil { await Task.yield() }
+        await page.choose(.chats, model: model)
+        precondition(page.original?.chats == .all && edits == 0)
+        let id = "19:alpha@thread.v2"
+        page.picker?.search = "https://teams.microsoft.com/l/message/19%3Aalpha%40thread.v2/123"
+        precondition(page.picker?.results.first?.id == id)
+        await page.check(id, true, model: model)
+        precondition(page.original?.chats == .selected([id]) && edits == 1)
+        await page.check(id, false, model: model)
+        precondition(page.original?.chats == .off && edits == 2)
         page.cancelPicker()
-        await loading.value
-        precondition(page.picker == nil && model.busy == nil && !page.dirty)
-
-        var picker = ConversationSelection(directory: .chats, selected: ["19:missing@thread.v2"])
-        picker.append(sampleChats)
-        picker.append(sampleChats)
-        precondition(picker.results.count == 7 && picker.cursor == "more")
-        picker.selectedOnly = true
-        precondition(picker.results.map(\.id) == ["19:missing@thread.v2"])
-        picker.append(.init(items: [.init(id: "19:missing@thread.v2", title: "Łódź", team: nil, kind: "group")],
-                            cursor: nil, partial: false))
-        precondition(picker.results.first?.title == "Łódź" && picker.cursor == nil)
-        picker.selectedOnly = false
-        picker.search = "https://teams.cloud.microsoft/l/message/19:alpha@thread.v2/123?context=chat"
-        precondition(picker.results.map(\.id) == ["19:alpha@thread.v2"])
-        picker.search = "https://example.com/l/chat/19:alpha@thread.v2/conversations"
-        precondition(picker.results.isEmpty)
-        for index in 1...100 { picker.setChecked("19:sample\(index)@thread.v2", true) }
-        precondition(picker.selected.count == 100)
-        picker.setChecked("19:missing@thread.v2", false)
-        precondition(picker.selected.count == 99)
+        page.confirmation = page.original?.revision
+        page.confirmation = nil
+        precondition(page.original?.skipReview == false && edits == 2)
+        await page.apply(.init(skipReview: true, confirmed: true), model: model)
+        precondition(page.original?.skipReview == true && edits == 3)
+        fail = true
+        await page.apply(.init(saved: true), model: model)
+        precondition(page.failed && page.original?.saved == false && edits == 3)
+        let ids = Set((0..<145).map { "19:\($0)@thread.v2" })
+        let picker = ConversationSelection(directory: .chats, selected: ids)
+        precondition(picker.results.count == 145)
+        precondition(ConversationSelection.linkID("https://evil.example/l/chat/foo") == nil)
     }
 
-    static let queued = Data(#"{"server":"active","state":"ready","pending_messages":2,"last_verified_at":1797424200}"#.utf8)
+    static let queued = Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":2,"last_verified_at":1797424200}"#.utf8)
     static let sampleMessage = Data(#"""
         {
           "operation_id":"proposal-1", "proof":"synthetic-proof", "expires":"2026-12-17T08:31:00.123456789Z",
@@ -269,7 +184,7 @@ enum MenuTests {
         let model = MenuModel { args, input in
             requests.append(args.joined(separator: " "))
             switch args {
-            case ["status"]: return queued
+            case ["menu-status"]: return queued
             case ["menu-review"]:
                 precondition(input == nil)
                 return preview
@@ -282,7 +197,7 @@ enum MenuTests {
             }
         }
         await model.prepareForDisplay()
-        precondition(model.current.pendingMessages == 2 && requests == ["status"])
+        precondition(model.current.pendingMessages == 2 && requests == ["menu-status"])
         let page = MessageReviewPage()
         await page.load(model)
         guard let first = page.preview else {
@@ -301,7 +216,7 @@ enum MenuTests {
         await page.decide(first, approve: true, model: model)
         precondition(!page.expanded)
         await page.decide(first, approve: true, model: model)
-        precondition(requests == ["status", "menu-review", "menu-review", "menu-decision", "status"])
+        precondition(requests == ["menu-status", "menu-review", "menu-review", "menu-decision", "menu-status"])
         precondition(decisions.count == 1 && decisions[0]["proof"] as? String == "synthetic-proof")
         precondition(decisions[0]["operation_id"] as? String == "proposal-1" && decisions[0]["approve"] as? Bool == true)
         precondition(page.preview == nil && page.outcome == DecisionResult.State.succeeded.explanation)
@@ -332,11 +247,22 @@ enum MenuTests {
         let sample = String(decoding: sampleMessage, as: UTF8.self)
         for invalid in ["{}", "malformed",
                         sample.replacingOccurrences(of: "2026-12-17T08:31:00.123456789Z", with: "08:31:00.123456789"),
-                        sample.replacingOccurrences(of: "reply_to_message", with: "delete_message")] {
+                        sample.replacingOccurrences(of: "reply_to_message", with: "unsupported_tool")] {
             preview = Data(invalid.utf8)
             await page.load(model)
             precondition(page.preview == nil && !page.outcome.isEmpty)
         }
+        preview = Data(#"{"operation_id":"other","proof":"synthetic-proof","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"conversation_id":"19:demo@thread.v2","version":"42","excerpt":"Sample"}},"request":{"tool":"add_reaction","emoji":"👍"}}"#.utf8)
+        await page.load(model)
+        precondition(page.showDetails && page.preview!.details.contains("👍") && page.preview!.details.contains("42"))
+        precondition(!page.preview!.details.contains("synthetic-proof"))
+        result = "succeeded"
+        await page.decide(page.preview!, approve: true, model: model)
+        precondition(decisions.last?["operation_id"] as? String == "other")
+        let creation = Data(#"{"operation_id":"create","proof":"never-render","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"recipients":[{"name":"Ada Example","address":"ada@example.invalid","user_id":"b"}]}},"request":{"tool":"create_chat","user_ids":["b"]}}"#.utf8)
+        let chat = try MessagePreview.decode(creation)
+        precondition(chat?.recipient.name == "Ada Example" && chat!.details.contains("ada@example.invalid"))
+        precondition(!chat!.details.contains("never-render"))
         preview = try channelPreview()
         await page.load(model)
         precondition(page.preview?.target.destination.imagePreviews?.first?.image.width == 2)
@@ -405,29 +331,82 @@ enum MenuTests {
         ]
         for server in ["active", "inactive"] {
             for (state, reason, message, action) in cases {
+                var checked = false
                 let model = MenuModel { arguments, _ in
-                    if arguments == ["status"] {
+                    if arguments == ["menu-setup"] {
+                        precondition(server == "inactive")
+                        return Data()
+                    }
+                    if arguments == ["menu-verify"] {
+                        checked = true
+                        return Data()
+                    }
+                    precondition(arguments == ["menu-status"])
+                    if !checked {
                         return Data(#"{"server":"\#(server)","state":"unverified","last_verified_at":1797424200}"#.utf8)
                     }
-                    precondition(arguments == ["verify", "--menu"])
-                    return Data(#"{"server":"\#(server)","state":"\#(state)","last_error":"\#(reason)"}"#.utf8)
+                    let verified = state == "degraded"
+                    return Data(#"{"server":"\#(server)","state":"\#(state)","last_error":"\#(reason)","verified":\#(verified)}"#.utf8)
                 }
                 await model.prepareForDisplay()
                 precondition(model.sessionPresentation.0 == "Unverified" && model.current.action == .verify)
                 await model.performAction(.verify)
                 let shown = model.sessionPresentation
                 precondition(shown.0 == message || shown.2 == message)
-                precondition(model.current.lastError == reason && model.current.action == action)
+                precondition(checked && model.current.lastError == reason && model.current.action == action)
+                precondition(model.current.canEdit == (state == "degraded"))
             }
         }
+    }
+
+    @MainActor static func testLockAndRecovery() async throws {
+        var calls: [[String]] = []
+        var snapshot = #"{"server":"inactive","state":"login_required"}"#
+        let model = MenuModel { args, _ in
+            calls.append(args)
+            switch args.first {
+            case "menu-login": snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            case "menu-permissions":
+                return Data(#"{"revision":"r1","chats":"none","send_chats":"none","channels":"none","send_channels":"none","activity":"none","saved":false,"skip_review":false,"grants":[]}"#.utf8)
+            case "menu-remove": snapshot = #"{"server":"inactive","state":"login_required"}"#
+            default: break
+            }
+            return Data(snapshot.utf8)
+        }
+        let page = PermissionPage()
+        await model.refresh()
+        await page.load(model)
+        precondition(!page.open && calls == [["menu-status"]])
+        model.browser = "edge"
+        await model.performAction(.login)
+        precondition(calls.suffix(3) == [["menu-setup"], ["menu-login", "--browser", "edge"], ["menu-status"]])
+        precondition(model.current.canEdit && model.current.server == .inactive)
+        await page.load(model)
+        precondition(page.original?.chats == .off && page.original?.skipReview == false)
+        snapshot = #"{"server":"active","owner_only":true,"state":"degraded","verified":false,"last_verified_at":1797424200}"#
+        await model.refresh()
+        let count = calls.count
+        await page.apply(.init(saved: true), model: model)
+        await model.performAction(.http, port: 40615)
+        await model.performAction(.start)
+        await model.performAction(.remove)
+        let secret = try? await model.token(regenerate: true)
+        precondition(calls.count == count && secret == nil && !model.current.canEdit)
+        snapshot = #"{"server":"active","owner_only":true,"state":"offline"}"#
+        await model.refresh()
+        model.confirmingRemoval = true
+        await model.performAction(.remove)
+        precondition(calls.suffix(2) == [["menu-remove", "--confirm"], ["menu-status"]])
+        precondition(model.current.action == .login && !model.confirmingRemoval)
     }
 
     @MainActor static func main() async throws {
         await testSessionChecks()
         try testClientSetup()
+        try await testLockAndRecovery()
         try await testPicker()
         try await testReview()
-        let active = Data(#"{"server":"active","state":"ready","last_verified_at":1797424200}"#.utf8)
+        let active = Data(#"{"server":"active","state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8)
         let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)
         let inactive = Data(#"{"server":"inactive","state":"login_required"}"#.utf8)
         let unverified = Data(#"{"server":"inactive","state":"unverified"}"#.utf8)
@@ -438,18 +417,18 @@ enum MenuTests {
         let model = MenuModel { arguments, _ in
             let command = arguments.joined(separator: " ")
             calls.append(command)
-            if fail && command != "status" { throw CocoaError(.executableLoad) }
+            if fail && command != "menu-status" { throw CocoaError(.executableLoad) }
             return reply
         }
         await model.prepareForDisplay()
-        precondition(calls == ["status"])
+        precondition(calls == ["menu-status"])
         precondition(model.current.server == .active && model.current.action == .verify)
         precondition(model.current.lastVerifiedAt?.timeIntervalSince1970 == 1797424200)
         await model.performAction(.start)
         await model.performAction(.login)
         await model.performAction(.verify)
         try await model.stopServer()
-        precondition(calls == ["status", "verify --menu", "stop"])
+        precondition(calls == ["menu-status", "menu-verify", "menu-status", "menu-stop"])
         reply = unverified
         await model.prepareForDisplay()
         precondition(model.current.lastVerifiedAt == nil)
@@ -473,7 +452,7 @@ enum MenuTests {
         await slow.prepareForDisplay()
         precondition(slow.current == checked && !slow.refreshing)
         await refresh.value
-        // The CLI can log out and change accounts between two openings.
+        // A connection can change between two openings.
         reply = unverified
         await model.prepareForDisplay()
         precondition(model.current.state == .unverified && model.current.lastVerifiedAt == nil)
@@ -498,24 +477,22 @@ enum MenuTests {
         fail = false
         reply = verified
         await model.performAction(.verify)
-        precondition(calls.last == "verify --menu")
-        precondition(model.current.lastVerifiedAt != nil)
-        fail = true
+        precondition(calls.suffix(3) == ["menu-setup", "menu-verify", "menu-status"])
+        precondition(model.current.lastVerifiedAt != nil && !model.current.canEdit)
+        let before = calls.count
         await model.performAction(.start)
-        precondition(model.failedAction == .start && model.current == checked)
-        fail = false
+        await model.performAction(.http, port: 40615)
+        await model.performAction(.remove)
+        precondition(calls.count == before)
         reply = first
-        await model.performAction(.start)
-        precondition(calls.suffix(2) == ["menu-server", "status"])
-        precondition(model.failedAction == nil && model.current.server == .active)
-        precondition(model.current.action == .login && model.current.lastVerifiedAt == nil)
+        await model.refresh()
         await model.performAction(.login)
-        precondition(calls.suffix(2) == ["login", "status"])
+        precondition(calls.suffix(2) == ["menu-login", "menu-status"])
         reply = inactive
         await model.refresh()
         precondition(model.current.server == .inactive && model.current.action == .login)
         try await model.stopServer()
-        precondition(calls.last == "stop")
+        precondition(calls.last == "menu-stop")
         for invalid in ["[]", "malformed"] {
             reply = active
             await model.refresh()
@@ -539,38 +516,87 @@ enum MenuTests {
             let panel = MenuModel(request: helper.run)
             await panel.prepareForDisplay()
             precondition(panel.current.server == .inactive)
-            let stopped = try SessionStatus.decode(await helper.run(["verify", "--menu"], input: nil))
-            precondition(stopped.state == .loginRequired && stopped.lastError == "login_required")
-            for _ in 0..<2 {
-                await panel.performAction(.start)
-                precondition(panel.current.server == .active && panel.current.state == .loginRequired)
-                await panel.prepareForDisplay()
-                let live = try SessionStatus.decode(await helper.run(["verify", "--menu"], input: nil))
-                precondition(live.server == .active && live.action == .login)
-                precondition(panel.current.server == .active)
-                try await panel.stopServer()
-                await panel.refresh()
-                precondition(panel.current.server == .inactive)
+            await panel.performAction(.start)
+            precondition(panel.current.server == .inactive && !panel.current.canEdit)
+            _ = try await helper.run(["menu-setup"], input: nil)
+            await panel.refresh()
+            precondition(panel.current.ownerOnly == true && !panel.current.canEdit)
+            for args in [["menu-token"], ["menu-server"], ["menu-http", "--port", "40615"],
+                         ["menu-permissions"], ["menu-remove"]] {
+                do {
+                    _ = try await helper.run(args, input: Data("{}".utf8))
+                    preconditionFailure("Unverified edit succeeded")
+                } catch {}
             }
-            await testHTTP(panel, binary: helper.executable)
-            try await testPermissions(panel, home: home)
+            let local = home.appendingPathComponent("p-work.http.json")
+            precondition(!FileManager.default.fileExists(atPath: local.path))
+            try await panel.stopServer()
+            await panel.refresh()
+            precondition(panel.current.ownerOnly != true)
+            panel.confirmingRemoval = true
+            await panel.performAction(.remove)
+            precondition(panel.failedAction == nil)
+            var token = String(repeating: "a", count: 64)
+            var currentPort: UInt16?
+            var running = false
+            var occupied = true
+            let synthetic = MenuModel { args, _ in
+                switch args.first {
+                case "menu-status":
+                    var snapshot: [String: Any] = ["server": running ? "active" : "inactive", "state":"ready", "verified":true]
+                    if let currentPort { snapshot["http_port"] = Int(currentPort) }
+                    return try JSONSerialization.data(withJSONObject: snapshot)
+                case "menu-http":
+                    if occupied { occupied = false; throw HelperError.portInUse }
+                    currentPort = UInt16(args.last!)
+                    running = true
+                case "menu-stop": running = false
+                case "menu-token":
+                    if args.contains("--regenerate") { token = String(repeating: "b", count: 64) }
+                    if currentPort == nil { currentPort = expectedPort }
+                    return Data(token.utf8)
+                default: preconditionFailure("Unexpected helper")
+                }
+                return Data()
+            }
+            await synthetic.refresh()
+            await testHTTP(synthetic, binary: helper.executable)
+
+            let fixture = Data(#"{"browser":"chrome","chats":{"selected":["48:notes"]},"identity":{"user_id":"example","tenant_id":"org"},"mismatch":false}"#.utf8)
+            try fixture.write(to: home.appendingPathComponent("p-work.json"))
             // Block launch in the disposable profile even on a Mac with Chrome.
             let browser = home.appendingPathComponent("p-work.browser")
             try FileManager.default.createDirectory(at: browser, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             try FileManager.default.createSymbolicLink(atPath: browser.appendingPathComponent("SingletonLock").path,
                                                        withDestinationPath: "synthetic-lock")
+            // The menu can verify while stopped. An independent stdio client
+            // can also hold the profile without a verified Teams session.
             for server in [Server.inactive, .active] {
-                if server == .active { await panel.performAction(.start) }
+                let client = Process()
+                if server == .active {
+                    client.executableURL = helper.executable
+                    client.arguments = ["stdio"]
+                    client.standardInput = Pipe()
+                    client.standardOutput = FileHandle.nullDevice
+                    try client.run()
+                }
+                defer { if client.isRunning { client.terminate() } }
                 await panel.refresh()
-                precondition(panel.current.state == .unverified)
+                for _ in 0..<50 where panel.current.server != server {
+                    try await Task.sleep(for: .milliseconds(50))
+                    await panel.refresh()
+                }
+                precondition(panel.current.state == .unverified && panel.current.server == server)
                 await panel.performAction(.verify)
                 precondition(panel.current.server == server && panel.current.state == .offline)
                 precondition(["browser_in_use", "browser_unavailable"].contains(panel.current.lastError ?? ""))
                 precondition(panel.sessionPresentation.2 == "Teams is temporarily unreachable")
-                precondition(panel.current.action == .verify)
+                precondition(panel.current.action == .verify && !panel.current.canEdit)
+                try await panel.stopServer()
+                await panel.refresh()
+                precondition(panel.current.server == .inactive && panel.current.ownerOnly != true)
             }
-            await panel.performAction(.stop)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--demo" {
             let folder = URL(fileURLWithPath: CommandLine.arguments[2])
@@ -582,14 +608,14 @@ enum MenuTests {
                 ("queued", queued, false), ("review", queued, false), ("review-long", queued, false),
                 ("review-long-expanded", queued, false), ("review-image", queued, false),
                 ("review-group", queued, false), ("review-group-expanded", queued, false),
-                ("permissions-picker", active, false),
+                ("permissions-picker", active, false), ("permissions-actions", active, false),
                 ("permissions-review", active, false), ("permissions", active, false), ("permissions-custom", active, false),
                 ("permissions-enable", active, false), ("permissions-empty", active, false),
-                ("login", first, false), ("inactive", inactive, false),
+                ("menu-login", first, false), ("inactive", inactive, false),
                 ("unverified", unverified, false), ("verified", verified, false),
                 ("mismatch", Data(#"{"server":"active","state":"identity_mismatch"}"#.utf8), false),
                 ("active", active, false), ("setup", verified, true), ("setup-active", active, true),
-                ("http", Data(#"{"server":"active","http_port":40615,"state":"ready","last_verified_at":1797424200}"#.utf8), true),
+                ("http", Data(#"{"server":"active","http_port":40615,"state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8), true),
                 ("http-start", Data(#"{"server":"inactive","http_port":40615,"state":"unverified","last_verified_at":1797424200}"#.utf8), true),
                 ("setup-unavailable", Data(#"{"server":"unavailable"}"#.utf8), true)
             ] {
@@ -599,24 +625,23 @@ enum MenuTests {
                 setup.isExpanded = expanded
                 let page = PermissionPage()
                 if name.hasPrefix("permissions") {
-                    let state = switch name {
-                    case "permissions-picker":
-                        #"{"chats":"selected","selected_chats":["19:alpha@thread.v2","19:design@thread.v2"],"channels":"none","activity":"none","saved":false,"send":"off","revision":"demo"}"#
-                    case "permissions-custom":
-                        #"{"chats":"selected","selected_chats":["48:notes"],"channels":"selected","selected_channels":["19:s@thread.tacv2"],"activity":"including_general","saved":false,"send":"custom","revision":"demo"}"#
-                    case "permissions-empty":
-                        #"{"chats":"none","channels":"none","activity":"none","saved":false,"send":"off","revision":"demo"}"#
-                    default:
-                        #"{"chats":"all","channels":"all","activity":"scoped","saved":false,"send":"off","revision":"demo"}"#
-                    }
-                    reply = Data(state.utf8)
+                    var state: [String: Any] = ["chats":"all", "channels":"all", "send_chats":"none", "send_channels":"none",
+                                               "activity":"scoped", "saved":false, "skip_review":false, "grants":[], "revision":"demo"]
+                    if name == "permissions-picker" { state["chats"] = ["selected":["19:alpha@thread.v2","19:design@thread.v2"]] }
+                    if name == "permissions-custom" { state["skip_review"] = true }
+                    if name == "permissions-empty" { state["chats"] = "none"; state["channels"] = "none" }
+                    if name == "permissions-review" { state["send_chats"] = "all" }
+                    reply = try JSONSerialization.data(withJSONObject: state)
                     await page.load(model)
                     if name == "permissions-picker" {
-                        page.picker = ConversationSelection(directory: .chats, selected: page.draft.selectedChats!)
+                        page.picker = ConversationSelection(directory: .chats, selected: page.original!.chats.ids)
                         page.picker?.append(sampleChats)
                     }
-                    if name == "permissions-review" { page.draft.send = .review }
-                    if name == "permissions-enable" { page.draft.send = .direct }
+                    if name == "permissions-actions" {
+                        page.picker = ConversationSelection(directory: .chats, selected: [], actions: true)
+                        page.actionTarget = sampleChats.items.first
+                    }
+                    if name == "permissions-enable" { page.confirmation = "demo" }
                 }
                 let review = MessageReviewPage()
                 if name.hasPrefix("review") {
@@ -641,7 +666,7 @@ enum MenuTests {
             precondition(reviewHeights["review"]! < reviewHeights["review-group"]!)
             for name in ["review-group", "review-long"] {
                 let expanded = reviewHeights[name + "-expanded"]!
-                precondition(reviewHeights[name]! < expanded && expanded < 500)
+                precondition(reviewHeights[name]! < expanded && expanded < 600)
             }
         }
         print("Menu bar tests passed")

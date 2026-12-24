@@ -71,7 +71,8 @@ impl Cache {
             else {
                 continue;
             };
-            if Key::of(&row).hidden(&self.deleted)
+            if !self.indexed_keys.contains(&Key::of(&row))
+                || Key::of(&row).hidden(&self.deleted)
                 || !matches_record(&row, filter, since, me, self.unread.get(id).copied())
             {
                 continue;

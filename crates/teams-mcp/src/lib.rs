@@ -16,14 +16,14 @@ use std::sync::Arc;
 
 use mcp::Access;
 
-pub use control::{menu_permissions, menu_review, menu_verify, review, status, stop};
+pub use control::{menu_permissions, menu_review, menu_token, status, stop};
 pub use error::Failure;
-pub use http::http_token;
+
 use manager::Manager;
 pub use manager::permissions::{PermissionChange, PermissionSnapshot, permissions};
-pub use policy::{Permission, PolicyChange};
+pub use policy::Permission;
 use profile::Profile;
-pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, SendMode, validate_access};
+pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, validate_access};
 
 /// Run a fresh, isolated MCP session without opening an account or a browser.
 pub async fn serve_demo() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -49,24 +49,18 @@ async fn interrupted() {
 pub enum RunMode {
     Stdio,
     Menu,
-    Http {
-        port: Option<std::num::NonZeroU16>,
-        menu: bool,
-    },
     Owner(OwnerCommand),
 }
 
 pub async fn run(mode: RunMode) -> error::Result<()> {
-    let checking = matches!(mode, RunMode::Owner(OwnerCommand::Verify));
-    let profile = if checking {
-        Profile::existing()?.ok_or(Failure::LoginRequired)?
-    } else {
-        Profile::open()?
+    let profile = match mode {
+        RunMode::Menu | RunMode::Stdio | RunMode::Owner(OwnerCommand::Logout) => Profile::open()?,
+        RunMode::Owner(_) => Profile::existing()?.ok_or(Failure::LoginRequired)?,
     };
     let Some(lock) = profile.try_lock()? else {
         return match mode {
             RunMode::Owner(command) => control::forward(&profile, command).await,
-            RunMode::Menu | RunMode::Http { .. } => Err(Failure::ProfileInUse),
+            RunMode::Menu => Err(Failure::ProfileInUse),
             RunMode::Stdio => tokio::select! {
                 result = control::menu::attach(&profile) => result,
                 _ = interrupted() => Ok(()),
@@ -78,31 +72,26 @@ pub async fn run(mode: RunMode) -> error::Result<()> {
         profile.start_logout()?;
         return profile.finish_logout();
     }
-    if checking && profile.logout_pending()? {
-        return Err(Failure::LogoutPending);
+    // Edits, verification and login always go to the running menu or MCP owner.
+    // A standalone helper must not unlock settings from the saved identity.
+    if matches!(mode, RunMode::Owner(_)) {
+        if profile.logout_pending()? {
+            return Err(Failure::LogoutPending);
+        }
+        return Err(Failure::OwnerUnavailable);
     }
     let manager = Manager::new(profile, Arc::new(web::launch))?;
     let mut stop = None;
-    let result = if let RunMode::Owner(command) = mode {
+    let result = if matches!(mode, RunMode::Menu) {
+        use tokio::io::AsyncReadExt;
+        let mut parent = tokio::io::stdin();
         tokio::select! {
-            result = manager.standalone(command) => result,
-            _ = interrupted() => Err(Failure::LoginCancelled),
+            result = control::serve_inner(manager.clone(), None, true) => result.map(|reply| stop = reply),
+            _ = parent.read_u8() => Ok(()),
+            _ = interrupted() => Ok(()),
         }
     } else {
-        let http = match mode {
-            RunMode::Http { port, menu } => {
-                Some((http::Server::bind(&manager.profile, port).await?, menu))
-            }
-            _ => None,
-        };
-        let control = http.as_ref().map(|(server, _)| server.control.clone());
         let client = async {
-            if let Some((server, menu)) = http {
-                return server.serve(manager.clone(), menu).await;
-            }
-            if matches!(mode, RunMode::Menu) {
-                return control::menu::serve(manager.clone()).await;
-            }
             let (input, output) = rmcp::transport::stdio();
             tools::LiveTools::run(manager.clone(), input, output)
                 .await
@@ -111,7 +100,7 @@ pub async fn run(mode: RunMode) -> error::Result<()> {
         // Bind the owner socket before announcing readiness to the menu.
         tokio::select! {
             biased;
-            result = control::serve(manager.clone(), control) => result.map(|reply| stop = Some(reply)),
+            result = control::serve(manager.clone(), None) => result.map(|reply| stop = Some(reply)),
             result = client => result,
             _ = interrupted() => Ok(()),
         }

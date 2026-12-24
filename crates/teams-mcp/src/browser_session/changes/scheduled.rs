@@ -131,7 +131,13 @@ async fn draft_lifecycle_keeps_the_address_version_and_identity_across_restart()
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHANNEL), &[Permission::Schedule], false).await;
+    grant(
+        &manager,
+        Some(CHANNEL),
+        &[Send, Permission::Schedule],
+        false,
+    )
+    .await;
     let at = future(30);
     let send = || create("one", CHANNEL, Some("10"), &at, false);
     let pending = manager.submit(send()).await.unwrap();
@@ -160,7 +166,7 @@ async fn draft_lifecycle_keeps_the_address_version_and_identity_across_restart()
     );
     let manager = fake.manager(&dir);
     assert_eq!(manager.submit(send()).await.unwrap(), first);
-    grant(&manager, Some(CHANNEL), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHANNEL), &[Send, Permission::Schedule], true).await;
     let listed = manager
         .read(listing(CHANNEL, Some("10"), None))
         .await
@@ -273,7 +279,7 @@ async fn grant_and_exact_feed_filter_precede_disclosure() {
         manager.submit(cancel("no-write", &first["items"][0])).await,
         Err(Failure::AccessDenied)
     );
-    grant(&manager, Some(CHANNEL), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHANNEL), &[Send, Permission::Schedule], true).await;
     let mut wrong = first["items"][0].clone();
     wrong["draft_id"] = json!("secret");
     assert_eq!(
@@ -288,7 +294,7 @@ async fn lost_response_requires_a_unique_matching_echo_never_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
     fake.service(|s| {
         s.scheduled.lost_ack = true;
         s.scheduled.hide = true;
@@ -336,8 +342,8 @@ async fn schedule_checks_clock_self_only_and_protects_complex_properties() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHANNEL), &[Permission::Schedule], true).await;
-    grant(&manager, Some(CHAT), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHANNEL), &[Send, Permission::Schedule], true).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
     for when in [
         future(-1),
         future(7 * 24 * 60 + 1),
@@ -451,25 +457,18 @@ async fn personal_notifications_use_layout_then_nss_then_follow_defaults_and_che
 }
 
 #[tokio::test]
-async fn temporary_grant_does_not_authorize_later_delivery_or_a_changed_roster() {
+async fn scheduling_requires_send_but_cancellation_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     fake.service(|s| s.scheduled.solo = true);
-    grant(&manager, Some(CHANNEL), &[Permission::Schedule], false).await;
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                conversation: Some(CHANNEL.into()),
-                allow: vec![Permission::Schedule],
-                without_review: true,
-                minutes: Some(5),
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    grant(
+        &manager,
+        Some(CHANNEL),
+        &[Send, Permission::Schedule],
+        false,
+    )
+    .await;
     let scheduled = manager
         .submit(create("later", CHANNEL, None, &future(20), true))
         .await
@@ -484,17 +483,49 @@ async fn temporary_grant_does_not_authorize_later_delivery_or_a_changed_roster()
     );
     assert!(fake.sent().is_empty());
     fake.service(|s| s.scheduled.solo = true);
+    skip(&manager, true);
     let allowed = manager
         .submit(create("soon", CHANNEL, None, &future(3), true))
         .await
         .unwrap();
     assert_eq!(allowed["schedule_state"], "scheduled");
-    let later = manager
-        .submit(update("outside", &allowed, Some(&future(30)), None))
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_channels: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    assert!(manager.settings().skip_review);
+    assert_eq!(
+        manager
+            .submit(update("outside", &allowed, Some(&future(30)), None))
+            .await,
+        Err(Failure::AccessDenied)
+    );
+    assert_eq!(fake.sent().len(), 1);
+    assert_eq!(
+        manager.read(listing(CHANNEL, None, None)).await.unwrap()["items"][0]["draft_id"],
+        allowed["draft_id"]
+    );
+    grant(&manager, Some(CHANNEL), &[Send], true).await;
+    let updated = manager
+        .submit(update("restored", &allowed, Some(&future(30)), None))
         .await
         .unwrap();
-    assert_eq!(later["state"], "pending_review");
-    assert_eq!(fake.sent().len(), 1);
+    assert_eq!(updated["state"], "succeeded");
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_channels: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        manager.submit(cancel("cancel", &updated)).await.unwrap()["state"],
+        "succeeded"
+    );
+    assert_eq!(fake.sent().len(), 3);
 }
 
 #[tokio::test]
@@ -502,7 +533,7 @@ async fn changing_drafts_during_review_expire_and_cursors_do_not_survive_revocat
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
     let first = manager
         .submit(create("first", CHAT, None, &future(12), false))
         .await
@@ -511,7 +542,7 @@ async fn changing_drafts_during_review_expire_and_cursors_do_not_survive_revocat
         .submit(create("second", CHAT, None, &future(20), false))
         .await
         .unwrap();
-    grant(&manager, Some(CHAT), &[Permission::Schedule], false).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], false).await;
     manager.submit(cancel("stale", &first)).await.unwrap();
     let preview = manager.review().unwrap().unwrap();
     fake.service(|s| s.scheduled.rows[0]["content"] = json!("changed elsewhere"));
@@ -521,16 +552,16 @@ async fn changing_drafts_during_review_expire_and_cursors_do_not_survive_revocat
     );
     let page = manager.read(listing(CHAT, None, None)).await.unwrap();
     let cursor = page["next_cursor"].as_str().unwrap();
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                deny_all: true,
-                ..Default::default()
+    edit(
+        &manager,
+        crate::PermissionChange {
+            revoke: Some(Grant {
+                permission: Permission::Schedule,
+                conversation_id: Some(CHAT.into()),
             }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+            ..Default::default()
+        },
+    );
     let before = fake.calls();
     assert_eq!(
         manager.read(listing(CHAT, None, Some(cursor))).await,
@@ -550,7 +581,7 @@ async fn restart_after_the_service_publishes_never_enqueues_a_second_send() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[Permission::Schedule], true).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
     let at = future(30);
     let intent = || create("one", CHAT, None, &at, false);
     let original = manager.submit(intent()).await.unwrap();
@@ -627,4 +658,28 @@ async fn checking_sole_membership_does_not_read_state_or_disclose_the_roster() {
             .iter()
             .all(|url| !url.contains("/conversations/"))
     );
+}
+
+#[tokio::test]
+async fn moving_a_schedule_later_preserves_the_original_review_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
+    let original = manager
+        .submit(create("original", CHAT, None, &future(3), false))
+        .await
+        .unwrap();
+    skip(&manager, false);
+    let proposed = manager
+        .submit(update("later", &original, Some(&future(30)), None))
+        .await
+        .unwrap();
+    assert_eq!(proposed["review_before"], original["send_at"]);
+    skip(&manager, true);
+    assert_eq!(
+        manager.review().unwrap().unwrap()["expires"],
+        original["send_at"]
+    );
+    assert_eq!(fake.sent().len(), 1);
 }

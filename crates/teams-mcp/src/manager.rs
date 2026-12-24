@@ -22,9 +22,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{CallError, CallResult, Failure, Result};
-use crate::profile::{
-    ActivityAccess, BrowserChoice, OwnerCommand, Profile, Settings, validate_access,
-};
+use crate::profile::{ActivityAccess, BrowserChoice, OwnerCommand, Profile, Settings};
 use crate::requests::{self, Account, Cache, Read, Reader};
 use crate::web::{self, Host, Launch};
 
@@ -73,6 +71,10 @@ pub(crate) struct SessionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_messages: Option<std::num::NonZeroUsize>,
     pub state: Phase,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verified: bool,
     pub last_verified_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<Failure>,
@@ -86,8 +88,8 @@ enum Lookup {
 
 type Pending = WeakShared<BoxFuture<'static, CallResult<Value>>>;
 
-/// An access change cancels all readers. A session loss only fences writes
-/// and event waits. Other authorized reads may resume when they get the tab.
+/// A session loss stops writes and event waits. Reads that retain access
+/// across permission edits may resume when they get the tab.
 type SessionLoss = Arc<OnceLock<Failure>>;
 
 struct Local {
@@ -98,6 +100,11 @@ struct Local {
     generation: CancellationToken,
     loss: SessionLoss,
     reads: HashMap<Lookup, Pending>,
+    requests: permissions::Requests,
+    // The active tab executes one job. Revoke its remaining steps separately
+    // from the session so an acknowledgement already in flight is still saved.
+    dispatch: Option<(crate::operations::Scope, CancellationToken)>,
+    edit_id: uuid::Uuid,
     cache: Cache,
     cache_denied: bool,
     // Picker continuations must never be accepted by an MCP request.
@@ -116,6 +123,9 @@ impl Local {
             generation: CancellationToken::new(),
             loss: SessionLoss::default(),
             reads: HashMap::new(),
+            requests: vec![],
+            dispatch: None,
+            edit_id: uuid::Uuid::new_v4(),
             cache: Cache::default(),
             cache_denied: false,
             picker: Cache::default(),
@@ -125,6 +135,7 @@ impl Local {
     }
 
     fn invalidate(&mut self) {
+        self.edit_id = uuid::Uuid::new_v4();
         self.queue.revoke();
         self.generation.cancel();
         if let Some(window) = self.window.take() {
@@ -280,7 +291,7 @@ pub struct Manager {
     listener: AsyncMutex<()>,
     owner: AsyncMutex<()>,
     login_cancel: Mutex<Option<CancellationToken>>,
-    tool_changes: watch::Sender<(bool, bool, bool)>,
+    tool_changes: watch::Sender<Vec<String>>,
 }
 
 impl Manager {
@@ -291,7 +302,7 @@ impl Manager {
                 .last_verification(&local.settings)
                 .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
         }
-        let tool_changes = watch::channel(local.settings.permissions()).0;
+        let tool_changes = watch::channel(crate::tools::advertised(&local.settings)).0;
         Ok(Arc::new(Self {
             profile,
             launch,
@@ -304,10 +315,22 @@ impl Manager {
         }))
     }
 
+    pub(crate) fn with_verified_owner<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _owner = self
+            .owner
+            .try_lock()
+            .map_err(|_| Failure::LoginInProgress)?;
+        let local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        action()
+    }
+
     pub fn session_status(&self) -> SessionStatus {
         let local = self.local.lock().unwrap();
         SessionStatus {
             http_port: None,
+            owner_only: false,
+            verified: local.verified_owner().is_ok(),
             pending_messages: std::num::NonZeroUsize::new(local.queue.pending_messages()),
             state: local.phase,
             last_verified_at: local.last_verified.map(|date| date.timestamp()),
@@ -317,7 +340,7 @@ impl Manager {
 
     pub fn status(&self) -> Value {
         let local = self.local.lock().unwrap();
-        let automatic = local.queue.window.as_ref().filter(|w| w.until > Utc::now());
+
         let label = |access: &Access| match access {
             Access::None => "none",
             Access::Selected(_) => "selected",
@@ -332,14 +355,13 @@ impl Manager {
             "activity_access": local.settings.activity,
             "saved_access": local.settings.saved,
             "write": local.settings.can_write(),
-            "direct_send":local.settings.send_mode == crate::SendMode::Direct,
-            "send_mode":local.settings.send_scope(),
+            "send_chats":label(&local.settings.send_chats),
+            "send_channels":label(&local.settings.send_channels),
+            "skip_review":local.settings.skip_review,
             "grants":local.settings.grants,
-            "automatic_until":automatic.map(|w|w.until),
-            "automatic_grants":automatic.map(|w|&w.grants),
             "listening":local.window.as_ref().is_some_and(|w|!w.stop.is_cancelled()),
             "last_error": local.failure,
-            "login_command": (local.phase == Phase::LoginRequired).then_some("teams-mcp login"),
+            "sign_in": "Teams MCP menu",
         })
     }
 
@@ -370,12 +392,20 @@ impl Manager {
         self.local.lock().unwrap().settings.permissions()
     }
 
-    pub fn tool_changes(&self) -> watch::Receiver<(bool, bool, bool)> {
+    pub fn tool_changes(&self) -> watch::Receiver<Vec<String>> {
         self.tool_changes.subscribe()
     }
 
     fn announce(&self, settings: &Settings) {
-        self.tool_changes.send_replace(settings.permissions());
+        self.tool_changes.send_if_modified(|names| {
+            let next = crate::tools::advertised(settings);
+            if *names == next {
+                false
+            } else {
+                *names = next;
+                true
+            }
+        });
     }
 
     pub async fn call_read(self: &Arc<Self>, read: Read) -> CallResult<Value> {
@@ -396,8 +426,11 @@ impl Manager {
                 Lookup::Page(read) => {
                     local.authorize(read)?;
                     if read.cache_only() {
-                        let mut page = local.cache.prepare(read, &local.settings)?;
+                        let mut settings = local.settings.clone();
+                        local.cache.limit_to_cursor(read, &mut settings)?;
+                        let mut page = local.cache.prepare(read, &settings)?;
                         page.local_search();
+                        page.restrict(read, &settings)?;
                         return Ok(local.cache.finish(read, page)?);
                     }
                 }
@@ -417,15 +450,25 @@ impl Manager {
                 previous
             } else {
                 let manager = self.clone();
-                let request = read.clone();
                 let expected = generation.clone();
-                let pending = async move {
-                    match request {
-                        Lookup::Page(page) => manager.execute(page, expected).await,
-                        Lookup::Operation(id) => manager.execute_operation(&id, expected).await,
+                let pending = match read.clone() {
+                    Lookup::Page(page) => {
+                        let (access, revoked) = local.track_read(&page);
+                        async move {
+                            tokio::select! {
+                                biased;
+                                _ = revoked.cancelled() => Err(Failure::AccessDenied.into()),
+                                result = manager.execute(page, expected, access) => result
+                            }
+                        }
+                        .boxed()
+                    }
+                    Lookup::Operation(id) => {
+                        let access = local.track();
+                        async move { manager.execute_operation(&id, expected, access).await }
+                            .boxed()
                     }
                 }
-                .boxed()
                 .shared();
                 local.reads.insert(read, pending.downgrade().unwrap());
                 pending
@@ -439,7 +482,12 @@ impl Manager {
         }
     }
 
-    async fn execute(&self, read: Read, generation: CancellationToken) -> CallResult<Value> {
+    async fn execute(
+        &self,
+        read: Read,
+        generation: CancellationToken,
+        access: permissions::RequestAccess,
+    ) -> CallResult<Value> {
         let mut active = self.active.lock().await;
         let (settings, mut page) = {
             let local = self.local.lock().unwrap();
@@ -447,8 +495,11 @@ impl Manager {
                 return Err(Failure::AccessDenied.into());
             }
             local.authorize(&read)?;
-            let page = local.cache.prepare(&read, &local.settings)?;
-            (local.settings.clone(), page)
+            let mut settings = access.lock().unwrap().clone();
+            read.authorize(&settings)?;
+            local.cache.limit_to_cursor(&read, &mut settings)?;
+            let page = local.cache.prepare(&read, &settings)?;
+            (settings, page)
         };
         self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
             .await?;
@@ -458,6 +509,9 @@ impl Manager {
         if generation.is_cancelled() {
             return Err(Failure::AccessDenied.into());
         }
+        let mut continuous = settings;
+        continuous.restrict_to(&access.lock().unwrap());
+        page.restrict(&read, &continuous)?;
         let data = local.cache.finish(&read, page)?;
         local.verified();
         Ok(data)
@@ -589,6 +643,7 @@ impl Manager {
     fn record_loss(&self, error: Failure) -> Result<()> {
         let mut local = self.local.lock().unwrap();
         local.failure = Some(error);
+        local.edit_id = uuid::Uuid::new_v4();
         self.profile.forget_verification();
         let _ = std::mem::take(&mut local.loss).set(error);
         local.queue.revoke();
@@ -607,7 +662,9 @@ impl Manager {
             local.settings.chats = Access::None;
             local.settings.channels = Access::None;
             local.settings.grants.clear();
-            local.settings.send_mode = crate::SendMode::Off;
+            local.settings.send_chats = Access::None;
+            local.settings.send_channels = Access::None;
+            local.settings.skip_review = false;
             local.settings.activity = ActivityAccess::None;
             local.settings.saved = false;
             local.settings.mismatch = true;
@@ -652,79 +709,17 @@ impl Manager {
             .try_lock()
             .map_err(|_| Failure::LoginInProgress)?;
         let mut settings = {
-            let mut local = self.local.lock().unwrap();
+            let local = self.local.lock().unwrap();
             if local.settings.mismatch {
                 return Err(Failure::IdentityMismatch);
             }
             if local.failure == Some(Failure::LogoutPending) {
                 return Err(Failure::LogoutPending);
             }
-            let mut settings = local.settings.clone();
-            if let OwnerCommand::Policy(change) = command {
-                if settings.identity.is_none() {
-                    return Err(Failure::LoginRequired);
-                }
-                let window = settings.policy(change)?;
-                if window.is_some() && !keep_open {
-                    return Err(Failure::OwnerUnavailable);
-                }
-                if window.is_none() {
-                    self.profile.save(&settings)?;
-                }
-                local.invalidate();
-                local.queue.window = window;
-                local.settings = settings;
-                self.announce(&local.settings);
-                return Ok(());
-            }
-            if let OwnerCommand::Access {
-                chats,
-                channels,
-                activity,
-                saved,
-            } = command
-            {
-                if chats.is_none() && channels.is_none() && activity.is_none() && saved.is_none() {
-                    return Err(Failure::InvalidRequest);
-                }
-                if settings.identity.is_none() {
-                    return Err(Failure::LoginRequired);
-                }
-                if let Some(chats) = chats {
-                    settings.chats = chats;
-                }
-                if let Some(channels) = channels {
-                    settings.channels = channels;
-                }
-                if let Some(saved) = saved {
-                    settings.saved = saved;
-                }
-                if let Some(activity) = activity {
-                    settings.activity = activity;
-                }
-                settings.restrict_sending(&local.settings);
-                validate_access(&settings.chats, &settings.channels)?;
-                settings.prune_grants();
-                self.profile.save(&settings)?;
-                local.invalidate();
-                local.settings = settings;
-                self.announce(&local.settings);
-                return Ok(());
-            }
-            settings
+            local.settings.clone()
         };
         match command {
-            OwnerCommand::Login {
-                browser,
-                chats,
-                channels,
-                activity,
-                saved,
-            } => {
-                validate_access(
-                    chats.as_ref().unwrap_or(&settings.chats),
-                    channels.as_ref().unwrap_or(&settings.channels),
-                )?;
+            OwnerCommand::Login { browser } => {
                 if let (Some(a), Some(b)) = (settings.browser, browser)
                     && a != b
                 {
@@ -748,20 +743,13 @@ impl Manager {
                         active.stop().await?;
                         let host = active.launch(self, choice, true)?;
                         settings.browser = Some(choice);
-                        self.profile.save(&settings)?;
-                        self.local.lock().unwrap().settings = settings.clone();
+
                         active.session = Some(web::connect(host.clone(), true).await?);
                         let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
                         let account = requests::verify(session).await?;
                         Self::check_identity(&settings, &account)?;
                         if keep_open { host.hide().await?; }
                         settings.identity = Some(account.identity);
-                        if let Some(access) = chats { settings.chats = access; }
-                        if let Some(access) = channels { settings.channels = access; }
-                        if let Some(saved) = saved { settings.saved = saved; }
-                        if let Some(access) = activity { settings.activity = access; }
-                        settings.restrict_sending(&self.local.lock().unwrap().settings);
-                        settings.prune_grants();
                         self.profile.save(&settings)?;
                         Ok(())
                     }) => result.unwrap_or(Err(Failure::LoginTimeout)),
@@ -787,12 +775,11 @@ impl Manager {
             | OwnerCommand::Stop
             | OwnerCommand::Permissions(_)
             | OwnerCommand::MenuDirectory(_)
-            | OwnerCommand::RegenerateHttpToken
+            | OwnerCommand::HttpToken { .. }
+            | OwnerCommand::Start { .. }
             | OwnerCommand::Review
-            | OwnerCommand::ReviewMessage
-            | OwnerCommand::MessageDecision(_)
-            | OwnerCommand::Decision { .. } => Err(Failure::OwnerUnavailable),
-            OwnerCommand::Logout | OwnerCommand::Policy(_) | OwnerCommand::Access { .. } => {
+            | OwnerCommand::Decision(_) => Err(Failure::OwnerUnavailable),
+            OwnerCommand::Logout => {
                 unreachable!()
             }
         }
@@ -819,9 +806,24 @@ impl Manager {
         Ok(())
     }
 
-    /// Drop temporary approvals, proposals, listeners and reads on HTTP token rotation.
-    pub fn disconnect_clients(&self) {
-        self.local.lock().unwrap().invalidate();
+    pub(crate) fn owner_token(
+        &self,
+        http: Option<&crate::http::Control>,
+        regenerate: bool,
+    ) -> Result<String> {
+        let _owner = self
+            .owner
+            .try_lock()
+            .map_err(|_| Failure::LoginInProgress)?;
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        if regenerate && let Some(control) = http {
+            // Rotate and invalidate old clients' work under the same lock.
+            let token = control.regenerate(&self.profile)?;
+            local.invalidate();
+            return Ok(token);
+        }
+        crate::http::http_token(&self.profile, regenerate)
     }
 
     pub async fn shutdown(&self) -> Result<()> {

@@ -1,97 +1,101 @@
 import SwiftUI
 
 struct MenuPermissions: Decodable, Equatable {
-    enum Scope: String, Decodable { case none, selected, all }
-    enum Activity: String, Decodable {
-        case none, scoped
-        case includingGeneral = "including_general"
+    enum Scope: Codable, Equatable {
+        case off, selected(Set<String>), all
+        struct Selection: Codable { let selected: Set<String> }
+
+        init(from decoder: Decoder) throws {
+            let item = try decoder.singleValueContainer()
+            if let value = try? item.decode(String.self) {
+                switch value {
+                case "all": self = .all
+                case "none": self = .off
+                default: throw CocoaError(.fileReadCorruptFile)
+                }
+            } else {
+                self = .selected(try item.decode(Selection.self).selected)
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var item = encoder.singleValueContainer()
+            switch self {
+            case .off: try item.encode("none")
+            case .all: try item.encode("all")
+            case .selected(let ids): try item.encode(Selection(selected: ids))
+            }
+        }
+
+        var ids: Set<String> {
+            if case .selected(let ids) = self { return ids }
+            return []
+        }
+        func allows(_ id: String) -> Bool { self == .all || ids.contains(id) }
     }
-    enum Sending: String, Decodable {
-        case off, custom, review, direct
-        var enabled: Bool { self == .review || self == .direct }
+
+    enum Activity: String, Codable {
+        case none, scoped, includingGeneral = "including_general"
+    }
+    struct Grant: Codable, Equatable {
+        let permission: String
+        var conversationId: String?
+    }
+    struct Changes: Encodable {
+        var revision: String?
+        var chats, channels, sendChats, sendChannels: Scope?
+        var activity: Activity?
+        var saved: Bool?
+        var grant, revoke: Grant?
+        var skipReview, confirmed: Bool?
     }
 
     let revision: String
-    var chats, channels: Scope
-    var activity: Activity
-    var saved: Bool
-    var send: Sending
+    let chats, channels, sendChats, sendChannels: Scope
+    let activity: Activity
+    let saved, skipReview: Bool
+    let grants: [Grant]
 
-    var selectedChats, selectedChannels: Set<String>?
-
-    var canSend: Bool { chats != .none || channels != .none }
-
-    func scopeChanged(from initial: Self) -> Bool {
-        chats != initial.chats || channels != initial.channels ||
-            selectedChats != initial.selectedChats || selectedChannels != initial.selectedChannels
+    func targets(in directory: ConversationDirectory) -> Set<String> {
+        Set(grants.compactMap(\.conversationId).filter {
+            $0.hasSuffix("@thread.tacv2") == (directory == .channels)
+        })
     }
 
-    struct Changes: Encodable {
-        var revision: String?
-        var chats, channels, activity, saved: Bool?
-        var selectedChats, selectedChannels: Set<String>?
-        var send: String?
-    }
-
-    func changes(from initial: Self) -> Changes {
-        var edits = Changes(revision: initial.revision)
-        if chats != initial.chats || selectedChats != initial.selectedChats {
-            if chats == .selected { edits.selectedChats = selectedChats }
-            else { edits.chats = chats == .all }
-        }
-        if channels != initial.channels || selectedChannels != initial.selectedChannels {
-            if channels == .selected { edits.selectedChannels = selectedChannels }
-            else { edits.channels = channels == .all }
-        }
-        if activity != initial.activity { edits.activity = activity != .none }
-        if saved != initial.saved { edits.saved = saved }
-        if send != initial.send || (send.enabled && scopeChanged(from: initial)) {
-            edits.send = send.rawValue
-        }
-        return edits
+    func scope(_ directory: ConversationDirectory, sending: Bool = false) -> Scope {
+        if sending { return directory == .chats ? sendChats : sendChannels }
+        return directory == .chats ? chats : channels
     }
 }
 
-/// One editor per popover. Closing it discards the draft, including any unsaved opt-in.
 @MainActor
 final class PermissionPage: ObservableObject {
     @Published var open = false
     @Published private(set) var original: MenuPermissions?
-    @Published var draft = MenuPermissions(revision: "", chats: .none, channels: .none,
-                                          activity: .none, saved: false, send: .off)
     @Published private(set) var failed = false
-    @Published private(set) var saved = false
-
     @Published var picker: ConversationSelection?
+    @Published var actionTarget: ConversationChoice?
+    @Published var confirmation: String?
     private var directoryTask: Task<Void, Never>?
-    private var selections: [ConversationDirectory: Set<String>] = [:]
 
-    var dirty: Bool { original != nil && original != draft }
-
-    var enablingSend: Bool {
-        draft.send == .direct && (original?.send != .direct || original.map { draft.scopeChanged(from: $0) } == true)
+    func lock() {
+        cancelPicker()
+        original = nil
+        confirmation = nil
+        open = false
     }
 
-    func setScope(_ key: WritableKeyPath<MenuPermissions, MenuPermissions.Scope>,
-                  _ scope: MenuPermissions.Scope, ids: Set<String>? = nil) {
-        let selection = key == \.chats ? \MenuPermissions.selectedChats : \MenuPermissions.selectedChannels
-        guard draft[keyPath: key] != scope || draft[keyPath: selection] != ids else { return }
-        draft[keyPath: key] = scope
-        draft[keyPath: selection] = ids
-        if draft.send.enabled {
-            draft.send = original?.send == .custom ? .custom : .off
-        }
-    }
-
-    func choose(_ directory: ConversationDirectory, model: MenuModel) async {
-        guard picker == nil, model.busy == nil else { return }
-        let ids = selections[directory] ?? draft[keyPath: directory.ids] ?? []
-        picker = ConversationSelection(directory: directory, selected: ids)
+    func choose(_ directory: ConversationDirectory, sending: Bool = false, actions: Bool = false, model: MenuModel) async {
+        guard picker == nil, model.busy == nil, let original, model.current.canEdit else { return }
+        let read = original.scope(directory)
+        let selected = actions ? original.targets(in: directory) : original.scope(directory, sending: sending).ids
+        picker = ConversationSelection(directory: directory, selected: selected, sending: sending,
+                                       actions: actions, available: sending || actions ? read : .all)
         await loadMore(model)
     }
 
     func loadMore(_ model: MenuModel) async {
-        guard let picker, let original, model.current.server == .active, model.busy == nil else { return }
+        guard let picker, let original, model.busy == nil else { return }
         let task = Task {
             do {
                 try Task.checkCancellation()
@@ -108,209 +112,213 @@ final class PermissionPage: ObservableObject {
     func cancelPicker() {
         directoryTask?.cancel()
         directoryTask = nil
+        actionTarget = nil
         picker = nil
     }
 
-    func finishPicking() {
-        guard let picker else { return }
-        selections[picker.directory] = picker.selected
-        if picker.selected.isEmpty {
-            setScope(picker.directory.scope, .none)
-        } else {
-            setScope(picker.directory.scope, .selected, ids: picker.selected)
-        }
-        self.picker = nil
-    }
-
     func load(_ model: MenuModel) async {
-        await request(model, changes: .init())
+        guard model.current.canEdit else { lock(); return }
+        confirmation = nil
+        failed = false
+        original = try? await model.permissions(.init())
+        failed = original == nil
+        open = true
     }
 
-    func save(_ model: MenuModel) async {
-        guard let original, dirty, !failed else { return }
-        await request(model, changes: draft.changes(from: original))
-    }
-
-    private func request(_ model: MenuModel, changes: MenuPermissions.Changes) async {
+    func apply(_ changes: MenuPermissions.Changes, model: MenuModel) async {
+        guard let original, model.current.canEdit, model.busy == nil else { return }
+        var update = changes
+        update.revision = changes.revision ?? original.revision
+        confirmation = nil
         do {
-            let result = try await model.permissions(changes)
-            selections.removeAll()
-            if let chats = result.selectedChats { selections[.chats] = chats }
-            if let channels = result.selectedChannels { selections[.channels] = channels }
-            original = result
-            draft = result
+            let saved = try await model.permissions(update)
+            self.original = saved
+            if let picker {
+                self.picker?.selected = picker.actions
+                    ? saved.targets(in: picker.directory)
+                    : saved.scope(picker.directory, sending: picker.sending).ids
+            }
             failed = false
-            saved = changes.revision != nil
         } catch {
             failed = true
-            saved = false
+            cancelPicker()
+            self.original = nil
+            await model.refresh()
+            if model.current.canEdit { self.original = try? await model.permissions(.init()) }
         }
-        open = true
+    }
+
+    func setScope(_ directory: ConversationDirectory, sending: Bool, to scope: MenuPermissions.Scope, model: MenuModel) async {
+        var change = MenuPermissions.Changes()
+        switch (directory, sending) {
+        case (.chats, false): change.chats = scope
+        case (.channels, false): change.channels = scope
+        case (.chats, true): change.sendChats = scope
+        case (.channels, true): change.sendChannels = scope
+        }
+        await apply(change, model: model)
+    }
+
+    func check(_ id: String, _ enabled: Bool, model: MenuModel) async {
+        guard let picker, picker.available.allows(id) else { return }
+        var ids = picker.selected
+        if enabled { ids.insert(id) } else { ids.remove(id) }
+        await setScope(picker.directory, sending: picker.sending,
+                       to: ids.isEmpty ? .off : .selected(ids), model: model)
     }
 }
 
 extension Panel {
     var permissionsButton: some View {
-        menuLink("Permissions", icon: "lock.shield") {
-            await permissions.load(model)
-        }
-        .disabled(model.busy != nil || model.refreshing || model.current.action != .verify)
-        .help(model.current.action == .verify ? "Manage what MCP clients can read and send" :
-                "Sign in to Teams to manage permissions")
+        menuLink("Permissions", icon: "lock.shield") { await permissions.load(model) }
+            .disabled(model.busy != nil || !model.current.canEdit)
     }
 
     var permissionsPage: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button {
-                    permissions.open = false
+                    permissions.lock()
                 } label: {
                     Label("Back", systemImage: "chevron.left")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
-                .help("Return to \(Installation.name) and discard unsaved changes")
+                .help("Return to \(Installation.name)")
                 Spacer()
-                Text("Permissions").font(.system(size: 14, weight: .semibold))
+                Text("Permissions").font(.headline)
                 Spacer()
-                Button {
-                    Task { await permissions.load(model) }
-                } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 40, alignment: .trailing)
-                }
-                .buttonStyle(.plain)
-                .help("Reload permissions and discard unsaved changes")
-                .accessibilityLabel("Reload permissions")
-                .disabled(permissions.dirty && !permissions.failed)
+                Button("Reload") { Task { await permissions.load(model) } }
             }
-            .padding(.horizontal, 4)
-            .frame(height: 21)
             if permissions.failed {
-                card {
-                    Text("Couldn’t confirm permissions").fontWeight(.medium)
-                    detail("Your account or settings may have changed. Reload the current permissions before editing.")
-                    Button("Reload Permissions") { Task { await permissions.load(model) } }
-                }
-            } else if let original = permissions.original {
-                readCard(original)
-                sendCard(original)
-                if permissions.dirty {
-                    detail("Saving affects all clients and ends pending reviews and temporary exceptions.")
-                } else if permissions.saved {
-                    detail("Saved. If tools are missing, refresh the tool list or reconnect your MCP client.")
-                } else {
-                    detail("These permissions apply to all MCP clients on this Mac.")
-                }
-                HStack {
-                    Spacer()
-                    if permissions.dirty {
-                        Button("Cancel") { permissions.open = false }
+                Text(permissions.original == nil ? "Couldn’t load permissions. Retry after verification."
+                     : "Change failed. Showing saved permissions.").foregroundStyle(.orange)
+            }
+            if let saved = permissions.original {
+                detail("Changes apply immediately to all MCP clients.")
+                if saved.skipReview { automaticWarning }
+                ScrollView {
+                    VStack(spacing: 10) {
+                        card {
+                            permissionToggle("Skip individual approvals", saved.skipReview) { enabled in
+                                if enabled { permissions.confirmation = saved.revision }
+                                else { Task { await permissions.apply(.init(skipReview: false), model: model) } }
+                            }
+                            if let revision = permissions.confirmation {
+                                detail("All clients can make all current and future permitted changes without approval, including creating chats. This stays on across restarts.")
+                                HStack {
+                                    Button("Keep approvals") { permissions.confirmation = nil }
+                                    Button("Enable for all clients") {
+                                        Task { await permissions.apply(.init(revision: revision, skipReview: true, confirmed: true), model: model) }
+                                    }
+                                }
+                            }
+                        }
+                        scopeCard(.chats, saved)
+                        scopeCard(.channels, saved)
+                        card {
+                            permissionToggle("Activity", saved.activity != .none) { on in
+                                Task { await permissions.apply(.init(activity: on ? .scoped : MenuPermissions.Activity.none), model: model) }
+                            }
+                            if saved.activity != .none {
+                                permissionToggle("Include general alerts", saved.activity == .includingGeneral) { on in
+                                    Task { await permissions.apply(.init(activity: on ? .includingGeneral : .scoped), model: model) }
+                                }
+                                if saved.activity == .includingGeneral {
+                                    grantToggle("notification", "Mark general alerts read", nil, saved)
+                                }
+                            }
+                            permissionToggle("Read saved messages", saved.saved) { on in
+                                Task { await permissions.apply(.init(saved: on), model: model) }
+                            }
+                            grantToggle("people", "Search people", nil, saved)
+                            grantToggle("create_chat", "Create chats", nil, saved)
+                        }
                     }
-                    Button(permissions.enablingSend ? "Enable Direct Sending" : "Save Changes") {
-                        Task { await permissions.save(model) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!permissions.dirty)
-                }
+                }.frame(height: 425)
             }
         }
+        .font(.system(size: 12))
         .controlSize(.small)
-        .toggleStyle(.switch)
-        .font(.system(size: 13))
-        .disabled(model.busy != nil)
+        .disabled(model.busy != nil || !model.current.canEdit)
     }
 
-    private func switchRow(_ title: String, _ enabled: Binding<Bool>) -> some View {
-        Toggle(isOn: enabled) {
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
-        }
+    var automaticWarning: some View {
+        Text("New write grants let all clients act without approval.").foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func readCard(_ original: MenuPermissions) -> some View {
-        card {
-            Text("Read access").fontWeight(.semibold)
-            scopeControl(.chats)
-            scopeControl(.channels)
-            if permissions.draft.scopeChanged(from: original) {
-                detail("Saving removes grants for conversations that lose read access.")
-            } else {
-                detail("Includes private, group and meeting chats and all threads in allowed channels.")
-            }
-            Divider()
-            switchRow("Activity", Binding(
-                get: { permissions.draft.activity != .none },
-                set: { permissions.draft.activity = $0 ?
-                    (original.activity == .includingGeneral ? .includingGeneral : .scoped) : .none }
-            ))
-            switchRow("Saved messages", $permissions.draft.saved)
-            detail(permissions.draft.activity == .includingGeneral ?
-                "Activity also includes general alerts. Saved messages follow read access." :
-                "Activity and saved messages are limited to the chats and channels you allow.")
-        }
+    private func permissionToggle(_ title: String, _ current: Bool, change: @escaping (Bool) -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { current }, set: change)).toggleStyle(.switch)
     }
 
-    @ViewBuilder private func scopeControl(_ directory: ConversationDirectory) -> some View {
-        let key = directory.scope
-        let choose: () -> Void = { Task { await permissions.choose(directory, model: model) } }
-        HStack {
-            Text(directory.title)
-            Spacer()
-            if let ids = permissions.draft[keyPath: directory.ids] {
-                Button("Edit (\(ids.count))") { choose() }
-                    .buttonStyle(.link)
-                    .accessibilityLabel("Edit \(ids.count) selected \(directory.rawValue)")
-            }
-        }
-        Picker(directory.title, selection: Binding(
-            get: { permissions.draft[keyPath: key] },
-            set: { scope in
-                if scope == .selected { choose() }
-                else { permissions.setScope(key, scope) }
-            }
-        )) {
-            Text("Off").tag(MenuPermissions.Scope.none)
-            Text("Selected").tag(MenuPermissions.Scope.selected)
-            Text("All").tag(MenuPermissions.Scope.all)
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-    }
-
-    private func sendCard(_ original: MenuPermissions) -> some View {
-        card {
-            Text("Send messages").fontWeight(.semibold)
-            Picker("Send messages", selection: $permissions.draft.send) {
-                Text("Off").tag(MenuPermissions.Sending.off)
-                Text("Require approval").tag(MenuPermissions.Sending.review)
-                Text("Send without review").tag(MenuPermissions.Sending.direct)
-                if original.send == .custom {
-                    Text("Keep existing CLI rules").tag(MenuPermissions.Sending.custom)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.radioGroup)
-            .disabled(!permissions.draft.canSend)
-            if !permissions.draft.canSend {
-                detail("Allow chats or channels to enable sending.")
-            } else {
-                switch permissions.draft.send {
-                case .off:
-                    if original.send.enabled && permissions.draft.scopeChanged(from: original) {
-                        detail("Read access changed. Choose a sending mode for the new conversations.")
-                    } else {
-                        detail("Clients cannot send messages, channel posts or replies.")
+    private func scopeCard(_ directory: ConversationDirectory, _ saved: MenuPermissions) -> some View {
+        let read = saved.scope(directory)
+        return card {
+            Text(directory.title).fontWeight(.semibold)
+            ForEach([false, true], id: \.self) { sending in
+                let scope = saved.scope(directory, sending: sending)
+                HStack {
+                    Text(sending ? "Send" : "Read")
+                    Spacer()
+                    ForEach(["Off", "Selected", "All"], id: \.self) { title in
+                        let selected = title == "Selected"
+                        let active = selected ? !scope.ids.isEmpty : scope == (title == "Off" ? .off : .all)
+                        Button(selected && active ? "Selected (\(scope.ids.count))" : title) {
+                            Task {
+                                if selected { await permissions.choose(directory, sending: sending, model: model) }
+                                else { await permissions.setScope(directory, sending: sending, to: title == "All" ? .all : .off, model: model) }
+                            }
+                        }
+                        .foregroundStyle(active ? Color.accentColor : Color.primary)
+                        .disabled(sending && (read == .off || (title == "All" && read != .all)))
                     }
-                case .review:
-                    detail("Review each message, post or reply in Message Approvals. Requests expire after 10 minutes.")
-                case .direct:
-                    detail("All clients can send messages, posts and replies immediately in any chat or channel they can read.")
-                case .custom:
-                    detail("Sending follows your existing rules for individual conversations.")
-                }
-                if original.send == .custom && permissions.draft.send != .custom {
-                    detail("Saving replaces your CLI send rules.")
                 }
             }
+            Button("Manage actions by conversation…") {
+                Task { await permissions.choose(directory, actions: true, model: model) }
+            }.disabled(read == .off)
         }
+    }
+
+    func grantToggle(_ name: String, _ label: String, _ id: String?, _ saved: MenuPermissions) -> some View {
+        let grant = MenuPermissions.Grant(permission: name, conversationId: id)
+        return permissionToggle(label, saved.grants.contains(grant)) { enabled in
+            Task { await permissions.apply(enabled ? .init(grant: grant) : .init(revoke: grant), model: model) }
+        }
+    }
+
+    func actionsPage(_ row: ConversationChoice, _ directory: ConversationDirectory, _ saved: MenuPermissions) -> some View {
+        let sending = saved.scope(directory, sending: true).allows(row.id)
+        return VStack(alignment: .leading, spacing: 10) {
+            Button("Back") { permissions.actionTarget = nil }.buttonStyle(.link)
+            Text(verbatim: row.title ?? row.id).font(.headline).lineLimit(2).truncationMode(.middle)
+            detail(row.id)
+            if saved.skipReview { automaticWarning }
+            if !sending { detail("Forwarding, uploading and scheduling need Send. Saved grants stay on. You can still cancel scheduled messages with management access.") }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    grantToggle("forward", "Forward messages", row.id, saved)
+                    grantToggle("upload", "Post files", row.id, saved)
+                    grantToggle("download", "Download files", row.id, saved)
+                    if row.id != "48:notes" {
+                        grantToggle("scheduled_read", "Read scheduled messages", row.id, saved)
+                        grantToggle("schedule", "Manage scheduled messages", row.id, saved)
+                    }
+                    grantToggle("react", "React", row.id, saved)
+                    grantToggle("edit", "Edit messages", row.id, saved)
+                    grantToggle("delete", "Delete messages", row.id, saved)
+                    grantToggle("restore", "Restore messages", row.id, saved)
+                    grantToggle("save", "Save and unsave", row.id, saved)
+                    grantToggle("pin", "Pin and unpin", row.id, saved)
+                    grantToggle("read_state", "Change read state", row.id, saved)
+                    if saved.activity != .none { grantToggle("notification", "Mark alerts read", row.id, saved) }
+                    if directory == .channels {
+                        grantToggle("follow", "Follow threads", row.id, saved)
+                        grantToggle("channel_notifications", "Change notifications", row.id, saved)
+                    }
+                }
+            }.frame(height: 330)
+        }.font(.system(size: 12)).controlSize(.small).disabled(model.busy != nil)
     }
 }

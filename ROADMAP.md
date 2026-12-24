@@ -10,12 +10,11 @@ access limits and the behavior of each tool.
 
 - Each installation uses [one Teams session](docs/decisions/0059-single-session.md)
   over one stdio connection or [local Streamable HTTP](docs/decisions/0061-streamable-http.md)
-  with a configurable port and Bearer token. The owner manages access
-  and reviews messages from the menu or CLI. Other writes and logout use
-  the CLI. The offline demo is independent.
-- The optional [macOS menu](crates/teams-mcp/README.md#menu-bar) shows local
-  server and session status, starts the server, offers verification and sign-in, and
-  stops the server on quit. It has no conversation view.
+  with a configurable port and Bearer token. The offline demo is independent.
+- The [macOS menu](crates/teams-mcp/README.md#menu-bar) handles sign-in,
+  verification, client setup, permissions, approvals and local removal.
+  Stopping the server preserves the profile. A configured stdio client can
+  start the server with the menu closed.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
 - Writes have separate grants, version checks where applicable, a review
@@ -29,24 +28,17 @@ access limits and the behavior of each tool.
 
 ### Manage permissions from the macOS menu
 
-- **[Permissions](crates/teams-mcp/README.md#menu-permissions)** controls
-  access to chats, channels, Activity and saved messages for all connected
-  clients. All four settings start off.
-- **Send messages** has three modes. **Off** is the default. **Require
-  approval** queues each message, post or reply for up to ten minutes.
-  **Send without review** allows immediate delivery. Both sending modes
-  apply only to readable conversations. Changing the chat or channel
-  selection resets sending unless the owner confirms the new scope.
-- **[Message Approvals](docs/decisions/0063-menu-message-review.md)** shows
-  a pending count when the panel opens or refreshes. The owner can inspect
-  the recipient and outgoing message, expand long text, approve or decline
-  the send, or leave it pending.
-  The menu and CLI share the same one-use approvals and delivery checks.
-  Other operations retain their own grants and terminal review.
-- The owner can edit CLI selections, search loaded conversations or paste
-  a Teams link in the menu. The backend applies only the
-  edited categories, rejects stale changes and refreshes the available tools
-  without restarting the server.
+- Verify the account and home organization before editing settings. Recovery
+  and confirmed local removal remain available with the transport stopped.
+- [Permissions](crates/teams-mcp/README.md#menu-permissions) apply immediately
+  across clients. Chat and channel read and send scopes, Activity, saved
+  messages and individual actions start off. Publishing requires overlapping
+  read, send and any additional action grants.
+- [Write Approvals](crates/teams-mcp/README.md#review-a-write) supports every
+  action. The verified owner may explicitly skip review for all permitted
+  writes. Upgrades keep grants and restore individual review.
+- Revocation ends dependent work before dispatch. Unrelated requests retain
+  their deadlines. Expanding access applies to new requests.
 
 ## Stage 9
 

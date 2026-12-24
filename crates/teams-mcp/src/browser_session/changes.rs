@@ -10,7 +10,7 @@ use super::history::CHANNEL;
 use super::*;
 use crate::operations::*;
 use crate::policy::Permission;
-use crate::policy::{Permission::*, PolicyChange};
+use crate::policy::{Grant, Permission::*};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -249,25 +249,68 @@ impl Fake {
     }
 }
 
+fn edit(manager: &Manager, mut change: crate::PermissionChange) {
+    change.revision = Some(
+        manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision,
+    );
+    manager.menu_permissions(change).unwrap();
+}
+
+fn skip(manager: &Manager, enabled: bool) {
+    edit(
+        manager,
+        crate::PermissionChange {
+            skip_review: Some(enabled),
+            confirmed: enabled,
+            ..Default::default()
+        },
+    );
+}
+
 async fn grant(
-    server: &Manager,
+    server: &Arc<Manager>,
     conversation: Option<&str>,
     permissions: &[Permission],
     auto: bool,
 ) {
-    server
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                conversation: conversation.map(str::to_owned),
-                allow: permissions.to_vec(),
-                without_review: auto,
-                permanent: auto,
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    if server.menu_permissions(Default::default()).is_err() {
+        server.read(Read::Me).await.unwrap();
+    }
+    for &p in permissions {
+        let mut change = crate::PermissionChange::default();
+        if p == Send {
+            let id = conversation.unwrap();
+            let settings = server.settings();
+            let channel = crate::profile::valid_channel(id);
+            let mut ids = match if channel {
+                settings.send_channels
+            } else {
+                settings.send_chats
+            } {
+                Access::Selected(ids) => ids,
+                Access::None => Default::default(),
+                Access::All => continue,
+            };
+            ids.insert(id.into());
+            if channel {
+                change.send_channels = Some(Access::Selected(ids));
+            } else {
+                change.send_chats = Some(Access::Selected(ids));
+            }
+        } else {
+            change.grant = Some(Grant {
+                permission: p,
+                conversation_id: conversation.map(str::to_owned),
+            });
+        }
+        edit(server, change);
+    }
+    if permissions.iter().any(|p| p.writes()) {
+        skip(server, auto);
+    }
 }
 fn write(key: &str, text: &str) -> Intent {
     Intent::WriteMessage(
@@ -284,7 +327,6 @@ async fn decide(server: &Arc<Manager>, preview: &Value, approve: bool) -> Result
             preview["operation_id"].as_str().unwrap(),
             preview["proof"].as_str().unwrap(),
             approve,
-            None,
         )
         .await
 }
@@ -325,7 +367,7 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
     let preview = manager.review().unwrap().unwrap();
     assert_eq!(preview["request"]["text"], "unique-private-body");
     assert_eq!(
-        manager.decision(id, "wrong", true, None).await,
+        manager.decision(id, "wrong", true).await,
         Err(Failure::ReviewExpired)
     );
     let (a, b) = tokio::join!(
@@ -386,16 +428,13 @@ async fn rejection_revocation_and_changed_recipients_never_send() {
     );
     manager.submit(write("d", "hello")).await.unwrap();
     let fourth = manager.review().unwrap().unwrap();
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                deny_all: true,
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
     assert!(decide(&manager, &fourth, true).await.is_err());
     assert_eq!(
         manager
@@ -847,11 +886,11 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
         .unwrap();
     assert_eq!(ticket["operation_id"], pending["operation_id"]);
     assert!(ticket.to_string().contains("only in owner review"));
-    let approve = OwnerCommand::Decision {
+    let approve = OwnerCommand::Decision(crate::profile::WriteDecision {
         operation_id: pending["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve: true,
-    };
+    });
     let receipt: Value = owner_request(&manager.profile, &approve).await.unwrap();
     assert_eq!(receipt["state"], "succeeded");
     assert_eq!(
@@ -1320,6 +1359,8 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
             .await
             .unwrap();
         let proposal = manager.review().unwrap().unwrap();
+        skip(&manager, true);
+        assert!(manager.profile.load().unwrap().skip_review);
         if different_user {
             fake.0.lock().unwrap().changed_user = true;
         } else {
@@ -1330,6 +1371,8 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
             Err(Failure::IdentityMismatch)
         );
         assert_eq!(manager.status()["state"], "identity_mismatch");
+        assert!(!manager.settings().skip_review);
+        assert!(!manager.profile.load().unwrap().skip_review);
         assert!(manager.settings().grants.is_empty());
         assert!(manager.profile.load().unwrap().grants.is_empty());
         assert!(fake.sent().is_empty());
@@ -1337,58 +1380,86 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
 }
 
 #[tokio::test]
-async fn automatic_window_is_exact_and_a_pending_decision_cannot_broaden_it() {
+async fn global_confirmation_is_revision_bound_and_grants_no_access() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[React, Send], false).await;
-    grant(&manager, Some(CHANNEL), &[Send], false).await;
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                conversation: Some(CHAT.into()),
-                allow: vec![Send],
-                without_review: true,
-                minutes: Some(2),
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        manager.submit(write("in-window", "yes")).await.unwrap()["state"],
-        "succeeded"
+    edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::None),
+            ..Default::default()
+        },
     );
-    let react = Intent::AddReaction(input(
-        json!({"idempotency_key":"reaction","conversation_id":CHAT,"message_id":"m1","emoji":"👍"}),
+    edit(
+        &manager,
+        crate::PermissionChange {
+            channels: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    assert_eq!(manager.settings().permissions(), (false, false, false));
+    let original = manager.menu_permissions(Default::default()).unwrap();
+    let enable = |confirmed| crate::PermissionChange {
+        revision: Some(original.revision.clone()),
+        skip_review: Some(true),
+        confirmed,
+        ..Default::default()
+    };
+    assert!(matches!(
+        manager.menu_permissions(enable(false)),
+        Err(Failure::InvalidRequest)
     ));
-    let post = Intent::PostToChannel(input(
-        json!({"idempotency_key":"post","conversation_id":CHANNEL,"text":"wait"}),
+    skip(&manager, true);
+    assert_eq!(
+        manager.submit(write("blocked", "hi")).await,
+        Err(Failure::AccessDenied)
+    );
+    edit(
+        &manager,
+        crate::PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        manager.menu_permissions(enable(true)),
+        Err(Failure::VersionConflict)
     ));
-    for action in [react, post] {
+    manager.shutdown().await.unwrap();
+    let manager = fake.manager(&dir);
+    assert!(manager.menu_permissions(Default::default()).is_err());
+    manager.read(Read::Me).await.unwrap();
+    edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected([CHAT.into()].into())),
+            ..Default::default()
+        },
+    );
+    assert!(manager.settings().skip_review);
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_chats: Some(Access::Selected([CHAT.into()].into())),
+            ..Default::default()
+        },
+    );
+    for _ in 0..2 {
         assert_eq!(
-            manager.submit(action).await.unwrap()["state"],
-            "pending_review"
+            manager.submit(write("first", "hello")).await.unwrap()["state"],
+            "succeeded"
         );
     }
-    let proposal = manager.review().unwrap().unwrap();
-    manager
-        .owner(
-            OwnerCommand::Policy(PolicyChange {
-                deny_all: true,
-                ..Default::default()
-            }),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert!(manager.status()["automatic_until"].is_null());
-    assert_eq!(
-        decide(&manager, &proposal, true).await,
-        Err(Failure::ReviewExpired)
-    );
     assert_eq!(fake.sent().len(), 1);
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    assert!(!manager.settings().skip_review);
 }
 
 #[tokio::test]
@@ -1398,18 +1469,20 @@ async fn self_notes_only_round_trip_on_an_empty_synthetic_account() {
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     fake.service(|s| s.messages.clear());
-    manager
-        .owner(
-            OwnerCommand::Access {
-                chats: Some(Access::Selected([NOTES.to_owned()].into())),
-                channels: Some(Access::None),
-                activity: None,
-                saved: None,
-            },
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected([NOTES.to_owned()].into())),
+            ..Default::default()
+        },
+    );
+    menu::edit(
+        &manager,
+        crate::PermissionChange {
+            channels: Some(Access::None),
+            ..Default::default()
+        },
+    );
     grant(&manager, Some(NOTES), &[Send, Edit, Delete, Restore], false).await;
     let history = || Read::Messages(input(json!({"conversation_id":NOTES})));
     assert_eq!(
@@ -1481,15 +1554,8 @@ async fn menu_permissions_send_immediately_only_in_readable_conversations() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
-    let snapshot = manager.menu_permissions(Default::default()).unwrap();
-    let set = |revision, enabled| crate::PermissionChange {
-        revision: Some(revision),
-        send: Some(enabled),
-        ..Default::default()
-    };
-    let direct = manager
-        .menu_permissions(set(snapshot.revision, crate::SendMode::Direct))
-        .unwrap();
+    grant(&manager, Some(CHAT), &[Send], true).await;
+    grant(&manager, Some(CHANNEL), &[Send], true).await;
     let first = manager.submit(write("direct", "Hello")).await.unwrap();
     assert_eq!(first["state"], "succeeded");
     assert_eq!(
@@ -1515,9 +1581,13 @@ async fn menu_permissions_send_immediately_only_in_readable_conversations() {
         "conversation_id": CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
     })));
     assert_eq!(manager.submit(reaction).await, Err(Failure::AccessDenied));
-    manager
-        .menu_permissions(set(direct.revision, crate::SendMode::Off))
-        .unwrap();
+    edit(
+        &manager,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
     assert_eq!(
         manager.submit(write("off", "blocked")).await,
         Err(Failure::AccessDenied)
@@ -1526,7 +1596,7 @@ async fn menu_permissions_send_immediately_only_in_readable_conversations() {
 }
 
 #[tokio::test]
-async fn menu_permissions_never_promote_pending_messages_and_cli_can_restore_review() {
+async fn menu_permissions_never_promote_pending_messages_and_owner_can_restore_review() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
@@ -1545,22 +1615,20 @@ async fn menu_permissions_never_promote_pending_messages_and_cli_can_restore_rev
         .unwrap();
     assert_eq!(original.revision, no_change.revision);
     let preview = manager.review().unwrap().unwrap();
-    manager
-        .menu_permissions(crate::PermissionChange {
-            revision: Some(original.revision),
-            send: Some(crate::SendMode::Direct),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(manager.review().unwrap().is_none());
-    assert!(decide(&manager, &preview, true).await.is_err());
-    let receipt = manager
-        .operation(item["operation_id"].as_str().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(receipt["state"], "expired");
-    grant(&manager, Some(CHAT), &[Send], false).await;
-    assert_eq!(manager.settings().send_mode, crate::SendMode::Off);
+    skip(&manager, true);
+    assert_eq!(manager.review().unwrap(), Some(preview.clone()));
+    assert_eq!(
+        manager
+            .operation(item["operation_id"].as_str().unwrap())
+            .await
+            .unwrap(),
+        item
+    );
+    skip(&manager, false);
+    assert_eq!(
+        decide(&manager, &preview, false).await.unwrap()["state"],
+        "rejected"
+    );
     assert_eq!(
         manager.submit(write("again", "Check")).await.unwrap()["state"],
         "pending_review"
@@ -1569,21 +1637,15 @@ async fn menu_permissions_never_promote_pending_messages_and_cli_can_restore_rev
 }
 
 #[tokio::test]
-async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
+async fn menu_review_includes_other_writes_and_binds_decisions_to_the_preview() {
     use crate::control::owner_request;
-    use crate::profile::MessageDecision;
+    use crate::profile::WriteDecision;
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     grant(&manager, Some(CHAT), &[React], false).await;
-    let current = manager.menu_permissions(Default::default()).unwrap();
-    manager
-        .menu_permissions(crate::PermissionChange {
-            revision: Some(current.revision),
-            send: Some(crate::SendMode::Review),
-            ..Default::default()
-        })
-        .unwrap();
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    grant(&manager, Some(CHANNEL), &[Send], false).await;
     let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
     let reaction = Intent::AddReaction(input(json!({
         "conversation_id": CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
@@ -1594,6 +1656,20 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
         "conversation_id": OTHER, "text":"blocked", "idempotency_key":"outside"
     })));
     assert_eq!(manager.submit(outside).await, Err(Failure::AccessDenied));
+    let profile = &manager.profile;
+    let next = || owner_request::<Option<Value>>(profile, &OwnerCommand::Review);
+    assert_eq!(next().await.unwrap().unwrap(), other);
+    let approve_other = OwnerCommand::Decision(WriteDecision {
+        operation_id: other["operation_id"].as_str().unwrap().into(),
+        proof: other["proof"].as_str().unwrap().into(),
+        approve: true,
+    });
+    assert_eq!(
+        owner_request::<Value>(profile, &approve_other)
+            .await
+            .unwrap()["state"],
+        "succeeded"
+    );
     let proposed = manager.submit(write("first", "For review")).await.unwrap();
     assert_eq!(proposed["state"], "pending_review");
     manager.submit(reply("second", "m1")).await.unwrap();
@@ -1604,7 +1680,7 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
         manager.submit(post).await.unwrap()["state"],
         "pending_review"
     );
-    assert!(fake.sent().is_empty());
+    assert_eq!(fake.sent().len(), 1);
     let local = serde_json::to_value(manager.session_status()).unwrap();
     assert_eq!(local["pending_messages"], 3);
     for secret in ["proof", "For review", CHAT, "request", "account"] {
@@ -1612,14 +1688,13 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
     }
     assert!(manager.status().get("pending_messages").is_none());
     let decide_message = |preview: &Value, approve| {
-        OwnerCommand::MessageDecision(MessageDecision {
+        OwnerCommand::Decision(WriteDecision {
             operation_id: preview["operation_id"].as_str().unwrap().into(),
             proof: preview["proof"].as_str().unwrap().into(),
             approve,
         })
     };
-    let profile = &manager.profile;
-    let next = || owner_request::<Option<Value>>(profile, &OwnerCommand::ReviewMessage);
+
     let first = next().await.unwrap().unwrap();
     assert_eq!(first["operation_id"], proposed["operation_id"]);
     assert_eq!(first["request"]["text"], "For review");
@@ -1628,7 +1703,7 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
     assert_eq!(first["target"]["destination"]["topic"], "Synthetic group");
     assert_eq!(first["request"]["tool"], "write_message");
     assert_eq!(first, next().await.unwrap().unwrap());
-    // Even with the terminal proof the menu cannot approve an unrelated write.
+    // A consumed proof cannot authorize another write.
     assert_eq!(
         owner_request::<Value>(profile, &decide_message(&other, true)).await,
         Err(Failure::ReviewExpired)
@@ -1647,7 +1722,7 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
     assert_eq!(second["target"]["destination"]["excerpt"], "Before");
     assert_eq!(second["target"]["destination"]["chat_type"], "group");
     assert_eq!(second["target"]["destination"]["topic"], "Synthetic group");
-    assert!(fake.sent().is_empty());
+    assert_eq!(fake.sent().len(), 1);
     let approval = decide_message(&second, true);
     let receipt = owner_request::<Value>(profile, &approval).await.unwrap();
     assert_eq!(receipt["state"], "succeeded");
@@ -1666,7 +1741,7 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
     manager
         .menu_permissions(crate::PermissionChange {
             revision: Some(permissions.revision),
-            send: Some(crate::SendMode::Direct),
+            send_channels: Some(Access::None),
             ..Default::default()
         })
         .unwrap();
@@ -1676,6 +1751,54 @@ async fn menu_review_filters_other_writes_and_binds_decisions_to_the_preview() {
         owner_request::<Value>(profile, &decide_message(&third, true)).await,
         Err(Failure::ReviewExpired)
     );
-    assert_eq!(fake.sent().len(), 1);
+    assert_eq!(fake.sent().len(), 2);
     listener.abort();
+}
+
+#[tokio::test]
+async fn unrelated_menu_edit_preserves_proposal_and_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    let item = manager.submit(write("keep", "Review me")).await.unwrap();
+    let preview = manager.review().unwrap().unwrap();
+    let snapshot = manager.menu_permissions(Default::default()).unwrap();
+    manager
+        .menu_permissions(crate::PermissionChange {
+            revision: Some(snapshot.revision),
+            saved: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let revision = manager
+        .menu_permissions(Default::default())
+        .unwrap()
+        .revision;
+    let changes = manager.tool_changes();
+    edit(
+        &manager,
+        crate::PermissionChange {
+            saved: Some(true),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        manager
+            .menu_permissions(Default::default())
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(manager.review().unwrap(), Some(preview.clone()));
+    assert_eq!(
+        manager.submit(write("keep", "Review me")).await.unwrap(),
+        item
+    );
+    assert_eq!(
+        decide(&manager, &preview, true).await.unwrap()["state"],
+        "succeeded"
+    );
+    assert_eq!(fake.sent().len(), 1);
 }

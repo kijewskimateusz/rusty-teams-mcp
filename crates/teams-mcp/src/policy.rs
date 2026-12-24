@@ -1,5 +1,4 @@
 //! Explicit owner grants, independent of the client's read grants.
-use chrono::{DateTime, Utc};
 use mcp::Access;
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +6,7 @@ use crate::error::{Failure, Result};
 use crate::profile::Settings;
 use crate::requests::allowed;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     Send,
@@ -44,44 +43,30 @@ impl Permission {
 pub struct Grant {
     pub permission: Permission,
     pub conversation_id: Option<String>,
-    pub automatic: bool,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, clap::Args)]
-#[serde(deny_unknown_fields)]
-pub struct PolicyChange {
-    /// Exact permitted chat or channel. Omit for people and create-chat.
-    #[arg(long)]
-    pub conversation: Option<String>,
-    /// Enable these operations. By default every change needs terminal review.
-    #[arg(long,value_delimiter=',',conflicts_with_all=["deny","deny_all"])]
-    pub allow: Vec<Permission>,
-    /// Revoke operations in this scope.
-    #[arg(long, value_delimiter = ',', conflicts_with = "deny_all")]
-    pub deny: Vec<Permission>,
-    /// Revoke all operation grants, including people and downloads.
-    #[arg(long, conflicts_with = "conversation")]
-    pub deny_all: bool,
-    /// Skip review for these operations. Requires --minutes or --permanent.
-    #[arg(long, requires = "allow")]
-    pub without_review: bool,
-    /// Temporary exception for an existing grant in a running session (1-480).
-    #[arg(long, requires = "without_review", conflicts_with = "permanent")]
-    pub minutes: Option<u32>,
-    /// Persist the review exception for the listed operations.
-    #[arg(long, requires = "without_review")]
-    pub permanent: bool,
+pub fn intersect(left: &Access, right: &Access) -> Access {
+    match (left, right) {
+        (Access::None, _) | (_, Access::None) => Access::None,
+        (Access::All, other) | (other, Access::All) => other.clone(),
+        (Access::Selected(a), Access::Selected(b)) => {
+            selection(a.intersection(b).cloned().collect())
+        }
+    }
 }
 
-pub struct Window {
-    pub grants: Vec<Grant>,
-    pub until: DateTime<Utc>,
+pub fn selection(ids: std::collections::BTreeSet<String>) -> Access {
+    if ids.is_empty() {
+        Access::None
+    } else {
+        Access::Selected(ids)
+    }
 }
 
 impl Grant {
     pub fn applies(&self, settings: &Settings) -> bool {
         match (self.permission, self.conversation_id.as_deref()) {
-            (Permission::People, None) => !self.automatic,
+            (Permission::People, None) => true,
             (Permission::CreateChat, None) => true,
             (Permission::People | Permission::CreateChat, _) => false,
             (Permission::Notification, None) => {
@@ -89,7 +74,7 @@ impl Grant {
             }
             (permission, Some(id)) => {
                 allowed(settings, id)
-                    && (permission.writes() || !self.automatic)
+                    && permission != Permission::Send
                     && (!matches!(permission, Permission::Schedule | Permission::ScheduledRead)
                         || id != teams_core::NOTES_CHAT_ID)
                     && (!matches!(
@@ -104,27 +89,50 @@ impl Grant {
 }
 
 impl Settings {
-    pub fn can_write(&self) -> bool {
-        self.send_mode.enabled() || self.grants.iter().any(|g| g.permission.writes())
+    pub fn sends_to(&self, id: &str) -> bool {
+        allowed(self, id)
+            && if crate::profile::valid_channel(id) {
+                self.send_channels.allows(id)
+            } else {
+                self.send_chats.allows(id)
+            }
     }
 
-    /// A read change must never silently expand the sending scope.
-    pub fn restrict_sending(&mut self, previous: &Self) {
-        if self.chats != previous.chats || self.channels != previous.channels {
-            self.send_mode = crate::SendMode::Off;
-        }
+    pub fn can_write(&self) -> bool {
+        self.send_chats != Access::None
+            || self.send_channels != Access::None
+            || self.grants.iter().any(|g| {
+                g.permission.writes()
+                    && !matches!(g.permission, Permission::Upload | Permission::Forward)
+                    && g.applies(self)
+            })
+    }
+
+    // Work in progress can only lose access, even if a grant is later restored.
+    pub fn restrict_to(&mut self, current: &Self) {
+        self.chats = intersect(&self.chats, &current.chats);
+        self.channels = intersect(&self.channels, &current.channels);
+        self.send_chats = intersect(&self.send_chats, &current.send_chats);
+        self.send_channels = intersect(&self.send_channels, &current.send_channels);
+        self.saved &= current.saved;
+        self.skip_review &= current.skip_review;
+        self.activity = self.activity.min(current.activity);
+        self.grants.retain(|grant| current.grants.contains(grant));
+    }
+
+    pub fn restrict_sending(&mut self) {
+        self.send_chats = intersect(&self.send_chats, &self.chats);
+        self.send_channels = intersect(&self.send_channels, &self.channels);
     }
 
     pub fn validate_grants(&self) -> Result<()> {
-        if self.send_mode.enabled()
-            && (self.identity.is_none()
-                || self.mismatch
-                || (self.chats == Access::None && self.channels == Access::None)
-                || self.grants.iter().any(|g| g.permission == Permission::Send))
+        crate::profile::validate_access(&self.send_chats, &self.send_channels)?;
+        if intersect(&self.send_chats, &self.chats) != self.send_chats
+            || intersect(&self.send_channels, &self.channels) != self.send_channels
+            || (self.identity.is_none() || self.mismatch) && (self.can_write() || self.skip_review)
+            || self.grants.len() > 256
+            || self.grants.iter().any(|g| !g.applies(self))
         {
-            return Err(Failure::AccessDenied);
-        }
-        if self.grants.len() > 256 || self.grants.iter().any(|g| !g.applies(self)) {
             return Err(Failure::AccessDenied);
         }
         Ok(())
@@ -141,77 +149,5 @@ impl Settings {
         self.grants.iter().find(|g| {
             g.permission == permission && g.conversation_id.as_deref() == id && g.applies(self)
         })
-    }
-
-    pub fn policy(&mut self, change: PolicyChange) -> Result<Option<Window>> {
-        let PolicyChange {
-            conversation,
-            allow,
-            deny,
-            deny_all,
-            without_review,
-            minutes,
-            permanent,
-        } = change;
-        if [!allow.is_empty(), !deny.is_empty(), deny_all]
-            .into_iter()
-            .filter(|v| *v)
-            .count()
-            != 1
-            || without_review != (minutes.is_some() || permanent)
-            || (minutes.is_some() && permanent)
-            || (without_review && allow.is_empty())
-            || (deny_all && conversation.is_some())
-        {
-            return Err(Failure::InvalidRequest);
-        }
-        if deny_all {
-            self.send_mode = crate::SendMode::Off;
-            self.grants.clear();
-            return Ok(None);
-        }
-        let additions: Vec<_> = allow
-            .iter()
-            .map(|permission| Grant {
-                permission: *permission,
-                conversation_id: conversation.clone(),
-                automatic: without_review,
-            })
-            .collect();
-        if additions.iter().any(|g| !g.applies(self)) {
-            return Err(Failure::AccessDenied);
-        }
-        if let Some(duration) = minutes {
-            if !(1..=480).contains(&duration) {
-                return Err(Failure::InvalidRequest);
-            }
-            if conversation.is_none()
-                || allow.iter().any(|p| {
-                    self.grant(*p, conversation.as_deref())
-                        .is_none_or(|g| g.automatic)
-                })
-            {
-                return Err(Failure::AccessDenied);
-            }
-            return Ok(Some(Window {
-                grants: additions,
-                until: Utc::now() + chrono::Duration::minutes(duration.into()),
-            }));
-        }
-        // An explicit CLI send rule switches back to exact conversation grants.
-        if allow.contains(&Permission::Send) || deny.contains(&Permission::Send) {
-            self.send_mode = crate::SendMode::Off;
-        }
-        self.grants.retain(|g| {
-            g.conversation_id != conversation
-                || !(allow.contains(&g.permission) || deny.contains(&g.permission))
-        });
-        for grant in additions {
-            if !self.grants.contains(&grant) {
-                self.grants.push(grant);
-            }
-        }
-        self.validate_grants()?;
-        Ok(None)
     }
 }

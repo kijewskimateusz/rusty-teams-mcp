@@ -49,6 +49,12 @@ final class ClientSetup: ObservableObject {
 
     func sync(from previous: SessionStatus, to status: SessionStatus) {
         reset()
+        guard status.canEdit else {
+            isExpanded = false
+            portText = String(status.httpPort ?? Installation.port)
+            http = status.httpPort != nil
+            return
+        }
         if status.server == .active {
             http = status.httpPort != nil
         }

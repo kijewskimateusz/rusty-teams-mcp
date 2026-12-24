@@ -267,7 +267,12 @@ impl Reader<'_> {
                 }
                 found = true;
                 if teams_only {
-                    break;
+                    page.state
+                        .team_channels
+                        .entry(team.id.clone())
+                        .or_default()
+                        .push(addr.channel.id);
+                    continue;
                 }
                 page.push(value);
             }
