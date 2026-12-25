@@ -78,12 +78,12 @@ from GitHub Actions to a local Mac.
 | [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
 | [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
 | [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
-| [0058](0058-menu-bar.md) | Proposed for this fork — Manage a local profile from the macOS menu bar |
+| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
-| [0060](0060-menu-server-start.md) | Proposed for this fork — Start one stdio session from the menu |
+| [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Proposed for this fork — Offer Streamable HTTP on loopback |
 | [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
-| [0063](0063-menu-message-review.md) | Superseded by [0075](0075-wait-for-operation.md) — Review outgoing messages in the macOS menu |
+| [0063](0063-menu-message-review.md) | Review deadline superseded by [0075](0075-wait-for-operation.md) and pending count by [0076](0076-menu-bar-readiness.md) — Review outgoing messages in the macOS menu |
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
@@ -96,5 +96,6 @@ from GitHub Actions to a local Mac.
 | [0073](0073-local-issue-guidance.md) | Proposed for this fork — Guide issue linking in the pull request workflow |
 | [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message |
 | [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID |
+| [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

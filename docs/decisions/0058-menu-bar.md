@@ -1,9 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
+superseded-by: 0076-menu-bar-readiness.md
 ---
 
 # ADR 0058 — Manage a local profile from the macOS menu bar
+
+[ADR 0076](0076-menu-bar-readiness.md) supersedes the restriction on reading
+local status with the panel closed. Sign-in and verification remain explicit.
 
 ## Context
 

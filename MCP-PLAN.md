@@ -8,7 +8,7 @@ Plan dla forka `rusty-teams-mcp` z 15 grudnia 2026 r. Analiza wyjściowa dotyczy
 
 **[Panel macOS](crates/teams-mcp/README.md#menu-bar)** ma angielski interfejs. Pokazuje stan serwera i [jednej sesji Teams](docs/decisions/0059-single-session.md). Użytkownik może zweryfikować sesję w Microsoft, zalogować się przez przeglądarkę oraz zakończyć panel i serwer bez wylogowania. Serwer można też [uruchomić z panelu](docs/decisions/0060-menu-server-start.md). W sekcji **Client Setup** można wybrać stdio i skopiować ścieżkę lub konfigurację JSON, albo wybrać [Streamable HTTP](docs/decisions/0061-streamable-http.md), ustawić port i skopiować URL oraz token Bearer.
 
-[Podłączenie klienta](#transport-i-podłączenie-klienta) · [Logowanie Microsoft](#logowanie-i-dane-profilu) · [Katalog narzędzi](#kontrakt-narzędzi-mcp) · [Zgody na zapisy](#zapisy-i-zatwierdzanie-wiadomości) · [Etapy wdrożenia](#kolejność-wdrożenia-i-warunki-odbioru)
+[Podłączenie klienta](#transport-i-podłączenie-klienta) · [Logowanie Microsoft](#logowanie-i-dane-profilu) · [Katalog narzędzi](#kontrakt-narzędzi-mcp) · [Zgody na zapisy](#zapisy-i-zatwierdzanie-wiadomości) · [Ikona na pasku menu](#gotowość-i-zatwierdzenia-na-pasku-menu) · [Etapy wdrożenia](#kolejność-wdrożenia-i-warunki-odbioru)
 
 [Instrukcja wydawania wersji](RELEASE-PLAN.md) opisuje lokalne testy na Apple Silicon, budowanie DMG i publikację w GitHub Releases jednym poleceniem. Etap 12 pozostaje wstrzymany. Odsyłacze do usuniętych modułów aplikacji prowadzą do rewizji źródłowej Rusty Teams.
 
@@ -308,6 +308,101 @@ Odczyt historii i dzwonka działa bez nasłuchu, również po przerwie w działa
 - [Wykonawca](crates/teams-mcp/src/manager/dispatch.rs) przed wysłaniem ponawia weryfikację konta, adresu, wersji i odbiorców. [Adapter](crates/teams-mcp/src/requests/changes/send.rs) wykorzystuje Chat Service dla czatów, cytowanych odpowiedzi, reakcji i modyfikacji. Nowy post kanału i odpowiedź na post przechodzą przez Graph. Niedostępny cytat, błędny korzeń i nieobsługiwane połączenie cytatu w kanale z obrazem blokują wysyłkę.
 - [Dziennik operacji](crates/teams-mcp/src/manager/journal.rs) utrwala na 7 dni skróty klucza i parametrów, adres, identyfikatory, stan oraz terminy. Kolejka w pamięci przechowuje do 16 propozycji i łącznie 48 MiB. Wylogowanie usuwa dziennik. Po awarii niewysłane propozycje wygasają. Przerwany zapis ma stan `unknown`. Tylko jednoznaczne dopasowanie własnego `clientmessageid` w ostatnich 50 wiadomościach Chat Service pozwala automatycznie rozpoznać utraconą odpowiedź. Brak wyniku pozostawia `unknown`.
 - Po potwierdzonej zmianie serwer unieważnia indeks lokalny i kursory. Jeżeli odczyt wpisu nie powiódł się lub dane są jeszcze nieaktualne, zwraca `succeeded` z `cache_pending: true`. Ponowne `get_operation` może wtedy odświeżyć wersję. Edycja prostego wpisu zachowuje temat i wzmianki użytkowników nadal obecne w tekście. Jawne `mentions: []` usuwa wzmianki. Wpisy z nierozpoznawalną treścią złożoną, obrazami, załącznikami lub cytatami są chronione przed utratą danych przez odmowę edycji.
+
+### Gotowość i zatwierdzenia na pasku menu
+
+Po przełączeniu się do innej aplikacji właściciel widzi na pasku menu,
+czy Teams MCP jest gotowy do pracy i czy czeka na jego decyzję.
+[Ikona z zadania #18](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/18)
+korzysta z weryfikacji sesji i wspólnej kolejki [Write Approvals](crates/teams-mcp/README.md#review-a-write)
+wprowadzonych w [PR #25](https://github.com/kijewskimateusz/rusty-teams-mcp/pull/25).
+Wybór źródła danych wyjaśnia [ADR 0076](docs/decisions/0076-menu-bar-readiness.md).
+
+**Wypełnione dymki oznaczają gotowość**. Serwer stdio lub HTTP
+działa i potwierdził bieżącą sesję Teams. Ograniczona dostępność jednej
+funkcji nie zmienia tego stanu, jeśli sesja pozostaje zweryfikowana.
+Klient nie musi być podłączony. W pozostałych przypadkach ikona pokazuje
+kontur. Podpowiedź i VoiceOver informują, czy serwer jest zatrzymany lub
+sesja wymaga uwagi. Panel pokazuje stan sesji Teams. Osobna karta
+**MCP Server** pojawia się, gdy serwer działa lub sesja jest zweryfikowana.
+
+**Kropka w prawym górnym rogu oznacza, że co najmniej jedna operacja czeka na decyzję.**
+Liczą się wszystkie rodzaje zapisów ze wszystkich klientów tej instalacji.
+Jeżeli serwer nadal zgłasza propozycję, a sesja wymaga ponownego sprawdzenia,
+kropka pozostaje widoczna przy konturze dymków. Właściciel musi potwierdzić
+sesję, zanim otworzy podgląd i podejmie decyzję. [Utrata sesji](crates/teams-mcp/README.md#session-states-and-tool-errors)
+unieważnia niewysłane propozycje. Po odzyskaniu sesji nie wracają do kolejki.
+
+| Serwer MCP | Bieżąca sesja zweryfikowana | Oczekujące decyzje | Ikona |
+|---|---|---|---|
+| Zatrzymany | Tak lub nie | Brak | Kontur |
+| Działa | Nie | Brak | Kontur |
+| Działa | Tak | Brak | Wypełnienie |
+| Działa | Tak | Co najmniej jedna | Wypełnienie z kropką |
+| Działa | Nie | Co najmniej jedna | Kontur z kropką |
+| Status niedostępny | Nie wiadomo | Nie wiadomo | Kontur |
+
+Pole ikony zajmuje 28 punktów szerokości. Kropka ma średnicę 7 punktów.
+W [Nightly](docs/decisions/0070-nightly-installation.md) półksiężyc w tylnym
+dymku pozwala rozpoznać instalację bez otwierania panelu i bez podpowiedzi.
+Każda instalacja pokazuje stan własnej sesji i kolejki. Dymki z zestawu
+SF Symbols i oba oznaczenia dostosowują się do jasnego i ciemnego paska.
+Kliknięcie otwiera panel. Zmianom stanu nie towarzyszą animacje, dźwięki
+ani powiadomienia systemowe.
+
+Podpowiedź i etykieta VoiceOver podają po angielsku nazwę instalacji, stan
+gotowości i dokładną liczbę propozycji, bez treści i danych odbiorców.
+Panel pokazuje tę samą liczbę przy **Write Approvals**, gdy opcja jest dostępna.
+Gdy trzeba ponownie zweryfikować sesję, podpowiedź wskazuje **Check Session**
+(np. „Teams MCP — Not ready, 1 pending request. Choose Check Session.”).
+Przy błędzie odczytu zamiast liczby pojawia się „Teams MCP — Local status unavailable”.
+
+#### Odświeżanie statusu
+
+[Ikona](macos/MenuStatus.swift) i [panel](macos/Panel.swift) korzystają
+z jednego [lokalnego odczytu](macos/Status.swift) przez `menu-status`.
+Gotowość wymaga `server = active`, `verified = true` i stanu `ready` lub
+`degraded`. Przy `owner_only = true` transport MCP jest zatrzymany.
+Sama data poprzedniej weryfikacji nie wystarcza. Pole `pending_messages`
+podaje liczbę niewygasłych propozycji w stanie `pending_review`. Gdy
+działający serwer pomija to pole, kolejka jest pusta. Przy `unavailable`
+liczba jest nieznana.
+
+| Sytuacja | Kiedy odczytać status |
+|---|---|
+| Panel otwarty | Co 2 s |
+| Panel zamknięty, serwer działa, również przed weryfikacją | Co 5 s |
+| Panel zamknięty, serwer zatrzymany | Co 15 s |
+| Uruchomienie aplikacji, wybudzenie Maca, otwarcie panelu lub **Refresh** | Od razu |
+| Zakończenie akcji właściciela zmieniającej stan | Od razu po akcji |
+
+Po błędzie aplikacja ponawia odczyt po 5 s przy zamkniętym panelu lub po 2 s
+przy otwartym. Równoczesne odświeżenia korzystają z jednego odczytu.
+Akcja właściciela czeka na jego wynik i po zmianie pobiera nowy stan.
+Odczyty trwają również podczas logowania, weryfikacji sesji, pobierania
+listy rozmów i oczekiwania na wynik decyzji. Jeśli w tym czasie aplikacja
+utraci dostęp do sesji, usuwa podgląd i dowód zatwierdzenia. Po odzyskaniu
+dostępu właściciel nadal może zobaczyć wynik decyzji w otwartym panelu.
+Zamknięcie panelu zmienia częstotliwość odczytów, a zakończenie aplikacji je zatrzymuje.
+Odczyt nie uruchamia serwera ani przeglądarki, nie łączy się z Microsoftem
+i nie pobiera podglądu. Po restarcie gotowość może potwierdzić **Check Session**
+lub dozwolone żądanie do Teams.
+
+#### Kryteria odbioru ikony
+
+Weryfikacja obejmuje syntetyczne odpowiedzi w [testach menu](macos/Tests/MenuTests.swift)
+oraz izolowany profil i symulację Teams w [testach serwera](crates/teams-mcp/src/browser_session/menu.rs).
+Testy lokalne uruchamiają `task test` i `task test TAG=nightly`.
+
+- [x] Ikona, podpowiedź i etykieta VoiceOver odpowiadają sześciu wierszom tabeli, w tym przy starcie z zapisaną datą weryfikacji, zweryfikowanym `degraded` i sesji dostępnej wyłącznie w menu.
+- [x] Jeden klient prosi o wysłanie wiadomości, a drugi o dodanie reakcji. Przy zamkniętym panelu pojawia się kropka. Po decyzji w sprawie wiadomości licznik spada z 2 do 1, a kropka pozostaje.
+- [x] Po zatwierdzeniu, odrzuceniu, wygaśnięciu lub unieważnieniu ostatniej propozycji kropka znika przy najbliższym odczycie. [Kolejka](crates/teams-mcp/src/manager/journal.rs) pomija operacje już zatwierdzone lub wykonywane automatycznie. Zniknięcie kropki nie potwierdza dostarczenia.
+- [x] Jeśli odpowiedź zawiera propozycję bez potwierdzonej gotowości, widać kontur z kropką, a podgląd i decyzje pozostają zablokowane. Po udanej weryfikacji wraca wypełnienie, o ile serwer działa. Jeśli serwer unieważnił propozycję, kropka nie wraca.
+- [x] Błąd odczytu po wyświetleniu wypełnionych dymków z kropką przywraca kontur bez kropki i ukrywa licznik. Następny udany odczyt przywraca właściwą ikonę.
+- [x] Półksiężyc jest widoczny tylko w Nightly, niezależnie od gotowości i obecności kropki.
+- [x] Odświeżanie reaguje na wybudzenie oraz start i zatrzymanie serwera poza panelem. Zachowuje interwały z tabeli, nie generuje żądań do Teams ani nie uruchamia podglądu.
+- [x] Zmiana licznika nie podmienia otwartego podglądu, nie przerywa edycji ustawień i nie blokuje decyzji. Zamknięcie podglądu pozostawia propozycję w kolejce.
+- [ ] Na systemowym pasku menu porównać ikonę, podpowiedź, odczyt głosowy VoiceOver i widoczny licznik panelu w obu motywach przy równoczesnej pracy Teams MCP i Teams MCP Nightly. Każda ikona powinna pokazywać wyłącznie własną kolejkę.
 
 ### Weryfikacja etapów 5 i 6
 

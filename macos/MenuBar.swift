@@ -7,6 +7,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model: MenuModel
     private let popover = NSPopover()
     private var item: NSStatusItem?
+    private var monitor: MenuStatusMonitor?
     private var opening: Task<Void, Never>?
 
     override init() {
@@ -18,15 +19,10 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: 28)
         self.item = item
         guard let button = item.button else { return }
-        let icon = NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill",
-                           accessibilityDescription: Installation.name)
-        icon?.isTemplate = true
-        button.image = icon
-        if icon == nil { button.title = "MCP" }
-        button.toolTip = Installation.name
+        monitor = MenuStatusMonitor(model: model, button: button, workspace: NSWorkspace.shared.notificationCenter)
         button.target = self
         button.action = #selector(toggle)
 
@@ -61,7 +57,12 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func popoverDidShow(_ notification: Notification) {
+        monitor?.panelOpen = true
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        monitor?.panelOpen = false
         // Release any revealed token, message preview and one-use proof.
         popover.contentViewController = nil
     }
@@ -84,6 +85,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        monitor = nil
         opening?.cancel()
         helper.cancelHelper()
         if let item { NSStatusBar.system.removeStatusItem(item) }

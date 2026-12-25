@@ -226,6 +226,16 @@ final class MessageReviewPage: ObservableObject {
         outcome = ""
     }
 
+    func lock(during action: Action?) {
+        // Drop the preview and proof on lock. A receipt contains no account data.
+        guard preview != nil else { return }
+        close()
+        if action == .decision {
+            open = true
+            outcome = "Waiting for a result…"
+        }
+    }
+
     func load(_ model: MenuModel) async {
         guard model.canReview, preview == nil else { return }
         do {
@@ -243,6 +253,8 @@ final class MessageReviewPage: ObservableObject {
         do {
             let receipt = try await model.decide(message, approve: approve)
             outcome = receipt.state.explanation
+        } catch HelperError.decisionNotSubmitted {
+            outcome = "Decision not submitted. Review the request again."
         } catch {
             outcome = approve ? DecisionResult.State.unknown.explanation :
                 "Couldn’t confirm your decision. Check the pending requests again."

@@ -151,6 +151,16 @@ See the [HTTP guide](crates/teams-mcp/README.md#streamable-http) for connection 
 3. [Connect a client](#connect-a-client) and ask it to read your notes.
    Reading grants no sending access.
 
+### Read the menu bar icon
+
+Filled bubbles mean the server is running with a verified Teams session.
+A dot means a request is waiting in **Write Approvals**. If the bubbles
+are outlined, hover over the icon for the reason or open the
+[menu](crates/teams-mcp/README.md#menu-bar) to check your Teams session.
+A crescent identifies Nightly.
+
+<img src="macos/Tests/menu-indicator-demo.png" alt="Standard and Nightly icons with outlined or filled bubbles and a dot for pending reviews, on light and dark backgrounds" width="624">
+
 ## Manage permissions
 
 Use the macOS menu for every owner action. New profiles start with all

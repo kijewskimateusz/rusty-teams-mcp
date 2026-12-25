@@ -35,6 +35,7 @@ struct SessionStatus: Decodable, Equatable {
     var verified: Bool?
     var ownerOnly: Bool?
     var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
+    var isReady: Bool { server == .active && canEdit }
 
     static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
@@ -57,13 +58,14 @@ struct SessionStatus: Decodable, Equatable {
     }
 }
 
-enum HelperError: Error { case portInUse, invalidToken }
+enum HelperError: Error { case portInUse, invalidToken, decisionNotSubmitted }
 
 /// A helper runs only for a local snapshot or an explicit owner action.
 @MainActor
 final class Helper {
     let executable: URL
     private var running: (process: Process, task: Task<Data, Error>)?
+    private var probe: Process?
     // The stdin pipe keeps a waiting stdio server or a menu HTTP server alive.
     private var server: Process?
 
@@ -124,8 +126,13 @@ final class Helper {
             process.waitUntilExit()
             return data
         }
-        running = (process, task)
-        defer { if running?.process === process { running = nil } }
+        // A local status check can run while an owner action waits on Teams.
+        if command == "menu-status" { probe = process }
+        else { running = (process, task) }
+        defer {
+            if probe === process { probe = nil }
+            if running?.process === process { running = nil }
+        }
         let result = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
@@ -141,6 +148,7 @@ final class Helper {
     }
 
     func cancelHelper() {
+        if let probe, probe.isRunning { probe.terminate() }
         if let process = running?.process, process.isRunning { process.terminate() }
     }
 }
@@ -150,6 +158,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var current = SessionStatus.unavailable
     @Published private(set) var busy: Action?
     @Published private var refreshTask: Task<Void, Never>?
+    private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
     @Published private(set) var portInUse: UInt16?
@@ -166,13 +175,12 @@ final class MenuModel: ObservableObject {
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
 
     func prepareForDisplay() async {
-        guard busy == nil else { return }
-        failedAction = nil
+        if busy == nil { failedAction = nil }
         await refresh()
     }
 
     func refresh() async {
-        guard busy == nil, !stopping else { return }
+        guard busy == nil || pollingDuringAction, !stopping else { return }
         // A quick reopen can coincide with a user-initiated refresh.
         if let refreshTask {
             await refreshTask.value
@@ -184,6 +192,18 @@ final class MenuModel: ObservableObject {
         }
         refreshTask = task
         await task.value
+    }
+
+    private func requestWhilePolling(_ arguments: [String], _ input: Data?) async throws -> Data {
+        // Keep the queue visible during slow calls to Teams. Finish any older
+        // read before the action publishes its final status.
+        pollingDuringAction = true
+        let result: Result<Data, Error>
+        do { result = .success(try await request(arguments, input)) }
+        catch { result = .failure(error) }
+        pollingDuringAction = false
+        await refreshTask?.value
+        return try result.get()
     }
 
     private func loadStatus() async {
@@ -225,10 +245,14 @@ final class MenuModel: ObservableObject {
         defer { busy = nil }
         let succeeded: Bool
         do {
-            if (action == .login || action == .verify) && current.server == .inactive && current.ownerOnly != true {
-                _ = try await request(["menu-setup"], nil)
+            if action == .login || action == .verify {
+                if current.server == .inactive && current.ownerOnly != true {
+                    _ = try await request(["menu-setup"], nil)
+                }
+                _ = try await requestWhilePolling(arguments, nil)
+            } else {
+                _ = try await request(arguments, nil)
             }
-            _ = try await request(arguments, nil)
             succeeded = true
         } catch HelperError.portInUse {
             portInUse = port
@@ -269,8 +293,9 @@ final class MenuModel: ObservableObject {
         var input = ["directory": directory.rawValue, "revision": revision]
         input["cursor"] = cursor
         let data: Data
-        do { data = try await request(["menu-directory"], JSONEncoder().encode(input)) }
+        do { data = try await requestWhilePolling(["menu-directory"], JSONEncoder().encode(input)) }
         catch { await loadStatus(); throw error }
+        guard !stopping, current.canEdit else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(ConversationBatch.self, from: data)
     }
 
@@ -278,6 +303,8 @@ final class MenuModel: ObservableObject {
         guard canReview else { throw CocoaError(.fileReadUnknown) }
         busy = .review
         defer { busy = nil }
+        await refreshTask?.value
+        guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
         let data: Data
         do { data = try await request([Action.review.rawValue], nil) }
         catch { await loadStatus(); throw error }
@@ -287,22 +314,27 @@ final class MenuModel: ObservableObject {
     }
 
     var canReview: Bool {
-        !refreshing && busy == nil && !stopping && current.server == .active && current.canEdit
+        busy == nil && !stopping && current.isReady
     }
 
     func decide(_ message: MessagePreview, approve: Bool) async throws -> DecisionResult {
-        guard canReview else { throw CocoaError(.fileReadUnknown) }
+        guard canReview else { throw HelperError.decisionNotSubmitted }
         busy = .decision
         defer { busy = nil }
-        let input = try message.decision(approve: approve)
-        let data = try? await request([Action.decision.rawValue], input)
+        await refreshTask?.value
+        guard !stopping, current.isReady, let input = try? message.decision(approve: approve) else {
+            throw HelperError.decisionNotSubmitted
+        }
+        // Approval leaves the queue before Teams returns a delivery result.
+        let data = try? await requestWhilePolling([Action.decision.rawValue], input)
         await loadStatus()
         guard let data else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(DecisionResult.self, from: data)
     }
 
     func token(regenerate: Bool) async throws -> String {
-        guard !refreshing, busy == nil, !stopping, current.canEdit,
+        await refreshTask?.value
+        guard busy == nil, !stopping, current.canEdit,
               current.server == .inactive || current.httpPort != nil else {
             throw HelperError.invalidToken
         }
@@ -311,6 +343,7 @@ final class MenuModel: ObservableObject {
         let data: Data
         do { data = try await request(regenerate ? ["menu-token", "--regenerate"] : ["menu-token"], nil) }
         catch { await loadStatus(); throw error }
+        if regenerate { await loadStatus() }
         let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         guard token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit }) else {
             throw HelperError.invalidToken

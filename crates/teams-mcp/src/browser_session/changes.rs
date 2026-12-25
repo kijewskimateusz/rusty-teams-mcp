@@ -246,7 +246,7 @@ impl Fake {
     fn sent(&self) -> Vec<Value> {
         self.service(|s| s.sent.clone())
     }
-    async fn writable(&self, dir: &tempfile::TempDir) -> Arc<Manager> {
+    pub(super) async fn writable(&self, dir: &tempfile::TempDir) -> Arc<Manager> {
         self.service(|s| s.messages.insert("m1".into(), raw("m1", "Before")));
         self.signed_in(dir).await
     }
@@ -273,7 +273,7 @@ fn skip(manager: &Manager, enabled: bool) {
     );
 }
 
-async fn grant(
+pub(super) async fn grant(
     server: &Arc<Manager>,
     conversation: Option<&str>,
     permissions: &[Permission],

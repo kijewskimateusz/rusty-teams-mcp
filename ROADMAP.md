@@ -15,6 +15,11 @@ access limits and the behavior of each tool.
   verification, client setup, permissions, approvals and local removal.
   Stopping the server preserves the profile. A configured stdio client can
   start the server with the menu closed.
+- The [menu bar icon](docs/decisions/0076-menu-bar-readiness.md) shows
+  filled bubbles when the server is running with a verified Teams session.
+  A dot flags [pending reviews](MCP-PLAN.md#gotowość-i-zatwierdzenia-na-pasku-menu)
+  even when the owner needs to check the session again. A crescent
+  identifies Nightly.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
 - Writes have separate grants, version checks where applicable, a review

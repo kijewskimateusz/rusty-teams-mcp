@@ -104,12 +104,34 @@ and sign in again. Local logout deletes the current session and its journal.
 
 ## Menu bar
 
-Install **Teams MCP.app** on macOS 14 or later and open the speech bubbles
-in the menu bar. **Refresh** reads local status. **Check Session** verifies
-the account online even while the transport is stopped. A saved account or
-timestamp alone cannot unlock settings. A verified session with limited
-features still allows edits. If verification is lost, check the session or
-sign in again. For an account mismatch, remove the connection first.
+Install **Teams MCP.app** on macOS 14 or later. A crescent in the rear
+speech bubble identifies **Teams MCP Nightly**. Each menu bar icon shows
+the readiness and pending requests of its own installation.
+
+- **Filled bubbles** mean the server is running with a verified Teams
+  session. An outline means readiness is unconfirmed. The tooltip and
+  VoiceOver tell you if the server is stopped or the session needs attention.
+  Open the panel for Teams session details. The **MCP Server** card appears
+  when the server is running or the session is verified.
+- **A dot at the top right** means a write needs your [approval](#review-a-write).
+  Check **Write Approvals**, hover over the icon or use VoiceOver for the
+  number of pending requests across all clients. If you see a dot next to
+  outlined bubbles, check the session again before reviewing.
+  The dot clears when the last request leaves the queue. Check the
+  operation result to confirm delivery.
+
+The menu reads local status every 2 seconds while open. With the panel
+closed, it checks every 5 seconds, or every 15 seconds if the server is
+stopped. Opening the panel or waking the Mac triggers an immediate check.
+If the read fails, the tooltip says **Local status unavailable** and the
+menu hides the dot and count until it can read the queue again. These
+checks and **Refresh** never contact Microsoft or fetch a preview.
+
+**Check Session** verifies the account online even while the transport is
+stopped. A saved account or timestamp alone cannot unlock settings. A
+verified session with limited features still allows edits. If verification
+is lost, check the session or sign in again. For an account mismatch,
+remove the connection first.
 
 **Client Setup** controls transport, port and credentials. Use the private
 browser selected on first sign-in. **Start Server** waits for one stdio
