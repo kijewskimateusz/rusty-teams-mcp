@@ -414,6 +414,27 @@ enum MenuTests {
         precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
     }
 
+    @MainActor static func testMissingPreviewWithUnchangedCount() async throws {
+        var items = [sampleMessage]
+        let model = MenuModel { arguments, input in
+            switch arguments {
+            case ["menu-status"]: return onePendingRequest
+            case ["menu-review"]: return try summaries(items)
+            case ["menu-preview"]:
+                let id = try JSONDecoder().decode(String.self, from: input!)
+                precondition(id == "proposal-1")
+                items = [try channelPreview()]
+                return Data("null".utf8)
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        precondition(page.outcome == MessageReviewPage.unavailable && page.preview == nil)
+        precondition(page.rows.map(\.id) == ["post"])
+    }
+
     @MainActor static func testExpiryWhileOpeningPreview() async throws {
         var items = try [groupPreview(), sampleMessage]
         var pending: CheckedContinuation<Data, Never>?
@@ -780,6 +801,15 @@ enum MenuTests {
         let direct = try preview(["tool":"mark_read"], ["chat_type":"oneOnOne", "conversation_id":"19:demo@thread.v2"])
         precondition(direct.recipient == .init(kind: .person, name: "Alex"))
         let time = "2026-12-17T08:20:00Z"
+        let localTime = try Date(time, strategy: .iso8601).formatted()
+        for (tool, label) in [("mark_read", "Through "), ("mark_unread", "From ")] {
+            let change = try preview(["tool":tool], ["last_message_at":time])
+            let row: [String: Any] = ["operation_id":"horizon", "title":"Team", "context":"",
+                                      "kind":"group", "reply":false, "tool":tool, "expires":time, "last_message_at":time]
+            let queue = try ReviewSummary.decode(JSONSerialization.data(withJSONObject: [row]))
+            precondition(queue[0].context == label + localTime)
+            precondition(String(change.message.characters) == label + localTime)
+        }
         let reply = try preview(["tool":"reply_to_message","text":"Looks good"], [
             "conversation_id":"19:demo@thread.v2","message_id":"m1","sender":"Alex",
             "recipients":["user-b":"Alex"], "excerpt":"", "created_at":time
@@ -791,6 +821,12 @@ enum MenuTests {
         precondition(notification.activity?.excerpt == "Ready?" && notification.activity?.time == original.createdAt)
         let file = try preview(["tool":"upload_file","name":"test.txt"], ["file":["name":"test 1.txt"]])
         precondition(file.fileName == "test 1.txt" && file.request.name == "test.txt")
+
+        for (includeReplies, label) in [(true, "Include replies"), (false, "Exclude replies")] {
+            let alerts = try preview(["tool":"set_channel_notifications", "level":"feed",
+                                      "include_replies":includeReplies], [:])
+            precondition(String(alerts.message.characters) == "Activity feed · " + label)
+        }
 
         let originalPost = ["subject":"Plan", "excerpt":"Hello @Alex"]
         let mention = ["name":"Alex", "user_id":"user-b"]
@@ -805,6 +841,32 @@ enum MenuTests {
         let replace = try preview(["tool":"edit_message", "text":"Hello @Alex", "subject":"Notes", "mentions":[mention]], originalPost)
         precondition(replace.details.contains(#"Change subject from "Plan" to "Notes""#))
         precondition(replace.details.contains(#"Mentions after edit "@Alex""#))
+    }
+
+    @MainActor static func testEditMentionsStayInDetails() async throws {
+        var edit = try JSONSerialization.jsonObject(with: sampleMessage) as! [String: Any]
+        var request: [String: Any] = ["tool":"edit_message", "text":"Hello @Alex", "mentions":[]]
+        edit["request"] = request
+        let model = MenuModel { arguments, _ in
+            let data = try JSONSerialization.data(withJSONObject: edit)
+            switch arguments {
+            case ["menu-status"]: return onePendingRequest
+            case ["menu-review"]: return try summaries([data])
+            case ["menu-preview"]: return data
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
+        await page.load(model)
+        let plain = NSHostingView(rootView: panel).fittingSize.height
+        request["mentions"] = [["name":"Alex", "user_id":"user-b"]]
+        edit["request"] = request
+        await page.load(model)
+        precondition(page.preview!.details.contains(#"Mentions after edit "@Alex""#))
+        precondition(NSHostingView(rootView: panel).fittingSize.height == plain)
     }
 
     @MainActor static func testReview() async throws {
@@ -1050,6 +1112,7 @@ enum MenuTests {
         try await testArrivalDuringDecision()
         try await testArrivalWhileOpeningPreview()
         try await testArrivalAfterLastRequestExpires()
+        try await testMissingPreviewWithUnchangedCount()
         try await testExpiryWhileOpeningPreview()
         try await testReviewDuringRefresh()
         await testLostDecisionWhileOffline()
@@ -1058,6 +1121,7 @@ enum MenuTests {
         try await testStatusDuringSlowActions()
         try await testCountDuringClientSetup()
         try testPreviewContext()
+        try await testEditMentionsStayInDetails()
         try await testReview()
         let active = Data(#"{"server":"active","state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8)
         let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)

@@ -95,7 +95,7 @@ from GitHub Actions to a local Mac.
 | [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
 | [0073](0073-local-issue-guidance.md) | Reference format superseded by [0077](0077-commit-and-pr-references.md) — Guide issue linking in the pull request workflow |
 | [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message. [0080](0080-pending-review-guidance.md) extends review guidance to all writes. Sending policy stays specific to messages. |
-| [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID |
+| [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID. [0080](0080-pending-review-guidance.md) extends review guidance and [0081](0081-message-approval-scope.md) clarifies approval scope. Message deadlines stay the same. |
 | [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
 | [0077](0077-commit-and-pr-references.md) | Superseded by [0078](0078-commit-issue-references.md) — Carry issue references from commits into pull requests |
 | [0078](0078-commit-issue-references.md) | Proposed for this fork — Reference GitHub issues in commit messages |

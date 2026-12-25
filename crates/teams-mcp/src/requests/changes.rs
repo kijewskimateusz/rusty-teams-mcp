@@ -39,6 +39,11 @@ pub struct Prepared {
     upload: Option<transfer::Attachment>,
 }
 
+fn set_chat_labels(destination: &mut Value, chat: &Value) {
+    destination["topic"] = chat["threadProperties"]["topic"].clone();
+    destination["chat_type"] = json!(teams_core::native::chat_type(chat));
+}
+
 impl Prepared {
     /// The queued intent holds the immutable authored content. For ordinary sends
     /// only, separate live Teams context from the reviewed address (ADR 0081).
@@ -50,32 +55,32 @@ impl Prepared {
     ) -> bool {
         let mut current = self.proposal(account);
         for proposal in [&mut reviewed, &mut current] {
-            let Some(dest) = proposal["destination"].as_object_mut() else {
+            let Some(destination) = proposal["destination"].as_object_mut() else {
                 return false;
             };
             if scope.permission == crate::policy::Permission::Send {
                 // inspect() still resolves the destination and checks each explicit mention.
                 if scope.conversation_id.as_deref().is_some_and(valid_channel)
                     || matches!(
-                        dest.get("chat_type").and_then(Value::as_str),
+                        destination.get("chat_type").and_then(Value::as_str),
                         Some("group" | "meeting")
                     )
                 {
-                    dest.remove("recipients");
+                    destination.remove("recipients");
                 }
                 if scope.message_id.is_some() {
                     for field in ["version", "subject", "excerpt"] {
-                        dest.remove(field);
+                        destination.remove(field);
                     }
                 }
             } else {
                 // Message actions and read horizons gained chat labels for display only.
                 // Other actions such as file sharing already bind the reviewed chat topic.
-                dest.remove("chat_type");
+                destination.remove("chat_type");
                 if scope.message_id.is_some()
                     || scope.permission == crate::policy::Permission::ReadState
                 {
-                    dest.remove("topic");
+                    destination.remove("topic");
                 }
             }
         }
@@ -245,14 +250,16 @@ impl Reader<'_> {
 
     /// Personal actions have no audience to recheck. Look up display names
     /// only when preparing the owner's preview, before the final account check.
-    pub async fn review_names(&self, dest: &Value) -> Result<ReviewNames> {
-        let direct = dest["chat_type"] == "oneOnOne";
-        let untitled_group = matches!(dest["chat_type"].as_str(), Some("group" | "meeting"))
-            && dest["topic"].as_str().is_none_or(|s| s.trim().is_empty());
-        if !(direct || untitled_group) || !dest["recipients"].is_null() {
+    pub async fn review_names(&self, destination: &Value) -> Result<ReviewNames> {
+        let direct = destination["chat_type"] == "oneOnOne";
+        let untitled_group = matches!(destination["chat_type"].as_str(), Some("group" | "meeting"))
+            && destination["topic"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty());
+        if !(direct || untitled_group) || !destination["recipients"].is_null() {
             return Ok(ReviewNames::default());
         }
-        let id = dest["conversation_id"]
+        let id = destination["conversation_id"]
             .as_str()
             .ok_or(Failure::InvalidRequest)?;
         let mut members = match self.recipients(id, None).await {
@@ -285,8 +292,7 @@ impl Reader<'_> {
     ) -> Result<(ReadHorizon, Option<String>)> {
         if id != "48:notes" {
             let (raw, state) = self.state(id).await?;
-            destination["topic"] = raw["threadProperties"]["topic"].clone();
-            destination["chat_type"] = json!(teams_core::native::chat_type(&raw));
+            set_chat_labels(destination, &raw);
             let latest = chatsvc::id_text(&raw["lastMessage"]["id"]).filter(|id| valid_id(id));
             return Ok((state.read, latest));
         }
@@ -358,8 +364,7 @@ impl Reader<'_> {
             p.snapshot["channel"] = json!(addr.channel.display_name);
         } else if id != "48:notes" && !matches!(action, MarkRead(_) | MarkUnread(_)) {
             let (raw, state) = self.state(id).await?;
-            p.snapshot["topic"] = raw["threadProperties"]["topic"].clone();
-            p.snapshot["chat_type"] = json!(teams_core::native::chat_type(&raw));
+            set_chat_labels(&mut p.snapshot, &raw);
             chat = Some(state);
         }
         if let SetChannelNotifications(input) = action {

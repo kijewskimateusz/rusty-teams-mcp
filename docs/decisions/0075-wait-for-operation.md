@@ -5,6 +5,12 @@ date: 2026-12-24
 
 # ADR 0075 — Wait for a message outcome by operation ID
 
+[ADR 0080](0080-pending-review-guidance.md) extends the pending review
+instructions to other writes. The shared confirmation deadline below
+still applies only to ordinary sends. [ADR 0081](0081-message-approval-scope.md)
+clarifies which content and destination the owner approves. Both message
+deadlines and the private decision proof remain unchanged.
+
 ## Context
 
 An assistant asked to send a message and then close a task needs to know

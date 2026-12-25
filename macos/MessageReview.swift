@@ -20,10 +20,23 @@ struct MessagePreview: Decodable {
             case alerts = "set_channel_notifications"
 
             var isMessage: Bool { self == .write || self == .post || self == .reply }
+
+            func readBoundary(_ date: Date?) -> String? {
+                guard let date else { return nil }
+                switch self {
+                case .read: return "Through \(date.formatted())"
+                case .unread: return "From \(date.formatted())"
+                default: return nil
+                }
+            }
         }
         let tool: Tool
         let text: String
-        let subject, emoji, topic, comment, name, level: String?
+        let subject, emoji, topic, comment, name, messageId: String?
+        enum NotificationLevel: String, Decodable {
+            case off, feed, bannerAndFeed = "banner_and_feed"
+        }
+        let level: NotificationLevel?
         let includeReplies, requireSelfOnly: Bool?
         let mentions: [Mention]?
         struct Mention: Decodable { let name: String }
@@ -214,6 +227,15 @@ struct MessagePreview: Decodable {
     var fileName: String? { target.destination.file?.name ?? request.name }
 
     var message: AttributedString {
+        if request.messageId == nil, let boundary = request.tool.readBoundary(target.destination.lastMessageAt) {
+            return AttributedString(boundary)
+        }
+        if request.tool == .alerts, let level = request.level {
+            if level == .off { return AttributedString("Off") }
+            let delivery = level == .feed ? "Activity feed" : "Banner and feed"
+            let replies = request.includeReplies == true ? "Include replies" : "Exclude replies"
+            return AttributedString(delivery + " · " + replies)
+        }
         var text = AttributedString()
         if let subject = request.subject, !subject.isEmpty {
             text = AttributedString(literal(subject))
@@ -227,11 +249,19 @@ struct MessagePreview: Decodable {
 
 struct ReviewSummary: Decodable, Identifiable {
     var id: String { operationId }
-    let operationId, title, context: String
+    let operationId, title: String
+    private let excerpt: String
+    private let lastMessageAt: Date?
+    var context: String { tool.readBoundary(lastMessageAt) ?? excerpt }
     let tool: MessagePreview.Request.Tool
     let reply: Bool
     let kind: MessagePreview.Recipient.Kind
     let expires: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case operationId, title, tool, reply, kind, expires, lastMessageAt
+        case excerpt = "context"
+    }
 
     static func decode(_ data: Data) throws -> [Self] {
         let rows = try MessagePreview.decoder().decode([Self].self, from: data)
@@ -335,6 +365,8 @@ final class MessageReviewPage: ObservableObject {
             } else {
                 rows.removeAll { $0.id == id }
                 outcome = Self.unavailable
+                // A new request may have replaced this one without changing the count.
+                refreshPending = true
             }
         } catch {
             outcome = "Couldn’t load the request. Refresh to try again."

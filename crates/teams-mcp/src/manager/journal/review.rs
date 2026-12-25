@@ -57,19 +57,23 @@ impl Pending {
     }
 
     fn summary(&self) -> Value {
-        let dest = &self.proposal.target["destination"];
+        let destination = &self.proposal.target["destination"];
         let scope = &self.record.scope;
-        let (kind, title) = self.title(dest);
-        let context = self.context(dest);
-        json!({
+        let (kind, title) = self.title(destination);
+        let context = self.context(destination);
+        let mut summary = json!({
             "operation_id":self.record.operation_id, "expires":self.record.deadline,
             "tool":scope.tool, "kind":kind, "title":line(&title), "context":line(&context),
             "reply":scope.permission == crate::policy::Permission::Send && scope.message_id.is_some(),
-        })
+        });
+        if scope.permission == crate::policy::Permission::ReadState && scope.message_id.is_none() {
+            summary["last_message_at"] = destination["last_message_at"].clone();
+        }
+        summary
     }
 
     // Never serialize attachment bytes or a full message just to render a row.
-    fn context(&self, dest: &Value) -> String {
+    fn context(&self, destination: &Value) -> String {
         if let Some((text, _, images, subject)) = self.action.content() {
             if let Some(label) = subject
                 .into_iter()
@@ -86,28 +90,32 @@ impl Pending {
                 );
             }
         }
-        let excerpt = dest["excerpt"].as_str().unwrap_or_default();
+        let excerpt = destination["excerpt"].as_str().unwrap_or_default();
         match self.action.as_ref() {
             Intent::AddReaction(reaction) | Intent::RemoveReaction(reaction) => {
                 format!("{} {}", reaction.emoji, excerpt)
             }
             Intent::CreateChat(chat) => chat.topic.clone().unwrap_or_default(),
-            Intent::UploadFile(file) => dest["file"]["name"].as_str().unwrap_or(&file.name).into(),
+            Intent::UploadFile(file) => destination["file"]["name"]
+                .as_str()
+                .unwrap_or(&file.name)
+                .into(),
             Intent::ForwardMessages(forward) => line(
                 forward
                     .comment
                     .as_deref()
-                    .or_else(|| dest["source"]["messages"][0]["excerpt"].as_str())
+                    .filter(|comment| !comment.trim().is_empty())
+                    .or_else(|| destination["source"]["messages"][0]["excerpt"].as_str())
                     .unwrap_or_default(),
             ),
             Intent::MarkNotificationRead(_) => self.proposal.activity["excerpt"]
                 .as_str()
                 .filter(|value| !value.trim().is_empty())
-                .or_else(|| dest["kind"].as_str())
+                .or_else(|| destination["kind"].as_str())
                 .unwrap_or_default()
                 .into(),
             Intent::UpdateScheduled(_) | Intent::CancelScheduled(_) => {
-                line(dest["current_text"].as_str().unwrap_or_default())
+                line(destination["current_text"].as_str().unwrap_or_default())
             }
             Intent::SetChannelNotifications(settings) => match settings.level {
                 crate::operations::NotificationLevel::BannerAndFeed => "Banner and feed",
@@ -119,8 +127,8 @@ impl Pending {
         }
     }
 
-    fn title(&self, dest: &Value) -> (&'static str, String) {
-        let id = dest["conversation_id"].as_str().unwrap_or_default();
+    fn title(&self, destination: &Value) -> (&'static str, String) {
+        let id = destination["conversation_id"].as_str().unwrap_or_default();
         if matches!(self.action.as_ref(), Intent::MarkNotificationRead(_)) {
             return (
                 "person",
@@ -133,8 +141,8 @@ impl Pending {
         if id == "48:notes" {
             return ("person", "Notes to self".into());
         }
-        if let Some(channel) = dest["channel"].as_str() {
-            let team = dest["team"].as_str().unwrap_or_default();
+        if let Some(channel) = destination["channel"].as_str() {
+            let team = destination["team"].as_str().unwrap_or_default();
             let name = if channel.is_empty() { id } else { channel };
             return (
                 "channel",
@@ -146,17 +154,19 @@ impl Pending {
             );
         }
         let me = self.proposal.target["account"]["user_id"].as_str();
-        let topic = dest["topic"]
+        let topic = destination["topic"]
             .as_str()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        if dest["chat_type"] == "oneOnOne" {
-            let other = dest["recipients"]
+        if destination["chat_type"] == "oneOnOne" {
+            let other = destination["recipients"]
                 .as_object()
                 .and_then(|users| users.iter().find(|(id, _)| Some(id.as_str()) != me));
-            let sender = dest["sender"]
-                .as_str()
-                .filter(|_| dest["sender_id"].as_str().is_some_and(|id| Some(id) != me));
+            let sender = destination["sender"].as_str().filter(|_| {
+                destination["sender_id"]
+                    .as_str()
+                    .is_some_and(|id| Some(id) != me)
+            });
             let names = &self.proposal.review_names;
             let peer = names.members.first().map(String::as_str);
             let other_name = other.and_then(|(_, name)| name.as_str());
@@ -174,7 +184,7 @@ impl Pending {
         if let Some(topic) = topic {
             return ("group", topic.into());
         }
-        let names: Vec<_> = match &dest["recipients"] {
+        let names: Vec<_> = match &destination["recipients"] {
             Value::Object(users) => users
                 .iter()
                 .filter(|(id, _)| Some(id.as_str()) != me)
@@ -203,11 +213,13 @@ impl Pending {
         };
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
-            [] if dest["chat_type"] == "meeting" => ("group", format!("Meeting chat · {id}")),
+            [] if destination["chat_type"] == "meeting" => {
+                ("group", format!("Meeting chat · {id}"))
+            }
             [] => ("group", format!("Group chat · {id}")),
-            [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
+            [one] if destination["chat_type"].is_null() => ("person", one.to_string()),
             [first, second, third, others @ ..]
-                if !others.is_empty() && !dest["recipients"].is_array() =>
+                if !others.is_empty() && !destination["recipients"].is_array() =>
             {
                 (
                     "group",

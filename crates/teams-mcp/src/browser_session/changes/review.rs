@@ -157,6 +157,31 @@ async fn renaming_a_chat_keeps_the_reviewed_read_horizon() {
 }
 
 #[tokio::test]
+async fn review_lists_the_time_of_the_latest_message_for_read_and_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[ReadState], false).await;
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    manager
+        .submit(Intent::MarkUnread(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"unread"
+        }))))
+        .await
+        .unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["last_message_at"], "2026-03-01T10:00:00Z");
+    }
+}
+
+#[tokio::test]
 async fn automatic_read_horizon_skips_the_member_lookup_for_review() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -426,8 +451,20 @@ async fn reply_quotes_current_original_and_requires_the_same_message() {
         "succeeded"
     );
     let requests = fake.sent();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["method"], "POST");
+    let url = requests[0]["url"].as_str().unwrap();
+    assert!(
+        percent_encoding::percent_decode_str(url)
+            .decode_utf8()
+            .unwrap()
+            .ends_with(&format!("/conversations/{CHAT}/messages"))
+    );
     let html = requests[0]["body"]["content"].as_str().unwrap();
-    assert!(html.contains("Friday") && html.contains("replying") && html.contains("itemid=\"m1\""));
+    let (quote, reply_text) = html.split_once("</blockquote>").unwrap();
+    assert!(quote.starts_with("<blockquote ") && quote.contains("itemid=\"m1\""));
+    assert!(quote.contains("<p itemprop=\"preview\">Friday</p>"));
+    assert_eq!(reply_text, "replying");
     fake.service(|service| service.messages.get_mut("m1").unwrap()["content"] = json!("Monday"));
     manager
         .operation(ticket["operation_id"].as_str().unwrap())

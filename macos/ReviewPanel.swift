@@ -138,10 +138,10 @@ extension Panel {
     }
 
     private func expandedReview(_ item: MessagePreview) -> some View {
-        let dest = item.target.destination
+        let destination = item.target.destination
         let recipient = item.recipient
         let name = literal(recipient.name)
-        let labels = item.request.tool == .write && dest.messageId != nil
+        let labels = item.request.tool == .write && destination.messageId != nil
             ? MessagePreview.Request.Tool.reply.labels : item.request.tool.labels
         return VStack(alignment: .leading, spacing: 10) {
             Button { Task { await review.select(item.operationId, model: model) } } label: {
@@ -163,7 +163,7 @@ extension Panel {
             .help(name)
             reviewContext(item)
             if !item.message.characters.isEmpty { messageText(item.message) }
-            if let images = dest.imagePreviews, !images.isEmpty {
+            if let images = destination.imagePreviews, !images.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(images.indices, id: \.self) { i in
                         Image(images[i].image, scale: 1, label: Text("Image \(i + 1), first frame"))
@@ -201,11 +201,11 @@ extension Panel {
     }
 
     @ViewBuilder private func reviewContext(_ item: MessagePreview) -> some View {
-        let dest = item.target.destination
+        let destination = item.target.destination
         let action = item.request
-        if let excerpt = dest.originalMessage {
+        if let excerpt = destination.originalMessage {
             VStack(alignment: .leading, spacing: 3) {
-                if let sender = dest.sender {
+                if let sender = destination.sender {
                     Text(verbatim: literal(sender)).fontWeight(.semibold)
                 }
                 Text(verbatim: literal(excerpt, multiline: true)).foregroundStyle(.secondary)
@@ -216,30 +216,25 @@ extension Panel {
             .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 2) }
         }
         if let emoji = action.emoji { Text(verbatim: literal(emoji)).font(.title2) }
-        if let mentions = action.mentions, !mentions.isEmpty {
+        if action.tool != .edit, let mentions = action.mentions, !mentions.isEmpty {
             let names = mentions.map { "@" + literal($0.name) }.joined(separator: ", ")
             Text(verbatim: "Mentions " + names).font(.system(size: 12)).foregroundStyle(.secondary)
         }
-        if dest.existingChat != nil { Text("Use the existing chat with this person.") }
+        if destination.existingChat != nil { Text("Use the existing chat with this person.") }
         if let topic = action.topic { Text(verbatim: literal(topic)).fontWeight(.medium) }
         if let name = item.fileName { Text(verbatim: literal(name)).fontWeight(.medium) }
-        if let date = dest.currentSendAt { Text("Currently scheduled for \(date.formatted())") }
-        if let current = dest.currentText { Text(verbatim: literal(current, multiline: true)).foregroundStyle(.secondary) }
-        if action.tool != .cancel, let date = dest.sendAt { Text("Send on \(date.formatted())") }
+        if let date = destination.currentSendAt { Text("Currently scheduled for \(date.formatted())") }
+        if let current = destination.currentText { Text(verbatim: literal(current, multiline: true)).foregroundStyle(.secondary) }
+        if action.tool != .cancel, let date = destination.sendAt { Text("Send on \(date.formatted())") }
         if action.requireSelfOnly == true { Text("Only if you are the sole member") }
-        if let level = action.level {
-            Text(level == "off" ? "Off" : level == "feed" ? "Activity feed" : "Banner and feed")
-            if action.includeReplies == true { Text("Include replies") }
-        }
-        if action.tool == .read, let date = dest.lastMessageAt { Text("Through \(date.formatted())") }
-        if let activity = item.activity, let kind = dest.kind {
+        if let activity = item.activity, let kind = destination.kind {
             let label = kind.replacingOccurrences(of: "_", with: " ").capitalized
             Text(verbatim: literal(label) + " · " + activity.time.formatted()).foregroundStyle(.secondary)
             if !activity.excerpt.isEmpty {
                 Text(verbatim: literal(activity.excerpt, multiline: true)).fixedSize(horizontal: false, vertical: true)
             }
         }
-        if let source = dest.source {
+        if let source = destination.source {
             ForEach(source.messages.indices, id: \.self) { index in
                 let message = source.messages[index]
                 VStack(alignment: .leading) {

@@ -122,12 +122,13 @@ impl Manager {
     ) -> Result<Value> {
         let (record, loss) =
             self.record_decision(&decision.operation_id, &decision.proof, decision.approve)?;
-        let ack = serde_json::json!({"state": record.state, "operation_id":record.operation_id});
+        let acknowledgement =
+            serde_json::json!({"state": record.state, "operation_id":record.operation_id});
         if record.state == State::Queued {
             let manager = self.clone();
             tokio::spawn(async move { manager.execute_job(record, loss).await });
         }
-        Ok(ack)
+        Ok(acknowledgement)
     }
 
     pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {

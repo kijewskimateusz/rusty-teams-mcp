@@ -288,6 +288,24 @@ async fn translation_uses_the_exact_channel_reply_and_on_demand_mode() {
 }
 
 #[tokio::test]
+async fn forward_with_an_empty_comment_shows_the_source_excerpt_in_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHANNEL), &[Send, Permission::Forward], false).await;
+    let Intent::ForwardMessages(mut request) = forward("blank", CHAT, CHANNEL, &["m1"], None)
+    else {
+        unreachable!()
+    };
+    request.comment = Some(String::new());
+    manager
+        .submit(Intent::ForwardMessages(request))
+        .await
+        .unwrap();
+    assert_eq!(manager.review_queue().unwrap()[0]["context"], "Before");
+}
+
+#[tokio::test]
 async fn forward_needs_both_scopes_and_binds_message_versions_and_recipients() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
