@@ -244,6 +244,38 @@ async fn activity_review_distinguishes_mentions_without_exposing_them_in_operati
 }
 
 #[tokio::test]
+async fn untitled_chats_without_member_names_keep_the_conversation_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    grant(&manager, Some(CHAT), &[ReadState], false).await;
+    for kind in ["Chat", "Meeting", "OneToOneChat"] {
+        fake.answer(
+            "/conversations/",
+            json!({
+                "id":CHAT, "threadProperties":{"productThreadType":kind},
+                "lastMessage":{"id":"m1","originalarrivaltime":"2026-03-01T10:00:00Z"}
+            }),
+        );
+        fake.answer(
+            "/api/csa/",
+            json!({"id":CHAT,"members":[{"mri":"8:orgid:user-a"}]}),
+        );
+        manager
+            .submit(Intent::MarkRead(input(json!({
+                "conversation_id":CHAT, "idempotency_key":kind
+            }))))
+            .await
+            .unwrap();
+        let preview = manager.review().unwrap().unwrap();
+        let title = manager.review_queue().unwrap()[0]["title"].clone();
+        assert!(title.as_str().unwrap().contains(CHAT));
+        assert_eq!(preview["recipient"]["name"], title);
+        decide(&manager, &preview, false).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn unnamed_direct_chats_with_the_same_message_identify_each_peer() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();

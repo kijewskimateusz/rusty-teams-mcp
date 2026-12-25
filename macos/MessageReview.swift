@@ -326,6 +326,8 @@ final class MessageReviewPage: ObservableObject {
             } else {
                 rows.removeAll { $0.id == id }
                 outcome = Self.unavailable
+                // A replacement may have arrived without changing the status count.
+                refreshPending = true
             }
         } catch {
             outcome = "Couldn’t load the request. Refresh to try again."

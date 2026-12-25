@@ -196,8 +196,8 @@ impl Pending {
         };
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
-            [] if dest["chat_type"] == "meeting" => ("group", "Meeting chat".into()),
-            [] => ("group", "Group chat".into()),
+            [] if dest["chat_type"] == "meeting" => ("group", format!("Meeting chat · {id}")),
+            [] => ("group", format!("Group chat · {id}")),
             [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
             [first, second, third, others @ ..]
                 if !others.is_empty() && !dest["recipients"].is_array() =>

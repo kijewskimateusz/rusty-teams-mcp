@@ -472,8 +472,12 @@ enum MenuTests {
         precondition(page.preview?.operationId == order[0])
         await page.select(order[0], model: model)
         missing = true
+        // A new request replaces the last row, leaving the status count unchanged.
+        items = [Data(String(decoding: sampleMessage, as: UTF8.self)
+            .replacingOccurrences(of: "proposal-1", with: "replacement").utf8)]
         await page.select(order[0], model: model)
-        precondition(page.preview == nil && !page.outcome.isEmpty && decisions.count == 2)
+        precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable && decisions.count == 2)
+        precondition(page.rows.map(\.id) == ["replacement"])
         page.lock(during: nil)
         precondition(!page.open && page.rows.isEmpty)
     }
