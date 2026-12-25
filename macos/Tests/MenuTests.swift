@@ -1418,6 +1418,38 @@ enum MenuTests {
 }
 
 extension MenuTests {
+    @MainActor static func testPortRetryAfterStatusFailure(verified: String, running: String) async {
+        // Keep the open panel's port through a failed status read, even when it is the default.
+        for editedPort in [UInt16(41135), expectedPort] {
+            var state = verified
+            var attempted: [String] = []
+            let model = MenuModel { arguments, _ in
+                if arguments == ["menu-status"] { return Data(state.utf8) }
+                precondition(arguments.first == "menu-http")
+                attempted.append(arguments.last!)
+                if attempted.count == 1 { throw HelperError.portInUse }
+                state = running.replacingOccurrences(of: "41134", with: String(editedPort))
+                return Data()
+            }
+            await model.refresh()
+            let initial = model.current
+            let setup = ClientSetup(status: initial)
+            setup.isExpanded = true
+            setup.portText = String(editedPort)
+            await model.performAction(.http, port: setup.port)
+            precondition(model.portInUse == editedPort)
+            state = "unavailable"
+            await model.refresh()
+            setup.sync(from: initial, to: model.current)
+            precondition(!setup.isExpanded)
+            state = verified
+            await model.refresh()
+            setup.sync(from: .unavailable, to: model.current)
+            await model.performAction(.http, port: setup.port)
+            precondition(attempted == [String(editedPort), String(editedPort)] && model.current.isReady)
+        }
+    }
+
     @MainActor static func testStartupStatusFailures(saved: String, verified: String, running: String) async {
         // A transient probe failure can occur before or just after verification.
         for unavailableAt in [[1], [2], [2, 3]] {
@@ -1517,6 +1549,7 @@ extension MenuTests {
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
+        await testPortRetryAfterStatusFailure(verified: verified, running: running)
         var snapshot = saved
         var starts = 0
         var offline = true

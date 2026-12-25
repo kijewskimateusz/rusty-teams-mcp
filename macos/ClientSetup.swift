@@ -20,6 +20,7 @@ final class ClientSetup: ObservableObject {
     @Published var confirming = false
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
+    private var interruptedPortEdit: String?
 
     init(status: SessionStatus = .unavailable, attemptedPort: UInt16? = nil) {
         portText = String(attemptedPort ?? status.httpPort ?? Installation.port)
@@ -44,9 +45,19 @@ final class ClientSetup: ObservableObject {
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
+        // Hide credentials during an outage without changing the port Retry will use.
+        if status.server == .unavailable, previous.server == .inactive, previous.canEdit,
+           portText != String(previous.httpPort ?? Installation.port) {
+            interruptedPortEdit = portText
+        }
+        defer { if status.server != .unavailable { interruptedPortEdit = nil } }
         guard status.canEdit, status.httpSettingsInvalid != true else {
             isExpanded = false
             portText = String(status.httpPort ?? Installation.port)
+            return
+        }
+        if status.server == .inactive, let interruptedPortEdit {
+            portText = interruptedPortEdit
             return
         }
         // Copying a token can create settings with the default port. Keep a
