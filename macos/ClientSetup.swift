@@ -49,11 +49,12 @@ final class ClientSetup: ObservableObject {
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
+        let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
         guard status.canEdit, status.httpSettingsInvalid != true else {
             // Hide credentials without losing an edit while the helper or Teams recovers.
             if status.server != .unavailable && attemptedPort == nil {
                 interruptedPortEdit = nil
-            } else if previous.server == .inactive, previous.canEdit,
+            } else if previous.server == .inactive, setupWasAvailable,
                       portText != String(attemptedPort ?? previous.httpPort ?? Installation.port) {
                 interruptedPortEdit = portText
             }
@@ -62,7 +63,9 @@ final class ClientSetup: ObservableObject {
             return
         }
         defer { interruptedPortEdit = nil }
-        if status.server == .inactive && !previous.canEdit {
+        if status.server == .inactive && !setupWasAvailable {
+            // A confirmed reset clears the attempt and restores the installation's port.
+            if previous.httpSettingsInvalid == true && attemptedPort == nil { interruptedPortEdit = nil }
             // A reopened panel only knows the last failed attempt from the model.
             portText = interruptedPortEdit ?? String(attemptedPort ?? status.httpPort ?? Installation.port)
             return
