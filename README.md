@@ -98,8 +98,9 @@ starts the server again once Teams verifies your account. **Quit** keeps
 that choice. **Stop Server** and **Cancel Start** turn it off while
 preserving your sign-in. Manage opening the app at login in macOS.
 
-All clients on this Mac share one Teams session, permissions and review
-queue. One client can read while another waits for a decision or event.
+Clients connected to the same installation share one Teams session,
+permissions and review queue. One client can read while another waits
+for a decision or event.
 Closing a session leaves its proposals in **Write Approvals** until you
 decide or the original deadline passes. See the [HTTP guide](crates/teams-mcp/README.md#streamable-http)
 for port changes and troubleshooting.

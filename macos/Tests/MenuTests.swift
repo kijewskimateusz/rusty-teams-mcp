@@ -1418,9 +1418,11 @@ enum MenuTests {
 }
 
 extension MenuTests {
-    @MainActor static func testPortRetryAfterStatusFailure(verified: String, running: String) async {
-        // Keep the open panel's port through a failed status read, even when it is the default.
-        for editedPort in [UInt16(41135), expectedPort] {
+    @MainActor static func testPortRetryAfterStatusFailure(saved: String, verified: String, running: String) async {
+        let cases: [(UInt16, String)] = [
+            (41135, "unavailable"), (expectedPort, "unavailable"), (41135, saved), (expectedPort, saved)
+        ]
+        for (editedPort, interruption) in cases {
             var state = verified
             var attempted: [String] = []
             let model = MenuModel { arguments, _ in
@@ -1433,18 +1435,27 @@ extension MenuTests {
             }
             await model.refresh()
             let initial = model.current
-            let setup = ClientSetup(status: initial)
+            func panel() -> Panel {
+                let setup = ClientSetup(status: model.current, attemptedPort: model.portInUse)
+                return Panel(model: model, setup: setup, permissions: PermissionPage(), review: MessageReviewPage()) {}
+            }
+            let open = panel()
+            let setup = open.setup
             setup.isExpanded = true
             setup.portText = String(editedPort)
             await model.performAction(.http, port: setup.port)
             precondition(model.portInUse == editedPort)
-            state = "unavailable"
+            state = interruption
             await model.refresh()
-            setup.sync(from: initial, to: model.current)
+            let interrupted = model.current
+            open.statusChanged(from: initial, to: interrupted)
             precondition(!setup.isExpanded)
+            let reopened = panel()
             state = verified
             await model.refresh()
-            setup.sync(from: .unavailable, to: model.current)
+            open.statusChanged(from: interrupted, to: model.current)
+            reopened.statusChanged(from: interrupted, to: model.current)
+            precondition(reopened.setup.port == editedPort)
             await model.performAction(.http, port: setup.port)
             precondition(attempted == [String(editedPort), String(editedPort)] && model.current.isReady)
         }
@@ -1549,7 +1560,7 @@ extension MenuTests {
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
-        await testPortRetryAfterStatusFailure(verified: verified, running: running)
+        await testPortRetryAfterStatusFailure(saved: saved, verified: verified, running: running)
         var snapshot = saved
         var starts = 0
         var offline = true

@@ -27,7 +27,7 @@ struct Panel: View {
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
-        setup.sync(from: previous, to: snapshot)
+        setup.sync(from: previous, to: snapshot, attemptedPort: model.portInUse)
         if !snapshot.canEdit {
             permissions.lock()
         }

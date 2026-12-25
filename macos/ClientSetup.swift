@@ -40,24 +40,27 @@ final class ClientSetup: ObservableObject {
         confirming = false
     }
 
-    func sync(from previous: SessionStatus, to status: SessionStatus) {
+    func sync(from previous: SessionStatus, to status: SessionStatus, attemptedPort: UInt16? = nil) {
         // A queue update must not interrupt a token confirmation or a port edit.
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
-        // Hide credentials during an outage without changing the port Retry will use.
-        if status.server == .unavailable, previous.server == .inactive, previous.canEdit,
-           portText != String(previous.httpPort ?? Installation.port) {
-            interruptedPortEdit = portText
-        }
-        defer { if status.server != .unavailable { interruptedPortEdit = nil } }
         guard status.canEdit, status.httpSettingsInvalid != true else {
+            // Hide credentials without losing an edit while the helper or Teams recovers.
+            if status.server != .unavailable && attemptedPort == nil {
+                interruptedPortEdit = nil
+            } else if previous.server == .inactive, previous.canEdit,
+                      portText != String(previous.httpPort ?? Installation.port) {
+                interruptedPortEdit = portText
+            }
             isExpanded = false
             portText = String(status.httpPort ?? Installation.port)
             return
         }
-        if status.server == .inactive, let interruptedPortEdit {
-            portText = interruptedPortEdit
+        defer { interruptedPortEdit = nil }
+        if status.server == .inactive && !previous.canEdit {
+            // A reopened panel only knows the last failed attempt from the model.
+            portText = interruptedPortEdit ?? String(attemptedPort ?? status.httpPort ?? Installation.port)
             return
         }
         // Copying a token can create settings with the default port. Keep a
