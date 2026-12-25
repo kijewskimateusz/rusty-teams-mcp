@@ -80,8 +80,8 @@ extension Panel {
         .onExitCommand { if model.busy == nil { review.close() } }
         .task(id: review.rows.map(\.expires).min()) {
             // An expiry and arrival between status polls can leave the same count.
-            guard let next = review.rows.map(\.expires).min(), next > Date() else { return }
-            do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 0.1)) }
+            guard let next = review.rows.map(\.expires).min() else { return }
+            do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow + 0.1))) }
             catch { return }
             await review.refresh(model)
         }

@@ -32,7 +32,7 @@ pub(super) struct Service {
     hide_delivery: bool,
     reject_write: Option<u16>,
     existing_direct: bool,
-    direct_chat: bool,
+    untitled_chat_type: Option<&'static str>,
     read_notice: bool,
 }
 
@@ -237,8 +237,8 @@ impl Service {
             return response(200, json!({"messages":rows}));
         }
         if path.ends_with(CHAT) {
-            let thread = if self.direct_chat {
-                json!({"productThreadType":"OneToOneChat"})
+            let thread = if let Some(kind) = self.untitled_chat_type {
+                json!({"productThreadType":kind})
             } else {
                 json!({"productThreadType":"Chat","topic":"Synthetic group"})
             };

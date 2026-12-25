@@ -112,12 +112,17 @@ async fn decide_middle_request(approve: bool) {
 }
 
 #[tokio::test]
-async fn personal_actions_name_the_other_person_without_binding_their_roster() {
+async fn personal_actions_name_untitled_chats_without_binding_their_roster() {
+    check_personal_review("OneToOneChat", "person").await;
+    check_personal_review("Chat", "group").await;
+}
+
+async fn check_personal_review(thread: &'static str, kind: &str) {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     fake.service(|s| {
-        s.direct_chat = true;
+        s.untitled_chat_type = Some(thread);
         s.messages.insert("100".into(), raw("100", "Saved"));
     });
     grant(&manager, Some(CHAT), &[Save, ReadState], false).await;
@@ -140,9 +145,9 @@ async fn personal_actions_name_the_other_person_without_binding_their_roster() {
             .preview(row["operation_id"].as_str().unwrap())
             .unwrap()
             .unwrap();
-        assert_eq!(row["kind"], "person");
+        assert_eq!(row["kind"], kind);
         assert_eq!(row["title"], "Alex");
-        assert_eq!(item["recipient"], json!({"kind":"person","name":"Alex"}));
+        assert_eq!(item["recipient"], json!({"kind":kind,"name":"Alex"}));
         assert!(item["target"]["destination"].get("recipients").is_none());
     }
     let read = manager.review().unwrap().unwrap();

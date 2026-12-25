@@ -164,7 +164,7 @@ fn account(settings: &Settings) -> Result<String> {
 #[derive(Default, Serialize)]
 pub struct Proposal {
     pub target: Value,
-    pub peer: Option<String>,
+    pub review_names: Vec<String>,
     pub activity: Value,
 }
 

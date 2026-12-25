@@ -160,7 +160,8 @@ impl Pending {
             let sender = dest["sender"]
                 .as_str()
                 .filter(|_| dest["sender_id"].as_str().is_some_and(|id| Some(id) != me));
-            let name = [self.proposal.peer.as_deref(), other, topic, sender]
+            let peer = self.proposal.review_names.first().map(String::as_str);
+            let name = [peer, other, topic, sender]
                 .into_iter()
                 .flatten()
                 .map(str::trim)
@@ -186,11 +187,17 @@ impl Pending {
                         .or_else(|| u["user_id"].as_str())
                 })
                 .collect(),
-            _ => Vec::new(),
+            _ => self
+                .proposal
+                .review_names
+                .iter()
+                .map(String::as_str)
+                .collect(),
         };
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
-            [] => ("group", id.into()),
+            [] if dest["chat_type"] == "meeting" => ("group", "Meeting chat".into()),
+            [] => ("group", "Group chat".into()),
             [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
             [a, b, c, others @ ..] if !others.is_empty() && !dest["recipients"].is_array() => {
                 ("group", format!("{a}, {b}, {c} +{}", others.len()))

@@ -228,11 +228,14 @@ impl Reader<'_> {
         Ok(members)
     }
 
-    /// Personal actions have no audience to recheck. Look up a display name
+    /// Personal actions have no audience to recheck. Look up display names
     /// only when preparing the owner's preview, before the final account check.
-    pub async fn review_peer(&self, dest: &Value) -> Result<Option<String>> {
-        if dest["chat_type"] != "oneOnOne" || !dest["recipients"].is_null() {
-            return Ok(None);
+    pub async fn review_names(&self, dest: &Value) -> Result<Vec<String>> {
+        let direct = dest["chat_type"] == "oneOnOne";
+        let untitled_group = matches!(dest["chat_type"].as_str(), Some("group" | "meeting"))
+            && dest["topic"].as_str().is_none_or(|s| s.trim().is_empty());
+        if !(direct || untitled_group) || !dest["recipients"].is_null() {
+            return Ok(Vec::new());
         }
         let id = dest["conversation_id"]
             .as_str()
@@ -240,17 +243,18 @@ impl Reader<'_> {
         let mut members = match self.recipients(id, None).await {
             Ok(members) => members,
             Err(error) if error.ends_session() => return Err(error),
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(Vec::new()),
         };
         members.remove(&self.account.identity.user_id);
-        if members.len() != 1 {
-            return Ok(None);
+        if direct && members.len() != 1 {
+            return Ok(Vec::new());
         }
         Ok(members
             .into_values()
-            .next()
             .flatten()
-            .map(|name| name.trim().chars().take(120).collect()))
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| name.trim().chars().take(120).collect())
+            .collect())
     }
 
     async fn horizon(

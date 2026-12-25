@@ -195,13 +195,13 @@ impl Manager {
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
-            let peer = reader.review_peer(&prepared.snapshot).await?;
+            let review_names = reader.review_names(&prepared.snapshot).await?;
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &scope)?;
             let draft = prepared.draft_proof();
             let proposal = Proposal {
                 target: prepared.proposal(&account),
-                peer,
+                review_names,
                 activity: prepared.activity,
             };
             let size = serde_json::to_vec(&proposal)

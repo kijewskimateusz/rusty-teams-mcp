@@ -350,6 +350,31 @@ enum MenuTests {
         precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
     }
 
+    @MainActor static func testExpiryWhileOpeningPreview() async throws {
+        var items = try [groupPreview(), sampleMessage]
+        var pending: CheckedContinuation<Data, Never>?
+        let model = MenuModel { args, input in
+            switch args {
+            case ["menu-status"]: return queued
+            case ["menu-review"]: return try summaries(items)
+            case ["menu-preview"]:
+                if try JSONDecoder().decode(String.self, from: input!) == "group" { return items[0] }
+                return await withCheckedContinuation { pending = $0 }
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let selection = Task { await page.select("proposal-1", model: model) }
+        await waitFor { pending != nil }
+        items = try [sampleMessage, channelPreview()]
+        await page.refresh(model)
+        pending?.resume(returning: sampleMessage)
+        await selection.value
+        precondition(page.rows.map(\.id) == ["proposal-1", "post"] && page.preview?.operationId == "proposal-1")
+    }
+
     @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
         var items = try [groupPreview(), sampleMessage, channelPreview()]
         var decisions: [String] = []
@@ -831,6 +856,7 @@ enum MenuTests {
         try await testReviewQueue(approveMiddle: true)
         try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()
+        try await testExpiryWhileOpeningPreview()
         try await testReviewDuringRefresh()
         await testCountDuringDecision(interrupted: false)
         await testCountDuringDecision(interrupted: true)

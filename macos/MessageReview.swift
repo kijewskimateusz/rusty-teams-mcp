@@ -226,6 +226,7 @@ final class MessageReviewPage: ObservableObject {
     @Published private(set) var outcome = ""
     @Published var expanded = false
     @Published var showDetails = false
+    private var refreshPending = false
 
     static let unavailable = "This request is no longer available."
     static let unconfirmed = "Couldn’t confirm your decision. Refresh the queue before trying again."
@@ -238,6 +239,7 @@ final class MessageReviewPage: ObservableObject {
 
     func close() {
         open = false
+        refreshPending = false
         rows = []
         collapse()
         outcome = ""
@@ -262,10 +264,20 @@ final class MessageReviewPage: ObservableObject {
 
     // Only an explicit entry into Write Approvals can automatically open a row.
     func refresh(_ model: MenuModel) async {
-        guard open, model.canReview else { return }
+        guard open else { return }
+        // The expiry timer can fire while the helper is fetching a preview or list.
+        if model.busy == .review {
+            refreshPending = true
+            return
+        }
+        guard model.canReview else { return }
         do {
-            let latest = try await model.reviewQueue()
-            guard open, model.current.isReady else { return }
+            var latest: [ReviewSummary]
+            repeat {
+                refreshPending = false
+                latest = try await model.reviewQueue()
+                guard open, model.current.isReady else { return }
+            } while refreshPending
             rows = latest
             if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
                 collapse()
@@ -289,14 +301,19 @@ final class MessageReviewPage: ObservableObject {
         do {
             let selected = try await model.reviewMessage(id)
             guard open, model.current.isReady else { return }
-            guard let selected, selected.operationId == id, selected.request.tool == row.tool else {
+            if let selected, selected.operationId == id, selected.request.tool == row.tool {
+                preview = selected
+            } else {
                 rows.removeAll { $0.id == id }
                 outcome = Self.unavailable
-                return
             }
-            preview = selected
         } catch {
             outcome = "Couldn’t load the request. Refresh to try again."
+        }
+        if refreshPending {
+            let notice = outcome
+            await refresh(model)
+            if open && outcome.isEmpty { outcome = notice }
         }
     }
 
