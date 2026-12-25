@@ -1,14 +1,10 @@
 ---
-status: superseded
+status: proposed
 date: 2026-12-15
-superseded-by: 0082-message-approval-scope.md
+superseded-by:
 ---
 
 # ADR 0048 — Review Teams writes outside MCP and reconcile interrupted delivery
-
-[ADR 0082](0082-message-approval-scope.md) supersedes the destination
-comparison for ordinary sends. It allows changes to group membership
-and quoted content. The other dispatch and delivery checks still apply.
 
 ## Context
 

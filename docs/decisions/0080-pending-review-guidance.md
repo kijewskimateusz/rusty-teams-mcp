@@ -4,7 +4,7 @@ date: 2026-12-25
 superseded-by:
 ---
 
-# ADR 0081 — Tell assistants where to review any pending Teams change
+# ADR 0080 — Tell assistants where to review any pending Teams change
 
 ## Context
 
@@ -31,19 +31,13 @@ dependent work to proceed. Never repeat a write to check its outcome.
 Use the deadline returned for each operation. The common review window
 is tracked separately in [#38](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/38).
 
-Only ordinary sends have a server confirmation deadline. For other writes
-the client stops automatic checks at the original `review_before`, or ten
-minutes after `created_at` when no review deadline was returned. If the
-outcome remains unconfirmed, keep the same ID for a later lookup. A
-timeout on a status check says nothing about whether Teams applied the write.
-
 ## Consequences
 
 Clients can explain where to approve a reaction, a deletion or a scheduled
 message using the same fields. The client controls how it presents the
 prompt and whether it keeps checking. The client must request the latest
 status to learn the outcome. Only the
-[verified owner](0080-choose-a-proposal.md) can approve or decline in the
+[verified owner](0079-choose-a-proposal.md) can approve or decline in the
 menu. Opening another preview leaves any approved write in progress.
 Optional comments on either decision belong to
 [#39](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/39).

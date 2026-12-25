@@ -639,29 +639,21 @@ the following call waits up to 30 seconds, including verification.
 {"operation_id":"00000000000040008000000000000017","wait_seconds":30}
 ```
 
-Repeat while the operation is pending, queued or executing, within the
-limits below. An unchanged result needs no reminder. If verification runs
-out of time, the tool returns `request_timeout` with a `reason` and no
-operation data.
+Repeat while the operation is pending, queued or executing. An unchanged
+result needs no reminder. If verification runs out of time, the tool
+returns `request_timeout` with a `reason` and no operation data.
 
 | `reason` | Next step |
 |---|---|
-| `wait_timeout` | The current call ran out of time. Check the same ID again only while time remains. |
+| `wait_timeout` | Check the same ID again. The current call ran out of time. |
 | `confirmation_timeout` | Stop waiting and explain that delivery is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
 
-- For `write_message`, `post_to_channel` and `reply_to_message`, all clients
-  share **five minutes** from the start of sending to confirm the outcome.
-  The server ends automatic waiting within ten minutes of creation, even
-  when it cannot verify a rejection or expiry.
-- For **other writes**, the client must stop automatic checks at the
-  original `review_before`. If the operation returned no review deadline,
-  stop ten minutes after `created_at`. Shorten the last wait to fit the
-  time left. The server can keep returning `wait_timeout` for these writes.
-
-At either limit, report an unconfirmed outcome and keep the original
-`operation_id` for a later lookup without `wait_seconds`. Ending the wait
-leaves the write alone. Never resubmit it to check the outcome. Continue
-dependent work only after `succeeded`.
+If verification stalls when review expires, `wait_timeout` lets the client
+check the same ID again. Once sending starts, all clients share **five
+minutes** to confirm the outcome. Automatic waiting always ends within
+ten minutes of creation, even if the server cannot verify a rejection or
+expiry. A timeout or cancelled wait leaves the write alone. Never resend
+automatically. Continue tasks that depend on the send only after `succeeded`.
 
 Revoking an unsent operation invalidates its approval immediately, even if
 the journal cannot record the change. If you still have access, `get_operation`

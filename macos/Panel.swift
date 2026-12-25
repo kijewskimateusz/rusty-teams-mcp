@@ -33,18 +33,15 @@ struct Panel: View {
         }
         if !snapshot.isReady {
             review.lock(during: model.busy)
-        } else if review.open, previous.pendingMessages != snapshot.pendingMessages,
-                  review.rows.count != (snapshot.pendingMessages ?? 0) {
-            Task { await review.refresh(model, preservingNotice: true) }
+        } else if review.open, model.canReview, previous.pendingMessages != snapshot.pendingMessages,
+                  review.rows.count != (snapshot.pendingMessages ?? 0), review.outcome.isEmpty {
+            Task { await review.refresh(model) }
         }
     }
 
     private var dashboard: some View {
         VStack(spacing: 11) {
             header
-            if model.decisionUnconfirmed {
-                Text(MessageReviewPage.unconfirmed).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-            }
             sessionCard
             if model.current.canEdit || model.current.server == .active { serverCard }
             if model.current.isReady {

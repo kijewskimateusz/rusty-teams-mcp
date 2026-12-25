@@ -39,14 +39,10 @@ async fn decide_middle_request(approve: bool) {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let listener = tokio::spawn(crate::control::serve(server.clone(), None));
-    let first_client = connect(&server).await;
-    let second_client = connect(&server).await;
+    let first = connect(&server).await;
+    let second = connect(&server).await;
     let mut ids = Vec::new();
-    for (client, key) in [
-        (&first_client, "a"),
-        (&second_client, "b"),
-        (&first_client, "c"),
-    ] {
+    for (client, key) in [(&first, "a"), (&second, "b"), (&first, "c")] {
         let pending = call(
             client,
             "write_message",
@@ -60,7 +56,7 @@ async fn decide_middle_request(approve: bool) {
     let rows = queue(&server).await;
     assert_eq!(
         rows.iter()
-            .map(|row| row["operation_id"].as_str().unwrap())
+            .map(|r| r["operation_id"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ids
     );
@@ -69,10 +65,10 @@ async fn decide_middle_request(approve: bool) {
     for secret in ["proof", "private tail", "recipients", "account"] {
         assert!(!json!(rows).to_string().contains(secret));
     }
-    let middle_preview = preview(&server, &ids[1]).await.unwrap();
-    assert_eq!(middle_preview["operation_id"], ids[1]);
+    let b = preview(&server, &ids[1]).await.unwrap();
+    assert_eq!(b["operation_id"], ids[1]);
     if !approve {
-        let response: Value = owner_request(&server.profile, &decision(&middle_preview, false))
+        let response: Value = owner_request(&server.profile, &decision(&b, false))
             .await
             .unwrap();
         assert_eq!(response["operation_id"], ids[1]);
@@ -85,7 +81,7 @@ async fn decide_middle_request(approve: bool) {
     }
     let gate = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_send = Some(gate.clone());
-    let approve = decision(&middle_preview, true);
+    let approve = decision(&b, true);
     let response: Value = owner_request(&server.profile, &approve).await.unwrap();
     assert_eq!(response["operation_id"], ids[1]);
     assert_eq!(response["state"], "queued");
@@ -97,15 +93,15 @@ async fn decide_middle_request(approve: bool) {
     );
     let remaining = queue(&server).await;
     assert_eq!(remaining, vec![rows[0].clone(), rows[2].clone()]);
-    let last_preview = preview(&server, &ids[2]).await.unwrap();
-    let rejected: Value = owner_request(&server.profile, &decision(&last_preview, false))
+    let c = preview(&server, &ids[2]).await.unwrap();
+    let rejected: Value = owner_request(&server.profile, &decision(&c, false))
         .await
         .unwrap();
     assert_eq!(rejected["state"], "rejected");
     assert_eq!(queue(&server).await, vec![rows[0].clone()]);
     gate.notify_one();
     let sent = call(
-        &second_client,
+        &second,
         "get_operation",
         json!({"operation_id":ids[1],"wait_seconds":2}),
     )
@@ -113,60 +109,6 @@ async fn decide_middle_request(approve: bool) {
     assert_eq!(sent["state"], "succeeded");
     assert_eq!(fake.sent().len(), 1);
     listener.abort();
-}
-
-#[tokio::test]
-async fn renaming_a_chat_keeps_reaction_and_read_approvals_valid() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[React, ReadState], false).await;
-    manager
-        .submit(Intent::AddReaction(input(json!({
-            "conversation_id":CHAT, "message_id":"m1", "emoji":"👍", "idempotency_key":"react"
-        }))))
-        .await
-        .unwrap();
-    manager
-        .submit(Intent::MarkRead(input(json!({
-            "conversation_id":CHAT, "idempotency_key":"read"
-        }))))
-        .await
-        .unwrap();
-    fake.service(|service| service.untitled_chat_type = Some("Chat"));
-    for _ in 0..2 {
-        let preview = manager.review().unwrap().unwrap();
-        assert_eq!(preview["recipient"]["name"], "Synthetic group");
-        assert_eq!(
-            decide(&manager, &preview, true).await.unwrap()["state"],
-            "succeeded"
-        );
-    }
-    assert_eq!(fake.sent().len(), 2);
-}
-
-#[tokio::test]
-async fn automatic_mark_read_skips_the_preview_member_lookup() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
-    fake.service(|service| service.untitled_chat_type = Some("Chat"));
-    grant(&manager, Some(CHAT), &[ReadState], true).await;
-    let result = manager
-        .submit(Intent::MarkRead(input(json!({
-            "conversation_id":CHAT, "idempotency_key":"read"
-        }))))
-        .await
-        .unwrap();
-    assert_eq!(result["state"], "succeeded");
-    assert!(
-        fake.0
-            .lock()
-            .unwrap()
-            .calls
-            .iter()
-            .all(|url| !url.contains("/api/csa/"))
-    );
 }
 
 #[tokio::test]
@@ -241,102 +183,6 @@ async fn activity_review_distinguishes_mentions_without_exposing_them_in_operati
         let status = manager.operation(id).await.unwrap().to_string();
         assert!(!status.contains(actor) && !status.contains(excerpt));
     }
-}
-
-#[tokio::test]
-async fn untitled_chats_without_member_names_keep_the_conversation_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.signed_in(&dir).await;
-    grant(&manager, Some(CHAT), &[ReadState], false).await;
-    for kind in ["Chat", "Meeting", "OneToOneChat"] {
-        fake.answer(
-            "/conversations/",
-            json!({
-                "id":CHAT, "threadProperties":{"productThreadType":kind},
-                "lastMessage":{"id":"m1","originalarrivaltime":"2026-03-01T10:00:00Z"}
-            }),
-        );
-        fake.answer(
-            "/api/csa/",
-            json!({"id":CHAT,"members":[{"mri":"8:orgid:user-a"}]}),
-        );
-        manager
-            .submit(Intent::MarkRead(input(json!({
-                "conversation_id":CHAT, "idempotency_key":kind
-            }))))
-            .await
-            .unwrap();
-        let preview = manager.review().unwrap().unwrap();
-        let title = manager.review_queue().unwrap()[0]["title"].clone();
-        assert!(title.as_str().unwrap().contains(CHAT));
-        assert_eq!(preview["recipient"]["name"], title);
-        decide(&manager, &preview, false).await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn unnamed_direct_chats_with_the_same_message_identify_each_peer() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.signed_in(&dir).await;
-    edit(
-        &manager,
-        crate::PermissionChange {
-            chats: Some(Access::Selected([CHAT.into(), OTHER.into()].into())),
-            ..Default::default()
-        },
-    );
-    for (chat, peer) in [(CHAT, "user-b"), (OTHER, "user-c")] {
-        grant(&manager, Some(chat), &[Send], false).await;
-        fake.answer(
-            "/conversations/",
-            json!({
-                "id":chat, "threadProperties":{"productThreadType":"OneToOneChat"}
-            }),
-        );
-        fake.answer(
-            "/api/csa/",
-            json!({"id":chat,"members":[
-                {"mri":"8:orgid:user-a","displayName":"Sample User"},
-                {"mri":format!("8:orgid:{peer}"),"displayName":null}
-            ]}),
-        );
-        manager
-            .submit(Intent::WriteMessage(input(json!({
-                "conversation_id":chat, "text":"Same message", "idempotency_key":peer
-            }))))
-            .await
-            .unwrap();
-    }
-    let rows = manager.review_queue().unwrap();
-    assert_eq!(rows.len(), 2);
-    for (row, peer) in rows.iter().zip(["user-b", "user-c"]) {
-        assert_eq!(row["title"], peer);
-        let preview = manager
-            .preview(row["operation_id"].as_str().unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!(preview["recipient"], json!({"kind":"person","name":peer}));
-    }
-}
-
-#[tokio::test]
-async fn changed_direct_chat_recipients_never_send() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
-    fake.service(|service| service.untitled_chat_type = Some("OneToOneChat"));
-    grant(&manager, Some(CHAT), &[Send], false).await;
-    manager.submit(write("direct", "Hello")).await.unwrap();
-    let preview = manager.review().unwrap().unwrap();
-    assert_eq!(preview["target"]["destination"]["chat_type"], "oneOnOne");
-    fake.service(|service| service.extra_member = true);
-    assert_eq!(
-        decide(&manager, &preview, true).await,
-        Err(Failure::TargetChanged)
-    );
-    assert!(fake.sent().is_empty());
 }
 
 #[tokio::test]

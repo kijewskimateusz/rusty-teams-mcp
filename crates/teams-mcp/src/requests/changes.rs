@@ -16,7 +16,6 @@ use super::history::cleared;
 use super::view::version;
 use crate::error::{Failure, Result};
 use crate::operations::{Create, Intent, Scope};
-use crate::policy::Permission;
 use crate::profile::valid_channel;
 use crate::requests::{Notification, Page, Reader, valid_id};
 
@@ -35,8 +34,8 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// The queued intent holds the immutable authored content. Only ordinary
-    /// sends allow a changing group audience or quoted message (ADR 0082).
+    /// The queued intent holds the immutable authored content. For ordinary sends
+    /// only, separate live Teams context from the reviewed address (ADR 0081).
     pub fn matches_proposal(
         &self,
         account: &super::Account,
@@ -44,31 +43,24 @@ impl Prepared {
         mut reviewed: Value,
     ) -> bool {
         let mut current = self.proposal(account);
-        for proposal in [&mut reviewed, &mut current] {
-            let Some(dest) = proposal["destination"].as_object_mut() else {
-                return false;
-            };
-            if scope.permission != Permission::Send {
-                // Chat kind only labels these previews. Message and read-state
-                // actions also use the topic solely to name the chat.
-                dest.remove("chat_type");
-                if scope.message_id.is_some() || scope.permission == Permission::ReadState {
-                    dest.remove("topic");
+        if scope.permission == crate::policy::Permission::Send {
+            for proposal in [&mut reviewed, &mut current] {
+                let Some(dest) = proposal["destination"].as_object_mut() else {
+                    return false;
+                };
+                // inspect() still resolves the destination and checks each explicit mention.
+                if scope.conversation_id.as_deref().is_some_and(valid_channel)
+                    || matches!(
+                        dest.get("chat_type").and_then(Value::as_str),
+                        Some("group" | "meeting")
+                    )
+                {
+                    dest.remove("recipients");
                 }
-                continue;
-            }
-            // inspect() still resolves the destination and checks each explicit mention.
-            if scope.conversation_id.as_deref().is_some_and(valid_channel)
-                || matches!(
-                    dest.get("chat_type").and_then(Value::as_str),
-                    Some("group" | "meeting")
-                )
-            {
-                dest.remove("recipients");
-            }
-            if scope.message_id.is_some() {
-                for field in ["version", "subject", "excerpt"] {
-                    dest.remove(field);
+                if scope.message_id.is_some() {
+                    for field in ["version", "subject", "excerpt"] {
+                        dest.remove(field);
+                    }
                 }
             }
         }

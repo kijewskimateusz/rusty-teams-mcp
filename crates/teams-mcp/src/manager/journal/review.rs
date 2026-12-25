@@ -88,10 +88,10 @@ impl Pending {
         }
         let excerpt = dest["excerpt"].as_str().unwrap_or_default();
         match self.action.as_ref() {
-            Intent::AddReaction(reaction) | Intent::RemoveReaction(reaction) => {
-                format!("{} {}", reaction.emoji, excerpt)
+            Intent::AddReaction(r) | Intent::RemoveReaction(r) => {
+                format!("{} {}", r.emoji, excerpt)
             }
-            Intent::CreateChat(chat) => chat.topic.clone().unwrap_or_default(),
+            Intent::CreateChat(c) => c.topic.clone().unwrap_or_default(),
             Intent::UploadFile(file) => dest["file"]["name"].as_str().unwrap_or(&file.name).into(),
             Intent::ForwardMessages(forward) => line(
                 forward
@@ -152,21 +152,21 @@ impl Pending {
             .filter(|s| !s.is_empty());
         if dest["chat_type"] == "oneOnOne" {
             let other = dest["recipients"].as_object().and_then(|users| {
-                let mut peers = users.iter().filter(|(id, _)| Some(id.as_str()) != me);
-                let peer = peers.next()?;
-                peers.next().is_none().then_some(peer)
+                users
+                    .iter()
+                    .find(|(id, _)| Some(id.as_str()) != me)
+                    .and_then(|(_, name)| name.as_str())
             });
             let sender = dest["sender"]
                 .as_str()
                 .filter(|_| dest["sender_id"].as_str().is_some_and(|id| Some(id) != me));
-            let display_name = self.proposal.review_names.first().map(String::as_str);
-            let recipient = other.and_then(|(_, name)| name.as_str());
-            let name = [display_name, recipient, topic, sender]
+            let peer = self.proposal.review_names.first().map(String::as_str);
+            let name = [peer, other, topic, sender]
                 .into_iter()
                 .flatten()
                 .map(str::trim)
                 .find(|s| !s.is_empty())
-                .unwrap_or_else(|| other.map_or(id, |(peer_id, _)| peer_id));
+                .unwrap_or("One-to-one chat");
             return ("person", name.into());
         }
         if let Some(topic) = topic {
@@ -196,16 +196,11 @@ impl Pending {
         };
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
-            [] if dest["chat_type"] == "meeting" => ("group", format!("Meeting chat · {id}")),
-            [] => ("group", format!("Group chat · {id}")),
+            [] if dest["chat_type"] == "meeting" => ("group", "Meeting chat".into()),
+            [] => ("group", "Group chat".into()),
             [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
-            [first, second, third, others @ ..]
-                if !others.is_empty() && !dest["recipients"].is_array() =>
-            {
-                (
-                    "group",
-                    format!("{first}, {second}, {third} +{}", others.len()),
-                )
+            [a, b, c, others @ ..] if !others.is_empty() && !dest["recipients"].is_array() => {
+                ("group", format!("{a}, {b}, {c} +{}", others.len()))
             }
             _ => ("group", names.join(", ")),
         }

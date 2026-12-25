@@ -170,8 +170,6 @@ final class MenuModel: ObservableObject {
 
     @Published var browser = "chrome"
     @Published var confirmingRemoval = false
-    // Closing the popover discards the review page. Retain only the warning.
-    @Published var decisionUnconfirmed = false
     var refreshing: Bool { refreshTask != nil }
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }

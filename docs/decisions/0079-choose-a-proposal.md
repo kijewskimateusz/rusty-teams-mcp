@@ -4,7 +4,7 @@ date: 2026-12-25
 superseded-by:
 ---
 
-# ADR 0080 — Let the owner choose which Teams change to review
+# ADR 0079 — Let the owner choose which Teams change to review
 
 ## Context
 
@@ -48,15 +48,13 @@ with the oldest pending proposal expanded again.
 
 Each decision requires a fresh gesture. A double-click or a held key
 must never decide two proposals. A change in the pending count cannot
-confirm a decision if the acknowledgement was lost. If verification or
-the server becomes unavailable, clear private details and the proof.
-Keep a warning on the dashboard that the decision may have been recorded.
+confirm a decision if the acknowledgement was lost.
 
 ## Consequences
 
 The private owner channel needs to acknowledge the recorded decision
 while Teams is still processing the change. A queued write can still
-expire or fail. The [assistant](0081-pending-review-guidance.md) checks
+expire or fail. The [assistant](0080-pending-review-guidance.md) checks
 the outcome by operation ID. The extra click between decisions lets the
 owner skip a request and keeps a new confirmation button from appearing
 under the pointer.

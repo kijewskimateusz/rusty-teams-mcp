@@ -39,7 +39,6 @@ struct MessagePreview: Decodable {
         let file: File?
         struct File: Decodable { let name: String }
         let subject: String?
-        let preservedMentions: [Request.Mention]?
         let createdAt: Date?
         let imagePreviews: [Thumbnail]?
         let sender, excerpt, messageId, currentText, kind, existingChat: String?
@@ -54,9 +53,9 @@ struct MessagePreview: Decodable {
         }
 
         var originalMessage: String? {
-            let parts = [subject, excerpt].compactMap { $0 }
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            if !parts.isEmpty { return parts.joined(separator: "\n") }
+            for case let text? in [excerpt, subject] {
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+            }
             if let createdAt { return "Message from \(createdAt.formatted())" }
             return sender == nil ? nil : "Original message"
         }
@@ -172,34 +171,17 @@ struct MessagePreview: Decodable {
 
             var icon: String {
                 switch self {
-                case .person: return "person"
-                case .group: return "person.2"
+                case .person: return "person.fill"
+                case .group: return "person.2.fill"
                 case .channel: return "number"
                 }
             }
-
-            var filledIcon: String { self == .channel ? icon : icon + ".fill" }
         }
         let kind: Kind
         let name: String
     }
 
     var fileName: String? { target.destination.file?.name ?? request.name }
-
-    var subjectChange: String? {
-        guard request.tool == .edit else { return nil }
-        if let subject = request.subject { return subject.isEmpty ? "Remove subject" : "Set new subject" }
-        return target.destination.subject?.isEmpty == false ? "Keep subject" : nil
-    }
-
-    var mentionSummary: String? {
-        let editing = request.tool == .edit
-        let preserved = editing ? target.destination.preservedMentions : nil
-        guard let mentions = request.mentions ?? preserved else { return nil }
-        if mentions.isEmpty { return editing && request.mentions != nil ? "Remove all mentions" : nil }
-        let names = mentions.map { "@" + literal($0.name) }.joined(separator: ", ")
-        return (request.mentions == nil ? "Keep mentions " : "Mentions ") + names
-    }
 
     var message: AttributedString {
         var text = AttributedString()
@@ -218,7 +200,7 @@ struct ReviewSummary: Decodable, Identifiable {
     let operationId, title, context: String
     let tool: MessagePreview.Request.Tool
     let reply: Bool
-    let kind: MessagePreview.Recipient.Kind
+    let kind: String
     let expires: Date
 
     static func decode(_ data: Data) throws -> [Self] {
@@ -247,7 +229,7 @@ final class MessageReviewPage: ObservableObject {
     private var refreshPending = false
 
     static let unavailable = "This request is no longer available."
-    static let unconfirmed = "Couldn’t confirm your decision. It may already be recorded. Check the original request before trying again."
+    static let unconfirmed = "Couldn’t confirm your decision. Refresh the queue before trying again."
 
     private func collapse() {
         preview = nil
@@ -281,9 +263,9 @@ final class MessageReviewPage: ObservableObject {
     }
 
     // Only an explicit entry into Write Approvals can automatically open a row.
-    func refresh(_ model: MenuModel, preservingNotice: Bool = false) async {
+    func refresh(_ model: MenuModel) async {
         guard open else { return }
-        // A status update or expiry can arrive while a preview or list is loading.
+        // The expiry timer can fire while the helper is fetching a preview or list.
         if model.busy == .review {
             refreshPending = true
             return
@@ -300,14 +282,13 @@ final class MessageReviewPage: ObservableObject {
             if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
                 collapse()
                 outcome = Self.unavailable
-            } else if !preservingNotice {
+            } else {
                 outcome = ""
-                model.decisionUnconfirmed = false
             }
         } catch {
             rows = []
             collapse()
-            outcome = model.decisionUnconfirmed ? Self.unconfirmed : "Couldn’t load the queue. Refresh to try again."
+            outcome = "Couldn’t load the queue. Refresh to try again."
         }
     }
 
@@ -316,7 +297,6 @@ final class MessageReviewPage: ObservableObject {
         let wasOpen = preview?.operationId == id
         collapse()
         outcome = ""
-        model.decisionUnconfirmed = false
         guard !wasOpen else { return }
         do {
             let selected = try await model.reviewMessage(id)
@@ -326,13 +306,15 @@ final class MessageReviewPage: ObservableObject {
             } else {
                 rows.removeAll { $0.id == id }
                 outcome = Self.unavailable
-                // A replacement may have arrived without changing the status count.
-                refreshPending = true
             }
         } catch {
             outcome = "Couldn’t load the request. Refresh to try again."
         }
-        if refreshPending { await refresh(model, preservingNotice: true) }
+        if refreshPending {
+            let notice = outcome
+            await refresh(model)
+            if open && outcome.isEmpty { outcome = notice }
+        }
     }
 
     func decide(_ message: MessagePreview, approve: Bool, model: MenuModel) async {
@@ -351,13 +333,8 @@ final class MessageReviewPage: ObservableObject {
             return
         } catch {
             // A count change or a lost helper response cannot acknowledge this ID.
-            if model.current.isReady {
-                collapse()
-                rows = []
-            } else {
-                close()
-            }
-            model.decisionUnconfirmed = true
+            collapse()
+            rows = []
             outcome = Self.unconfirmed
             return
         }

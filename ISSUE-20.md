@@ -65,9 +65,9 @@ Keep previews of embedded images. The upload pause and the handling
 of forwards containing a document, including mixed batches, belong to
 [#37](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/37).
 
-See the proposed [review flow](docs/decisions/0080-choose-a-proposal.md),
-[assistant guidance](docs/decisions/0081-pending-review-guidance.md) and
-[scope of message approval](docs/decisions/0082-message-approval-scope.md).
+See the proposed [review flow](docs/decisions/0079-choose-a-proposal.md),
+[assistant guidance](docs/decisions/0080-pending-review-guidance.md) and
+[scope of message approval](docs/decisions/0081-message-approval-scope.md).
 
 ### What the owner approves
 

@@ -32,10 +32,6 @@ extension MessagePreview.Request.Tool {
 }
 
 extension Panel {
-    var pendingReviewCount: Int? {
-        model.current.isReady ? (model.current.pendingMessages ?? 0) : nil
-    }
-
     var approvalsButton: some View {
         menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
                  count: model.current.pendingMessages) {
@@ -54,18 +50,16 @@ extension Panel {
                 Button { Task { await review.refresh(model) } } label: {
                     Image(systemName: "arrow.clockwise")
                 }.buttonStyle(.plain).help("Refresh pending requests")
-                if let count = pendingReviewCount {
-                    Text("\(count)").fontWeight(.semibold).foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.1), in: Capsule())
-                        .accessibilityLabel(count == 1 ? "1 pending request" : "\(count) pending requests")
-                }
+                Text("\(review.rows.count)").fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.1), in: Capsule())
+                    .accessibilityLabel("\(review.rows.count) pending requests")
             }
             .overlay { Text("Write Approvals").fontWeight(.semibold).allowsHitTesting(false) }
             if !review.outcome.isEmpty {
                 Text(review.outcome).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if review.rows.isEmpty {
-                if model.busy == .review || pendingReviewCount != 0 { ProgressView().controlSize(.small) }
+                if model.busy == .review { ProgressView().controlSize(.small) }
                 else { Text("No changes waiting for approval.").foregroundStyle(.secondary).padding(.vertical) }
             }
             if !review.rows.isEmpty {
@@ -89,7 +83,7 @@ extension Panel {
             guard let next = review.rows.map(\.expires).min() else { return }
             do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow + 0.1))) }
             catch { return }
-            await review.refresh(model, preservingNotice: true)
+            await review.refresh(model)
         }
     }
 
@@ -101,7 +95,8 @@ extension Panel {
                 } else {
                     Button { Task { await review.select(row.id, model: model) } } label: {
                         HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: row.kind.icon)
+                            Image(systemName: row.kind == "channel" ? "number" :
+                                    row.kind == "group" ? "person.2" : "person")
                                 .foregroundStyle(.secondary).frame(width: 17)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
@@ -142,7 +137,7 @@ extension Panel {
         return VStack(alignment: .leading, spacing: 10) {
             Button { Task { await review.select(item.operationId, model: model) } } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: recipient.kind.filledIcon).foregroundStyle(Color.accentColor)
+                    Image(systemName: recipient.kind.icon).foregroundStyle(Color.accentColor)
                         .frame(width: 30, height: 30).background(Color.accentColor.opacity(0.1), in: Circle())
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: name).fontWeight(.semibold).lineLimit(3).truncationMode(.middle)
@@ -212,11 +207,9 @@ extension Panel {
             .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 2) }
         }
         if let emoji = action.emoji { Text(verbatim: literal(emoji)).font(.title2) }
-        if let subject = item.subjectChange {
-            Text(verbatim: subject).font(.system(size: 12)).foregroundStyle(.secondary)
-        }
-        if let mentions = item.mentionSummary {
-            Text(verbatim: mentions).font(.system(size: 12)).foregroundStyle(.secondary)
+        if let mentions = action.mentions, !mentions.isEmpty {
+            let names = mentions.map { "@" + literal($0.name) }.joined(separator: ", ")
+            Text(verbatim: "Mentions " + names).font(.system(size: 12)).foregroundStyle(.secondary)
         }
         if dest.existingChat != nil { Text("Use the existing chat with this person.") }
         if let topic = action.topic { Text(verbatim: literal(topic)).fontWeight(.medium) }
