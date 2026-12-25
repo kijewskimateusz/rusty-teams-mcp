@@ -125,6 +125,7 @@ struct Panel: View {
         }
         switch model.startup {
         case .waiting: return ("Waiting for Teams", .blue, "Starts after Teams verifies your account.")
+        case .cancelFailed: return ("Stopped", .orange, "Couldn’t save your startup choice. Choose Cancel Start to try again.")
         case .unexpectedExit: return ("Stopped unexpectedly", .orange, "Check your Teams session, then retry.")
         case .failed:
             if let port = model.portInUse {
@@ -147,10 +148,7 @@ struct Panel: View {
                 detail("Starts after Teams verification on the next launch.")
             }
             if model.urlChanged && current.server == .active {
-                detail("Port changed. Update the URL in each MCP client. Your token is unchanged.")
-            }
-            if model.failedAction == .stop && current.server != .active {
-                detail("Couldn’t save your startup choice. Try again.")
+                detail("Port changed. Update the URL in each MCP client.")
             }
             if invalid && current.canEdit && current.server == .inactive {
                 resetSettings
@@ -175,7 +173,7 @@ struct Panel: View {
                             Button("Cancel Start") { Task { await model.cancelStart() } }
                                 .disabled(model.cancellingStart || (model.busy != nil && model.busy != .verify && model.busy != .login))
                         }
-                        if model.startup != .waiting && model.busy != .http {
+                        if model.startup != .waiting && model.startup != .cancelFailed && model.busy != .http {
                             Button(model.startup == nil ? "Start Server" : "Retry") {
                                 Task { await model.performAction(.http, port: setup.port) }
                             }

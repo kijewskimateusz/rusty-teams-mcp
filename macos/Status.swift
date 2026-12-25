@@ -166,7 +166,7 @@ final class MenuModel: ObservableObject {
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
-    enum Startup { case waiting, failed, unexpectedExit }
+    enum Startup { case waiting, failed, unexpectedExit, cancelFailed }
 
     @Published private(set) var startup: Startup?
     @Published private(set) var portInUse: UInt16?
@@ -190,6 +190,8 @@ final class MenuModel: ObservableObject {
 
     func restoreOnLaunch() async {
         await refresh()
+        // Retry only the local probe. A later panel refresh must never start HTTP.
+        if current.server == .unavailable { await refresh() }
         guard current.server == .inactive, current.startOnLaunch == true,
               current.httpSettingsInvalid != true, !stopping else { return }
         startup = .waiting
@@ -205,12 +207,13 @@ final class MenuModel: ObservableObject {
         guard startup != nil, !cancellingStart, !stopping, busy != .http else { return }
         cancellingStart = true
         startup = nil
+        failedAction = nil
         portInUse = nil
         defer { cancellingStart = false }
         do {
             _ = try await request(["menu-stop"], nil)
         } catch {
-            startup = .failed
+            startup = .cancelFailed
             failedAction = .stop
         }
         await refresh()
@@ -251,14 +254,17 @@ final class MenuModel: ObservableObject {
     private func loadStatus() async {
         // A failed probe must not leave a previously green status on screen.
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
-        guard !stopping, snapshot != current else { return }
+        guard !stopping else { return }
         if snapshot.server != .unavailable {
-            if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
+            if startup == .cancelFailed {
+                if snapshot.startOnLaunch != true { startup = nil }
+            } else if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
                 startup = .unexpectedExit
             }
             wasRunning = snapshot.server == .active
-            if wasRunning { startup = nil }
+            if wasRunning && startup != nil { startup = nil }
         }
+        guard snapshot != current else { return }
         if startup == nil { failedAction = nil }
         current = snapshot
         if !current.canEdit { confirmingRemoval = false }
@@ -267,7 +273,11 @@ final class MenuModel: ObservableObject {
 
     private func startIfRequested() async {
         await refreshTask?.value
-        guard startup == .waiting, current.canEdit else { return }
+        guard startup == .waiting else { return }
+        guard current.canEdit else {
+            startup = .failed
+            return
+        }
         guard current.startOnLaunch == true, current.httpSettingsInvalid != true else {
             startup = nil
             return
@@ -331,6 +341,10 @@ final class MenuModel: ObservableObject {
             succeeded = false
         }
         guard !stopping else { return }
+        // Remember the acknowledged transition even if the next status read fails.
+        if succeeded && (action == .http || action == .stop || action == .remove) {
+            wasRunning = action == .http
+        }
         await loadStatus()
         failedAction = succeeded ? nil : action
         switch action {
@@ -345,9 +359,14 @@ final class MenuModel: ObservableObject {
                 startup = nil
                 portInUse = nil
                 urlChanged = false
+            } else if action == .stop, current.server != .active,
+                      current.server == .unavailable || current.startOnLaunch == true {
+                // The helper closes the listener before saving the startup choice.
+                startup = .cancelFailed
             }
         case .login, .verify:
             guard succeeded, startup == .waiting else { return }
+            if current.server == .unavailable { await loadStatus() }
             busy = nil
             await startIfRequested()
         default: break

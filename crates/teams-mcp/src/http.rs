@@ -165,9 +165,12 @@ struct SessionClosures {
 
 pub(crate) async fn session_closed(context: &rmcp::service::NotificationContext<rmcp::RoleServer>) {
     let parts = context.extensions.get::<hyper::http::request::Parts>();
-    let Some((id, mut closures)) = parts.and_then(|parts| {
-        let id = parts.headers.get("mcp-session-id")?.to_str().ok()?;
-        Some((id, parts.extensions.get::<SessionClosures>()?.clone()))
+    let Some((session_id, mut closures)) = parts.and_then(|parts| {
+        let session_id = parts.headers.get("mcp-session-id")?.to_str().ok()?;
+        Some((
+            session_id,
+            parts.extensions.get::<SessionClosures>()?.clone(),
+        ))
     }) else {
         return std::future::pending().await;
     };
@@ -175,7 +178,7 @@ pub(crate) async fn session_closed(context: &rmcp::service::NotificationContext<
         let Some(sessions) = closures.sessions.upgrade() else {
             return;
         };
-        if !sessions.sessions.read().await.contains_key(id) {
+        if !sessions.sessions.read().await.contains_key(session_id) {
             return;
         }
         drop(sessions);

@@ -1418,10 +1418,87 @@ enum MenuTests {
 }
 
 extension MenuTests {
+    @MainActor static func testStartupStatusFailures(saved: String, verified: String, running: String) async {
+        // A transient probe failure can occur before or just after verification.
+        for unavailableAt in [[1], [2], [2, 3]] {
+            var state = saved
+            var probes = 0
+            var starts = 0
+            let interrupted = MenuModel { args, _ in
+                switch args.first {
+                case "menu-status":
+                    probes += 1
+                    return Data((unavailableAt.contains(probes) ? #"{"server":"unavailable"}"# : state).utf8)
+                case "menu-setup": break
+                case "menu-verify": state = verified
+                case "menu-http":
+                    precondition(state == verified && args == ["menu-http", "--port", "41134"])
+                    starts += 1
+                    state = running
+                default: preconditionFailure("Unexpected automatic action")
+                }
+                return Data()
+            }
+            await interrupted.restoreOnLaunch()
+            await interrupted.prepareForDisplay()
+            await interrupted.refresh()
+            if unavailableAt.count == 2 {
+                precondition(interrupted.current.canEdit && interrupted.startup == .failed && starts == 0)
+            } else {
+                precondition(interrupted.current.isReady && starts == 1 && interrupted.startup == nil)
+            }
+        }
+
+        // A lost status reply does not undo a successful lifecycle command.
+        for action in [Action.stop, .remove, .http] {
+            var state = action == .http ? verified : running
+            let lifecycle = MenuModel { args, _ in
+                if args == ["menu-status"] { return Data(state.utf8) }
+                precondition(args.first == action.rawValue)
+                state = #"{"server":"unavailable"}"#
+                return Data()
+            }
+            await lifecycle.refresh()
+            lifecycle.confirmingRemoval = action == .remove
+            await lifecycle.performAction(action, port: 41134)
+            precondition(lifecycle.current.server == .unavailable && lifecycle.startup == nil)
+            switch action {
+            case .remove: state = #"{"server":"inactive","state":"login_required"}"#
+            case .stop: state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+            default: state = saved
+            }
+            await lifecycle.refresh()
+            precondition(lifecycle.startup == (action == .http ? .unexpectedExit : nil))
+        }
+
+        var stopAttempts = 0
+        var state = running
+        let retryStop = MenuModel { args, _ in
+            if args == ["menu-status"] { return Data(state.utf8) }
+            precondition(args == ["menu-stop"])
+            stopAttempts += 1
+            if stopAttempts == 1 {
+                state = verified
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+            return Data()
+        }
+        await retryStop.refresh()
+        await retryStop.performAction(.stop)
+        await retryStop.prepareForDisplay()
+        precondition(retryStop.current.server == .inactive && retryStop.current.startOnLaunch == true)
+        precondition(retryStop.startup == .cancelFailed && retryStop.failedAction == .stop)
+        await retryStop.cancelStart()
+        precondition(stopAttempts == 2 && retryStop.current.startOnLaunch != true)
+        precondition(retryStop.startup == nil && retryStop.failedAction == nil)
+    }
+
     @MainActor static func testLaunchAndRecovery() async {
         let saved = #"{"server":"inactive","state":"unverified","http_port":41134,"start_on_launch":true}"#
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
+        await testStartupStatusFailures(saved: saved, verified: verified, running: running)
         var snapshot = saved
         var starts = 0
         var offline = true

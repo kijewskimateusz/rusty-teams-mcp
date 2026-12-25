@@ -74,12 +74,15 @@ have been removed. Existing HTTP users keep their port and token. Choose
 **Start Server** once after upgrading from a version without a startup
 preference. Use the menu for owner actions. Its helper is private to the app.
 
-Shared reviewed and direct sending, including the older `direct_send` flag,
-carry over to the previously readable chats and channels. Individual rules
-keep their exact destinations, including selections larger than 100. Other
-action grants do not add sending rights. All previous exceptions are discarded.
-Review is required again until you explicitly opt out. Inspect **Permissions**
-before reconnecting clients.
+Check **Permissions** before reconnecting clients. Switching to HTTP keeps
+your grants and the **Skip individual approvals** setting. If it is on, every
+client can perform permitted writes without a separate approval.
+
+Older profiles without this setting start with individual approvals enabled.
+Legacy automatic exceptions are discarded. Shared sending rules (`send_mode`
+or `direct_send`) carry over to previously readable chats and channels.
+Individual rules keep their exact destinations, including selections larger
+than 100. Other action grants do not add sending rights.
 
 ## Upgrading from named profiles
 

@@ -1117,8 +1117,11 @@ async fn rotation_and_stop_expire_pending_writes_even_when_the_owner_stays_verif
         let _ = client.close().await;
         assert!(manager.session_status().verified);
         assert!(manager.review().unwrap().is_none());
-        let id = proposal["operation_id"].as_str().unwrap();
-        assert_eq!(manager.operation(id).await.unwrap()["state"], "expired");
+        let operation_id = proposal["operation_id"].as_str().unwrap();
+        assert_eq!(
+            manager.operation(operation_id).await.unwrap()["state"],
+            "expired"
+        );
     }
     owner.abort();
 }

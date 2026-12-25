@@ -172,8 +172,9 @@ checks the outcome.
 
 Confirm **Skip individual approvals** only if you intend every client to make all
 current and future permitted changes without asking. This includes actions
-such as creating chats. The switch grants no access. [Upgrading](crates/teams-mcp/README.md#upgrading-permissions)
-keeps existing grants and restores individual approvals.
+such as creating chats. The switch grants no access. Switching to HTTP
+preserves this setting for all clients. Check **Permissions** before
+reconnecting, especially when [upgrading an older profile](crates/teams-mcp/README.md#upgrading-permissions).
 
 ### Privacy and sign-out
 

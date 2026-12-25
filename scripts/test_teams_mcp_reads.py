@@ -17,15 +17,15 @@ class ReadClientTests(unittest.TestCase):
                 pass
 
             def do_POST(self):
-                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 requests.append((self.path, self.headers["Authorization"], self.headers.get("Mcp-Session-Id")))
-                self.send_response(202 if "id" not in req else 200)
-                if req["method"] == "initialize":
+                self.send_response(202 if "id" not in request else 200)
+                if request["method"] == "initialize":
                     self.send_header("Mcp-Session-Id", "test-session")
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(b'{"id":1,"result":{}}')
-                elif "id" in req:
+                elif "id" in request:
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
                     self.wfile.write(b': keepalive\n\ndata: {"id":2,"result":{"structuredContent":{"state":"ready"}}}\n\n')
