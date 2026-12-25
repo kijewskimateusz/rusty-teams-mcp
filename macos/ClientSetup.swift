@@ -44,15 +44,20 @@ final class ClientSetup: ObservableObject {
         confirming = false
     }
 
-    func sync(from previous: SessionStatus, to status: SessionStatus, attemptedPort: UInt16? = nil) {
+    func sync(from previous: SessionStatus, to status: SessionStatus, model: MenuModel? = nil) {
         // A queue update must not interrupt a token confirmation or a port edit.
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
+        let attemptedPort = model?.attemptedPort
+        // A timeout or unexpected exit offers Retry even without a previous port attempt.
+        let pendingStart = model?.startup != nil || attemptedPort != nil
         let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
+        // A confirmed reset discards the edit even if the next status read fails.
+        if previous.httpSettingsInvalid == true && !pendingStart { interruptedPortEdit = nil }
         guard status.canEdit, status.httpSettingsInvalid != true else {
             // Hide credentials without losing an edit while the helper or Teams recovers.
-            if status.server != .unavailable && attemptedPort == nil {
+            if status.server != .unavailable && !pendingStart {
                 interruptedPortEdit = nil
             } else if previous.server == .inactive, setupWasAvailable,
                       portText != String(attemptedPort ?? previous.httpPort ?? Installation.port) {
@@ -64,8 +69,6 @@ final class ClientSetup: ObservableObject {
         }
         defer { interruptedPortEdit = nil }
         if status.server == .inactive && !setupWasAvailable {
-            // A confirmed reset clears the attempt and restores the installation's port.
-            if previous.httpSettingsInvalid == true && attemptedPort == nil { interruptedPortEdit = nil }
             // A reopened panel only knows the last failed attempt from the model.
             portText = interruptedPortEdit ?? String(attemptedPort ?? status.httpPort ?? Installation.port)
             return

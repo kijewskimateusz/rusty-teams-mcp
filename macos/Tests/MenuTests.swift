@@ -1609,7 +1609,8 @@ extension MenuTests {
                 case "menu-verify": state = verified
                 case "menu-http":
                     precondition(startRequested, "Late recovery started HTTP without the owner")
-                    state = running
+                    precondition(args.last == "41136", "Retry lost the port edited after the timeout")
+                    state = running.replacingOccurrences(of: "41134", with: "41136")
                 default: preconditionFailure("Unexpected recovery command")
                 }
                 return Data()
@@ -1634,6 +1635,15 @@ extension MenuTests {
             await model.refresh()
             precondition(model.current.startOnLaunch == true && model.current.server == .inactive)
             precondition(panel.startButton?.enabled == true && panel.startButton?.title == "Retry")
+            panel.setup.portText = "41136"
+            let ready = model.current
+            state = lateReply ? saved : #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+            await model.refresh()
+            let interrupted = model.current
+            panel.statusChanged(from: ready, to: interrupted)
+            state = verified
+            await model.refresh()
+            panel.statusChanged(from: interrupted, to: model.current)
             startRequested = true
             await model.performAction(.http, port: panel.setup.port)
             precondition(model.current.isReady)
@@ -1792,6 +1802,51 @@ extension MenuTests {
         precondition(model.current.isReady && panel.startButton == nil && !panel.showsCancelStart)
     }
 
+    @MainActor static func testResetAfterPortEdit(verified: String, lostStatus: Bool) async {
+        let damaged = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+        let reset = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
+        var recoveryStatus = damaged
+        let recovery = MenuModel { args, _ in
+            if args == ["menu-reset-http", "--confirm"] {
+                recoveryStatus = lostStatus ? "unavailable" : reset
+                return Data()
+            }
+            if args == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
+            precondition(args == ["menu-status"])
+            return Data(recoveryStatus.utf8)
+        }
+        await recovery.restoreOnLaunch()
+        await recovery.performAction(.http, port: expectedPort)
+        recovery.confirmingReset = true
+        recovery.confirmingReset = false
+        await recovery.performAction(.resetHTTP)
+        precondition(recoveryStatus == damaged && recovery.current.httpSettingsInvalid == true)
+        recoveryStatus = verified
+        await recovery.refresh()
+        await recovery.performAction(.http, port: 41135)
+        let beforeDamage = recovery.current
+        let editing = Panel(model: recovery, setup: ClientSetup(model: recovery),
+                            permissions: PermissionPage(), review: MessageReviewPage()) {}
+        editing.setup.portText = "41136"
+        recoveryStatus = damaged
+        await recovery.refresh()
+        let beforeReset = recovery.current
+        editing.statusChanged(from: beforeDamage, to: beforeReset)
+        recovery.confirmingReset = true
+        await recovery.performAction(.resetHTTP)
+        editing.statusChanged(from: beforeReset, to: recovery.current)
+        if lostStatus {
+            let unavailable = recovery.current
+            precondition(unavailable.server == .unavailable)
+            recoveryStatus = reset
+            await recovery.refresh()
+            editing.statusChanged(from: unavailable, to: recovery.current)
+        }
+        precondition(editing.setup.port == expectedPort, "A reset must discard the interrupted edit")
+        precondition(recovery.current.httpSettingsInvalid != true && recovery.current.canEdit && recovery.current.server == .inactive)
+        precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
+    }
+
     @MainActor static func testLaunchAndRecovery() async {
         let saved = #"{"server":"inactive","state":"unverified","http_port":41134,"start_on_launch":true}"#
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
@@ -1868,40 +1923,8 @@ extension MenuTests {
         precondition(attempts == ["41134", "41135"] && conflict.urlChanged)
         precondition(conflict.current.isReady && conflict.startup == nil && conflict.attemptedPort == nil)
 
-        let damaged = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
-        var recoveryStatus = damaged
-        let recovery = MenuModel { args, _ in
-            if args == ["menu-reset-http", "--confirm"] {
-                recoveryStatus = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
-                return Data()
-            }
-            if args == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
-            precondition(args == ["menu-status"])
-            return Data(recoveryStatus.utf8)
-        }
-        await recovery.restoreOnLaunch()
-        await recovery.performAction(.http, port: expectedPort)
-        recovery.confirmingReset = true
-        recovery.confirmingReset = false
-        await recovery.performAction(.resetHTTP)
-        precondition(recoveryStatus == damaged && recovery.current.httpSettingsInvalid == true)
-        recoveryStatus = verified
-        await recovery.refresh()
-        await recovery.performAction(.http, port: 41135)
-        let beforeDamage = recovery.current
-        let editing = Panel(model: recovery, setup: ClientSetup(model: recovery),
-                            permissions: PermissionPage(), review: MessageReviewPage()) {}
-        editing.setup.portText = "41136"
-        recoveryStatus = damaged
-        await recovery.refresh()
-        let beforeReset = recovery.current
-        editing.statusChanged(from: beforeDamage, to: beforeReset)
-        recovery.confirmingReset = true
-        await recovery.performAction(.resetHTTP)
-        editing.statusChanged(from: beforeReset, to: recovery.current)
-        precondition(editing.setup.port == expectedPort, "A reset must discard the interrupted edit")
-        precondition(recovery.current.httpSettingsInvalid != true && recovery.current.canEdit && recovery.current.server == .inactive)
-        precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
+        await testResetAfterPortEdit(verified: verified, lostStatus: false)
+        await testResetAfterPortEdit(verified: verified, lostStatus: true)
 
         var check: CheckedContinuation<Void, Never>?
         var cancelled = false
