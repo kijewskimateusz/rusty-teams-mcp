@@ -38,6 +38,7 @@ struct SessionStatus: Decodable, Equatable {
     var ownerOnly: Bool?
     var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
     var isReady: Bool { server == .active && canEdit }
+    var needsStartup: Bool { server == .inactive && startOnLaunch == true && httpSettingsInvalid != true }
 
     static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
@@ -174,6 +175,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var cancellingStart = false
     @Published var confirmingReset = false
     private var wasRunning = false
+    private var awaitingLaunchStatus = false
     private let request: ([String], Data?) async throws -> Data
 
     init(request: @escaping ([String], Data?) async throws -> Data) {
@@ -192,8 +194,8 @@ final class MenuModel: ObservableObject {
         await refresh()
         // Retry only the local probe. A later panel refresh must never start HTTP.
         if current.server == .unavailable { await refresh() }
-        guard current.server == .inactive, current.startOnLaunch == true,
-              current.httpSettingsInvalid != true, !stopping else { return }
+        awaitingLaunchStatus = current.server == .unavailable
+        guard current.needsStartup, !stopping else { return }
         startup = .waiting
         if current.canEdit {
             await startIfRequested()
@@ -256,6 +258,11 @@ final class MenuModel: ObservableObject {
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping else { return }
         if snapshot.server != .unavailable {
+            if awaitingLaunchStatus {
+                // A late status can restore controls, but only an owner action may continue startup.
+                awaitingLaunchStatus = false
+                if snapshot.needsStartup { startup = snapshot.canEdit ? .failed : .waiting }
+            }
             if startup == .cancelFailed {
                 if snapshot.startOnLaunch != true { startup = nil }
             } else if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {

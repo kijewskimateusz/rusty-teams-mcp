@@ -42,7 +42,9 @@ access limits and the behavior of each tool.
   read, send and any additional action grants.
 - [Write Approvals](crates/teams-mcp/README.md#review-a-write) supports every
   action. The verified owner may explicitly skip review for all permitted
-  writes. Upgrades keep grants and restore individual review.
+  writes. Upgrades preserve grants and the owner's global review setting.
+  [Legacy profiles](crates/teams-mcp/README.md#upgrading-permissions) without
+  that setting require individual review.
 - Revocation ends dependent work before dispatch. Unrelated requests retain
   their deadlines. Expanding access applies to new requests.
 

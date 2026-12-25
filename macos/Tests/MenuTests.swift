@@ -1449,6 +1449,24 @@ extension MenuTests {
             }
         }
 
+        // If both launch probes fail, a later refresh can offer recovery but cannot start HTTP.
+        let recoveryCases: [(String, MenuModel.Startup?)] = [
+            (saved, .waiting), (verified, .failed), (#"{"server":"inactive","state":"unverified"}"#, nil),
+            (running, nil)
+        ]
+        for (recovered, expected) in recoveryCases {
+            var state = #"{"server":"unavailable"}"#
+            let delayed = MenuModel { arguments, _ in
+                precondition(arguments == ["menu-status"])
+                return Data(state.utf8)
+            }
+            await delayed.restoreOnLaunch()
+            state = recovered
+            await delayed.prepareForDisplay()
+            await delayed.refresh()
+            precondition(delayed.startup == expected)
+        }
+
         // A lost status reply does not undo a successful lifecycle command.
         for action in [Action.stop, .remove, .http] {
             var state = action == .http ? verified : running

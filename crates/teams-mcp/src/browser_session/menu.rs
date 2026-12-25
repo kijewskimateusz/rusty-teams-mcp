@@ -231,16 +231,20 @@ async fn check_immediate_scopes(manager: &Manager, clients: &[&rmcp::Peer<rmcp::
     }
 }
 
+fn transport(port: u16, secret: &str) -> StreamableHttpClientTransport<Client> {
+    StreamableHttpClientTransport::with_client(
+        client(),
+        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+            .auth_header(secret.to_owned()),
+    )
+}
+
 pub(super) async fn connect(
     port: u16,
     secret: &str,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
     ClientConfig::default()
-        .serve(StreamableHttpClientTransport::with_client(
-            client(),
-            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-                .auth_header(secret.to_owned()),
-        ))
+        .serve(transport(port, secret))
         .await
         .unwrap()
 }
@@ -710,15 +714,11 @@ async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change
     .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (other_tx, mut other_rx) = tokio::sync::mpsc::unbounded_channel();
-    let transport = || {
-        StreamableHttpClientTransport::with_client(
-            client(),
-            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-                .auth_header(secret.clone()),
-        )
-    };
-    let mut peer = Observer(tx).serve(transport()).await.unwrap();
-    let mut other = Observer(other_tx).serve(transport()).await.unwrap();
+    let mut peer = Observer(tx).serve(transport(port, &secret)).await.unwrap();
+    let mut other = Observer(other_tx)
+        .serve(transport(port, &secret))
+        .await
+        .unwrap();
     let chats = Access::Selected([CHAT.to_owned()].into());
     change(
         &manager,
