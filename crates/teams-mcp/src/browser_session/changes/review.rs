@@ -1,0 +1,546 @@
+use super::client::{call, connect};
+use super::*;
+use crate::control::owner_request;
+use crate::profile::WriteDecision;
+
+async fn queue(server: &Manager) -> Vec<Value> {
+    owner_request(&server.profile, &OwnerCommand::ReviewQueue)
+        .await
+        .unwrap()
+}
+
+async fn preview(server: &Manager, id: &str) -> Option<Value> {
+    owner_request(&server.profile, &OwnerCommand::Preview(id.into()))
+        .await
+        .unwrap()
+}
+
+fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
+    OwnerCommand::RecordDecision(WriteDecision {
+        operation_id: ticket["operation_id"].as_str().unwrap().into(),
+        proof: ticket["proof"].as_str().unwrap().into(),
+        approve,
+    })
+}
+
+#[tokio::test]
+async fn owner_can_choose_a_later_request_while_teams_is_busy() {
+    decide_middle_request(true).await;
+}
+
+#[tokio::test]
+async fn declining_the_middle_request_leaves_both_neighbors_pending_and_sends_nothing() {
+    decide_middle_request(false).await;
+}
+
+async fn decide_middle_request(approve: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let listener = tokio::spawn(crate::control::serve(server.clone(), None));
+    let first_client = connect(&server).await;
+    let second_client = connect(&server).await;
+    let mut ids = Vec::new();
+    for (client, key) in [
+        (&first_client, "a"),
+        (&second_client, "b"),
+        (&first_client, "c"),
+    ] {
+        let pending = call(
+            client,
+            "write_message",
+            json!({
+                "conversation_id":CHAT,"text":"Similar text\nprivate tail","idempotency_key":key
+            }),
+        )
+        .await;
+        ids.push(pending["operation_id"].as_str().unwrap().to_owned());
+    }
+    let rows = queue(&server).await;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["operation_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(rows[1]["context"], "Similar text");
+    assert_eq!(rows[1]["title"], "Synthetic group");
+    for secret in ["proof", "private tail", "recipients", "account"] {
+        assert!(!json!(rows).to_string().contains(secret));
+    }
+    let middle_preview = preview(&server, &ids[1]).await.unwrap();
+    assert_eq!(middle_preview["operation_id"], ids[1]);
+    if !approve {
+        let response: Value = owner_request(&server.profile, &decision(&middle_preview, false))
+            .await
+            .unwrap();
+        assert_eq!(response["operation_id"], ids[1]);
+        assert_eq!(response["state"], "rejected");
+        assert_eq!(queue(&server).await, vec![rows[0].clone(), rows[2].clone()]);
+        assert!(preview(&server, &ids[1]).await.is_none());
+        assert!(fake.sent().is_empty());
+        listener.abort();
+        return;
+    }
+    let gate = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_send = Some(gate.clone());
+    let approve = decision(&middle_preview, true);
+    let response: Value = owner_request(&server.profile, &approve).await.unwrap();
+    assert_eq!(response["operation_id"], ids[1]);
+    assert_eq!(response["state"], "queued");
+    fake.until(|script| script.hold_send.is_none()).await;
+    assert!(preview(&server, &ids[1]).await.is_none());
+    assert_eq!(
+        owner_request::<Value>(&server.profile, &approve).await,
+        Err(Failure::ReviewExpired)
+    );
+    let remaining = queue(&server).await;
+    assert_eq!(remaining, vec![rows[0].clone(), rows[2].clone()]);
+    let last_preview = preview(&server, &ids[2]).await.unwrap();
+    let rejected: Value = owner_request(&server.profile, &decision(&last_preview, false))
+        .await
+        .unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(queue(&server).await, vec![rows[0].clone()]);
+    gate.notify_one();
+    let sent = call(
+        &second_client,
+        "get_operation",
+        json!({"operation_id":ids[1],"wait_seconds":2}),
+    )
+    .await;
+    assert_eq!(sent["state"], "succeeded");
+    assert_eq!(fake.sent().len(), 1);
+    listener.abort();
+}
+
+#[tokio::test]
+async fn renaming_a_chat_does_not_invalidate_a_reaction_to_the_same_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[React], false).await;
+    manager
+        .submit(Intent::AddReaction(input(json!({
+            "conversation_id":CHAT, "message_id":"m1", "emoji":"👍", "idempotency_key":"reaction"
+        }))))
+        .await
+        .unwrap();
+    let preview = manager.review().unwrap().unwrap();
+    assert_eq!(preview["recipient"]["name"], "Synthetic group");
+    fake.service(|service| service.untitled_chat_type = Some("Chat"));
+    let result = decide(&manager, &preview, true).await.unwrap();
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["message_id"], "m1");
+    assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn renaming_a_chat_keeps_the_reviewed_read_horizon() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[ReadState], false).await;
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    let preview = manager.review().unwrap().unwrap();
+    assert_eq!(preview["recipient"]["name"], "Synthetic group");
+    fake.service(|service| service.untitled_chat_type = Some("Chat"));
+    let result = decide(&manager, &preview, true).await.unwrap();
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn review_lists_the_time_of_the_latest_message_for_read_and_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[ReadState], false).await;
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    manager
+        .submit(Intent::MarkUnread(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"unread"
+        }))))
+        .await
+        .unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["last_message_at"], "2026-03-01T10:00:00Z");
+    }
+}
+
+#[tokio::test]
+async fn automatic_read_horizon_skips_the_member_lookup_for_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    fake.service(|service| service.untitled_chat_type = Some("Chat"));
+    grant(&manager, Some(CHAT), &[ReadState], true).await;
+    let result = manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"automatic"
+        }))))
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(fake.sent().len(), 1);
+    assert!(
+        !fake
+            .0
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|url| url.contains("/api/csa/"))
+    );
+}
+
+#[tokio::test]
+async fn turning_review_back_on_during_submission_identifies_the_untitled_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    fake.service(|service| service.untitled_chat_type = Some("Chat"));
+    grant(&manager, Some(CHAT), &[ReadState], true).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let submitter = manager.clone();
+    let pending = tokio::spawn(async move {
+        submitter
+            .submit(Intent::MarkRead(input(json!({
+                "conversation_id":CHAT, "idempotency_key":"interrupted"
+            }))))
+            .await
+    });
+    fake.until(|script| script.hold_identity.is_none()).await;
+    skip(&manager, false);
+    hold.notify_one();
+    assert_eq!(pending.await.unwrap().unwrap()["state"], "pending_review");
+    let row = manager.review_queue().unwrap().pop().unwrap();
+    assert!(row["title"].as_str().unwrap().contains(CHAT));
+    let preview = manager.review().unwrap().unwrap();
+    assert_eq!(preview["recipient"]["name"], row["title"]);
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn personal_actions_name_untitled_chats_without_binding_their_roster() {
+    check_personal_review("OneToOneChat", "person").await;
+    check_personal_review("Chat", "group").await;
+}
+
+async fn check_personal_review(thread: &'static str, kind: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    fake.service(|service| {
+        service.untitled_chat_type = Some(thread);
+        service.messages.insert("100".into(), raw("100", "Saved"));
+    });
+    grant(&manager, Some(CHAT), &[Save, ReadState], false).await;
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    manager
+        .submit(Intent::SaveMessage(input(json!({
+            "target":{"conversation_id":CHAT, "message_id":"100"}, "idempotency_key":"save"
+        }))))
+        .await
+        .unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let item = manager
+            .preview(row["operation_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(row["kind"], kind);
+        assert_eq!(row["title"], "Alex");
+        assert_eq!(item["recipient"], json!({"kind":kind,"name":"Alex"}));
+        assert!(item["target"]["destination"].get("recipients").is_none());
+    }
+    let read = manager.review().unwrap().unwrap();
+    fake.service(|service| service.extra_member = true);
+    assert_eq!(
+        decide(&manager, &read, true).await.unwrap()["state"],
+        "succeeded"
+    );
+}
+
+#[tokio::test]
+async fn activity_review_distinguishes_mentions_without_exposing_them_in_operation_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    super::super::activity::grant(&manager, crate::profile::ActivityAccess::Scoped).await;
+    grant(&manager, Some(CHAT), &[Notification], false).await;
+    for (id, actor, excerpt) in [("notice", "Sam", "Ready?"), ("second", "Ari", "Lunch?")] {
+        let operation = manager
+            .submit(Intent::MarkNotificationRead(input(json!({
+                "conversation_id":CHAT, "notification_id":id, "idempotency_key":id
+            }))))
+            .await
+            .unwrap();
+        let row = manager.review_queue().unwrap().pop().unwrap();
+        assert_eq!(row["title"], actor);
+        assert_eq!(row["context"], excerpt);
+        let id = operation["operation_id"].as_str().unwrap();
+        let item = manager.preview(id).unwrap().unwrap();
+        assert_eq!(item["recipient"]["name"], actor);
+        assert_eq!(item["activity"]["excerpt"], excerpt);
+        assert!(item["activity"]["time"].is_string());
+        let status = manager.operation(id).await.unwrap().to_string();
+        assert!(!status.contains(actor) && !status.contains(excerpt));
+    }
+}
+
+#[tokio::test]
+async fn identical_messages_to_unnamed_direct_chats_show_distinct_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    edit(
+        &manager,
+        crate::PermissionChange {
+            chats: Some(Access::Selected([CHAT.into(), OTHER.into()].into())),
+            ..Default::default()
+        },
+    );
+    for (chat, peer) in [(CHAT, "user-b"), (OTHER, "user-c")] {
+        grant(&manager, Some(chat), &[Send], false).await;
+        fake.answer(
+            "/conversations/",
+            json!({
+                "id":chat, "threadProperties":{"productThreadType":"OneToOneChat"}
+            }),
+        );
+        fake.answer(
+            "/api/csa/",
+            json!({"id":chat,"members":[
+                {"mri":"8:orgid:user-a","displayName":"Sample User"},
+                {"mri":format!("8:orgid:{peer}"),"displayName":null}
+            ]}),
+        );
+        manager
+            .submit(Intent::WriteMessage(input(json!({
+                "conversation_id":chat,"text":"Same message","idempotency_key":peer
+            }))))
+            .await
+            .unwrap();
+    }
+    fake.done();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, peer) in rows.iter().zip(["user-b", "user-c"]) {
+        assert_eq!(row["title"], peer);
+        let preview = manager
+            .preview(row["operation_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview["recipient"], json!({"kind":"person","name":peer}));
+    }
+}
+
+#[tokio::test]
+async fn personal_review_uses_the_unnamed_peer_without_binding_the_roster() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    grant(&manager, Some(CHAT), &[ReadState], false).await;
+    fake.answer(
+        "/conversations/",
+        json!({
+            "id":CHAT, "threadProperties":{"productThreadType":"OneToOneChat"},
+            "lastMessage":{"id":"m1","originalarrivaltime":"2026-03-01T10:00:00Z"}
+        }),
+    );
+    fake.answer(
+        "/api/csa/",
+        json!({"id":CHAT,"members":[
+            {"mri":"8:orgid:user-a","displayName":"Sample User"},
+            {"mri":"8:orgid:user-b","displayName":null}
+        ]}),
+    );
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    fake.done();
+    let row = manager.review_queue().unwrap().pop().unwrap();
+    assert_eq!(row["title"], "user-b");
+    let preview = manager.review().unwrap().unwrap();
+    assert_eq!(preview["recipient"]["name"], "user-b");
+    assert!(preview["target"]["destination"].get("recipients").is_none());
+}
+
+#[tokio::test]
+async fn changed_one_to_one_recipient_never_sends_even_with_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    fake.service(|service| service.untitled_chat_type = Some("OneToOneChat"));
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    manager.submit(write("direct", "Private")).await.unwrap();
+    let preview = manager.review().unwrap().unwrap();
+    assert_eq!(preview["recipient"], json!({"kind":"person","name":"Alex"}));
+    fake.service(|service| service.changed_peer = true);
+    assert_eq!(
+        decide(&manager, &preview, true).await,
+        Err(Failure::TargetChanged)
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn send_to_a_group_after_a_membership_change_but_keep_explicit_mentions_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    manager.submit(write("b", "hello")).await.unwrap();
+    let ticket = manager.review().unwrap().unwrap();
+    fake.service(|service| service.extra_member = true);
+    assert_eq!(
+        decide(&manager, &ticket, true).await.unwrap()["state"],
+        "succeeded"
+    );
+    manager
+        .submit(Intent::WriteMessage(input(json!({
+            "conversation_id":CHAT,"idempotency_key":"personal","text":"Hello @Alex",
+            "mentions":[{"name":"Alex","user_id":"user-c"}]
+        }))))
+        .await
+        .unwrap();
+    let mentioned = manager.review().unwrap().unwrap();
+    fake.service(|service| service.extra_member = false);
+    assert_eq!(
+        decide(&manager, &mentioned, true).await,
+        Err(Failure::AccessDenied)
+    );
+    assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn reply_quotes_current_original_and_requires_the_same_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], false).await;
+    manager.submit(reply("c", "m1")).await.unwrap();
+    let ticket = manager.review().unwrap().unwrap();
+    fake.service(|service| service.messages.get_mut("m1").unwrap()["content"] = json!("Friday"));
+    assert_eq!(
+        decide(&manager, &ticket, true).await.unwrap()["state"],
+        "succeeded"
+    );
+    let requests = fake.sent();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["method"], "POST");
+    let url = requests[0]["url"].as_str().unwrap();
+    assert!(
+        percent_encoding::percent_decode_str(url)
+            .decode_utf8()
+            .unwrap()
+            .ends_with(&format!("/conversations/{CHAT}/messages"))
+    );
+    let html = requests[0]["body"]["content"].as_str().unwrap();
+    let (quote, reply_text) = html.split_once("</blockquote>").unwrap();
+    assert!(quote.starts_with("<blockquote ") && quote.contains("itemid=\"m1\""));
+    assert!(quote.contains("<p itemprop=\"preview\">Friday</p>"));
+    assert_eq!(reply_text, "replying");
+    fake.service(|service| service.messages.get_mut("m1").unwrap()["content"] = json!("Monday"));
+    manager
+        .operation(ticket["operation_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    manager.submit(reply("missing", "m1")).await.unwrap();
+    let another = manager.review().unwrap().unwrap();
+    fake.service(|service| {
+        service.messages.remove("m1");
+    });
+    assert_eq!(
+        decide(&manager, &another, true).await,
+        Err(Failure::NotFound)
+    );
+    assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send, React], false).await;
+    let first = manager
+        .submit(write("first", "Same message"))
+        .await
+        .unwrap();
+    let reaction = manager
+        .submit(Intent::AddReaction(input(json!({
+            "conversation_id":CHAT, "message_id":"m1", "emoji":"👍", "idempotency_key":"second"
+        }))))
+        .await
+        .unwrap();
+    let third = manager
+        .submit(write("third", "Same message"))
+        .await
+        .unwrap();
+    let selected = first["operation_id"].as_str().unwrap();
+    let stale = manager.preview(selected).unwrap().unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(first["created_at"], third["created_at"]);
+    assert_eq!(rows[0]["operation_id"], first["operation_id"]);
+    assert_eq!(rows[1]["operation_id"], reaction["operation_id"]);
+    assert_eq!(rows[2]["operation_id"], third["operation_id"]);
+    assert_eq!(rows[1]["title"], "Synthetic group");
+    assert_eq!(rows[1]["kind"], "group");
+    assert_eq!(rows[1]["tool"], "add_reaction");
+    assert!(rows[1]["context"].as_str().unwrap().contains("👍"));
+    tokio::time::advance(Duration::from_secs(301)).await;
+    assert!(manager.preview(selected).unwrap().is_none());
+    let OwnerCommand::RecordDecision(input) = decision(&stale, true) else {
+        unreachable!()
+    };
+    assert_eq!(manager.acknowledge(&input), Err(Failure::ReviewExpired));
+    assert_eq!(manager.review_queue().unwrap(), vec![rows[1].clone()]);
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn channel_post_keeps_its_address_when_membership_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHANNEL), &[Send], false).await;
+    manager.submit(Intent::PostToChannel(input(json!({
+        "conversation_id":CHANNEL, "subject":"Tests", "text":"Ready", "idempotency_key":"channel"
+    })))).await.unwrap();
+    let ticket = manager.review().unwrap().unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows[0]["kind"], "channel");
+    assert_eq!(rows[0]["context"], "Tests");
+    fake.service(|service| service.scheduled.solo = true);
+    let response = decide(&manager, &ticket, true).await.unwrap();
+    assert_eq!(response["state"], "succeeded");
+    assert_eq!(response["conversation_id"], CHANNEL);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["body"]["subject"], "Tests");
+}

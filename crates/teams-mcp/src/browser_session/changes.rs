@@ -4,6 +4,7 @@ mod client;
 mod collections;
 mod journal;
 mod operation_wait;
+mod review;
 mod scheduled;
 mod sending;
 mod session_loss;
@@ -27,10 +28,12 @@ pub(super) struct Service {
     downloads: usize,
     delayed_edit: bool,
     extra_member: bool,
+    changed_peer: bool,
     lose_reply: bool,
     hide_delivery: bool,
     reject_write: Option<u16>,
     existing_direct: bool,
+    untitled_chat_type: Option<&'static str>,
     read_notice: bool,
 }
 
@@ -138,9 +141,14 @@ impl Service {
             return response(200, json!({"base64":png(),"contentType":"image/png"}));
         }
         if url.contains("/api/csa/") && path.ends_with(CHAT) {
+            let peer = if self.changed_peer {
+                "8:orgid:user-c"
+            } else {
+                "8:orgid:user-b"
+            };
             let mut rows = vec![
                 json!({"mri":"8:orgid:user-a","displayName":"Sample User"}),
-                json!({"mri":"8:orgid:user-b","displayName":"Alex"}),
+                json!({"mri":peer,"displayName":"Alex"}),
             ];
             if self.extra_member {
                 rows.push(json!({"mri":"8:orgid:user-c","displayName":"Alex"}));
@@ -182,9 +190,16 @@ impl Service {
             return response(200, json!({"properties":{}}));
         }
         if path.contains("48:notifications/messages/") {
+            let id = path.rsplit('/').next().unwrap();
+            let (actor, preview) = if id == "second" {
+                ("Ari", "Lunch?")
+            } else {
+                ("Sam", "Ready?")
+            };
             return response(
                 200,
-                json!({"id":"notice","version":"200","properties":{"isread":self.read_notice,"activity":{
+                json!({"id":id,"version":"200","properties":{"isread":self.read_notice,"activity":{
+                "sourceUserImDisplayName":actor,"messagePreview":preview,
                 "activityType":"mentionInChat","sourceThreadId":CHAT,"sourceMessageId":"m1","activityTimestamp":"200"}}}),
             );
         }
@@ -228,9 +243,14 @@ impl Service {
             return response(200, json!({"messages":rows}));
         }
         if path.ends_with(CHAT) {
+            let thread = if let Some(kind) = self.untitled_chat_type {
+                json!({"productThreadType":kind})
+            } else {
+                json!({"productThreadType":"Chat","topic":"Synthetic group"})
+            };
             return response(
                 200,
-                json!({"id":CHAT,"threadProperties":{"productThreadType":"Chat","topic":"Synthetic group"},
+                json!({"id":CHAT,"threadProperties":thread,
                 "lastMessage":{"id":"m1","originalarrivaltime":"2026-03-01T10:00:00Z"}}),
             );
         }
@@ -404,7 +424,7 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
 }
 
 #[tokio::test]
-async fn rejection_revocation_and_changed_recipients_never_send() {
+async fn rejection_and_revocation_never_send() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
@@ -414,20 +434,6 @@ async fn rejection_revocation_and_changed_recipients_never_send() {
     assert_eq!(
         decide(&manager, &first, false).await.unwrap()["state"],
         "rejected"
-    );
-    manager.submit(write("b", "hello")).await.unwrap();
-    let second = manager.review().unwrap().unwrap();
-    fake.service(|s| s.extra_member = true);
-    assert_eq!(
-        decide(&manager, &second, true).await,
-        Err(Failure::TargetChanged)
-    );
-    manager.submit(reply("c", "m1")).await.unwrap();
-    let third = manager.review().unwrap().unwrap();
-    fake.service(|s| s.messages.get_mut("m1").unwrap()["content"] = json!("changed"));
-    assert_eq!(
-        decide(&manager, &third, true).await,
-        Err(Failure::TargetChanged)
     );
     manager.submit(write("d", "hello")).await.unwrap();
     let fourth = manager.review().unwrap().unwrap();

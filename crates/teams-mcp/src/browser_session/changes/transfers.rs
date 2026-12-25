@@ -288,6 +288,24 @@ async fn translation_uses_the_exact_channel_reply_and_on_demand_mode() {
 }
 
 #[tokio::test]
+async fn forward_with_an_empty_comment_shows_the_source_excerpt_in_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHANNEL), &[Send, Permission::Forward], false).await;
+    let Intent::ForwardMessages(mut request) = forward("blank", CHAT, CHANNEL, &["m1"], None)
+    else {
+        unreachable!()
+    };
+    request.comment = Some(String::new());
+    manager
+        .submit(Intent::ForwardMessages(request))
+        .await
+        .unwrap();
+    assert_eq!(manager.review_queue().unwrap()[0]["context"], "Before");
+}
+
+#[tokio::test]
 async fn forward_needs_both_scopes_and_binds_message_versions_and_recipients() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -617,6 +635,17 @@ async fn file_review_binds_name_and_digest_then_shares_only_with_actual_chat_mem
         Err(Failure::TargetChanged)
     );
     assert!(fake.sent().is_empty());
+    manager.submit(upload("renamed", CHAT)).await.unwrap();
+    let renamed = manager.review().unwrap().unwrap();
+    assert_eq!(
+        renamed["target"]["destination"]["file"]["name"],
+        "test 1.txt"
+    );
+    assert_eq!(manager.review_queue().unwrap()[0]["context"], "test 1.txt");
+    assert_eq!(
+        decide(&manager, &renamed, false).await.unwrap()["state"],
+        "rejected"
+    );
     fake.service(|s| s.transfers.name_taken = false);
     manager.submit(upload("roster", CHAT)).await.unwrap();
     let ticket = manager.review().unwrap().unwrap();

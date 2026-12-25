@@ -322,6 +322,15 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
     assert_eq!(receipt.unwrap()["state"], "succeeded");
     let reaction = review().await.unwrap().unwrap();
     assert_eq!(reaction["request"]["tool"], "add_reaction");
+    let selected = OwnerCommand::Preview(reaction["operation_id"].as_str().unwrap().into());
+    let latest = owner_request::<Vec<Value>>(profile, &OwnerCommand::ReviewQueue)
+        .await
+        .unwrap();
+    assert_eq!(latest.len(), 1);
+    assert_eq!(
+        owner_request::<Value>(profile, &selected).await.unwrap(),
+        reaction
+    );
     // Losing the session revokes the outstanding reaction, even after recovery.
     fake.0
         .lock()
@@ -333,6 +342,17 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
     assert!(locked.get("verified").is_none());
     assert!(locked.get("pending_messages").is_none());
     assert!(review().await.is_err());
+    for command in [
+        OwnerCommand::ReviewQueue,
+        selected,
+        OwnerCommand::RecordDecision(crate::profile::WriteDecision {
+            operation_id: reaction["operation_id"].as_str().unwrap().into(),
+            proof: reaction["proof"].as_str().unwrap().into(),
+            approve: true,
+        }),
+    ] {
+        assert!(owner_request::<Value>(profile, &command).await.is_err());
+    }
     assert!(
         owner_request::<Value>(profile, &approval(&reaction))
             .await

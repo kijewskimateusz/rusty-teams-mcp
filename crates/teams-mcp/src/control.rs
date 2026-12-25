@@ -250,6 +250,11 @@ async fn respond(
             };
             return send(&mut stream, &result).await;
         }
+        OwnerCommand::ReviewQueue => return send(&mut stream, &manager.review_queue()).await,
+        OwnerCommand::Preview(id) => return send(&mut stream, &manager.preview(&id)).await,
+        OwnerCommand::RecordDecision(decision) => {
+            return send(&mut stream, &manager.acknowledge(&decision)).await;
+        }
         OwnerCommand::Review => return send(&mut stream, &manager.review()).await,
         OwnerCommand::Decision(decision) => {
             let answer = manager
@@ -446,23 +451,25 @@ pub async fn menu_permissions(directory: bool) -> Result<serde_json::Value> {
     serde_json::to_value(crate::permissions(change).await?).map_err(|_| Failure::InvalidRequest)
 }
 
-pub async fn menu_review(decide: bool) -> Result<serde_json::Value> {
-    use serde_json::{Value, json};
+pub async fn menu_review(command: MenuReview) -> Result<serde_json::Value> {
     pipe(std::io::stdout())?;
     let profile = Profile::existing()?.ok_or(Failure::OwnerUnavailable)?;
-    if !decide {
-        return timeout(
-            Duration::from_secs(5),
-            owner_request(&profile, &OwnerCommand::Review),
-        )
+    let request = match command {
+        MenuReview::List => OwnerCommand::ReviewQueue,
+        MenuReview::Preview => OwnerCommand::Preview(menu_input(1024)?),
+        MenuReview::Decision => OwnerCommand::RecordDecision(menu_input::<WriteDecision>(1024)?),
+    };
+    match timeout(Duration::from_secs(5), owner_request(&profile, &request))
         .await
-        .map_err(|_| Failure::OwnerUnavailable)?;
+        .map_err(|_| Failure::OwnerUnavailable)?
+    {
+        Err(Failure::ReviewExpired) => Ok(serde_json::json!({"state":"expired"})),
+        result => result,
     }
-    let input: WriteDecision = menu_input(1024)?;
-    match owner_request::<Value>(&profile, &OwnerCommand::Decision(input)).await {
-        Ok(receipt) => Ok(json!({"state": receipt["state"]})),
-        Err(Failure::ReviewExpired) => Ok(json!({"state":"expired"})),
-        Err(Failure::TargetChanged | Failure::VersionConflict) => Ok(json!({"state":"changed"})),
-        Err(error) => Err(error),
-    }
+}
+
+pub enum MenuReview {
+    List,
+    Preview,
+    Decision,
 }

@@ -170,6 +170,8 @@ final class MenuModel: ObservableObject {
 
     @Published var browser = "chrome"
     @Published var confirmingRemoval = false
+    // The popover is recreated on every opening. Keep no proposal data here.
+    @Published var hasUnconfirmedDecision = false
     var refreshing: Bool { refreshTask != nil }
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
@@ -299,18 +301,29 @@ final class MenuModel: ObservableObject {
         return try JSONDecoder().decode(ConversationBatch.self, from: data)
     }
 
-    func reviewMessage() async throws -> MessagePreview? {
+    private func reviewData(_ id: String? = nil) async throws -> Data {
         guard canReview else { throw CocoaError(.fileReadUnknown) }
         busy = .review
         defer { busy = nil }
         await refreshTask?.value
         guard !stopping, current.isReady else { throw CocoaError(.fileReadUnknown) }
-        let data: Data
-        do { data = try await request([Action.review.rawValue], nil) }
-        catch { await loadStatus(); throw error }
-        let preview = try MessagePreview.decode(data)
-        if preview == nil { current.pendingMessages = nil }
-        return preview
+        do {
+            if let id { return try await request(["menu-preview"], JSONEncoder().encode(id)) }
+            return try await request([Action.review.rawValue], nil)
+        } catch {
+            await loadStatus()
+            throw error
+        }
+    }
+
+    func reviewQueue() async throws -> [ReviewSummary] {
+        let rows = try ReviewSummary.decode(await reviewData())
+        current.pendingMessages = rows.isEmpty ? nil : rows.count
+        return rows
+    }
+
+    func reviewMessage(_ id: String) async throws -> MessagePreview? {
+        try MessagePreview.decode(await reviewData(id))
     }
 
     var canReview: Bool {
@@ -329,7 +342,7 @@ final class MenuModel: ObservableObject {
         let data = try? await requestWhilePolling([Action.decision.rawValue], input)
         await loadStatus()
         guard let data else { throw CocoaError(.fileReadUnknown) }
-        return try JSONDecoder().decode(DecisionResult.self, from: data)
+        return try MessagePreview.decoder().decode(DecisionResult.self, from: data)
     }
 
     func token(regenerate: Bool) async throws -> String {

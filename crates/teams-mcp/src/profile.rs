@@ -78,6 +78,10 @@ pub enum OwnerCommand {
     Permissions(crate::PermissionChange),
     MenuDirectory(crate::manager::directory::DirectoryRequest),
     Login { browser: Option<BrowserChoice> },
+    ReviewQueue,
+    Preview(String),
+    RecordDecision(WriteDecision),
+    // Older menu helpers fetch the oldest proposal and wait for delivery.
     Review,
     Decision(WriteDecision),
     Logout,

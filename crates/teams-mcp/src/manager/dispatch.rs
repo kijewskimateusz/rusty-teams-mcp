@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::journal::{Record, State};
+use super::journal::{Proposal, Record, State};
 use super::{Local, Manager, SessionLoss, Stage};
 use crate::error::{CallError, CallReason, CallResult, Failure, Result};
 use crate::operations::{Intent, Scope, hash};
@@ -91,12 +91,48 @@ impl Manager {
         local.queue.review()
     }
 
+    pub fn review_queue(&self) -> Result<Vec<Value>> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        local.queue.summaries()
+    }
+
+    pub fn preview(&self, id: &str) -> Result<Option<Value>> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        local.queue.preview(id)
+    }
+
+    fn record_decision(
+        &self,
+        id: &str,
+        proof: &str,
+        approve: bool,
+    ) -> Result<(Record, SessionLoss)> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        Ok((local.queue.decide(id, proof, approve)?, local.loss.clone()))
+    }
+
+    /// Hand off a durably queued write before replying to the private helper.
+    /// A disconnected helper cannot cancel the job or submit the same proof again.
+    pub fn acknowledge(
+        self: &Arc<Self>,
+        decision: &crate::profile::WriteDecision,
+    ) -> Result<Value> {
+        let (record, loss) =
+            self.record_decision(&decision.operation_id, &decision.proof, decision.approve)?;
+        let acknowledgement =
+            serde_json::json!({"state": record.state, "operation_id":record.operation_id});
+        if record.state == State::Queued {
+            let manager = self.clone();
+            tokio::spawn(async move { manager.execute_job(record, loss).await });
+        }
+        Ok(acknowledgement)
+    }
+
     pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {
-        let (record, loss) = {
-            let mut local = self.local.lock().unwrap();
-            local.verified_owner()?;
-            (local.queue.decide(id, proof, approve)?, local.loss.clone())
-        };
+        let (record, loss) = self.record_decision(id, proof, approve)?;
         self.process(record, loss).await.map_err(|error| error.code)
     }
 
@@ -126,12 +162,12 @@ impl Manager {
             return Err(CallError::lost(Failure::WriteNotStarted));
         }
         self.local.lock().unwrap().check(&generation)?;
-        {
+        let automatic = {
             let settings = access.lock().unwrap();
             scope
                 .authorize(&settings)
-                .map_err(|code| submission_error(code, &scope, &settings))?;
-        }
+                .map_err(|code| submission_error(code, &scope, &settings))?
+        };
         let mut stage = Stage::Verification;
         let mut reason = None;
         let mut check_submission = |local: &Local| {
@@ -160,10 +196,22 @@ impl Manager {
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
+            let review_names = if automatic {
+                Default::default()
+            } else {
+                reader.review_names(&prepared.snapshot).await?
+            };
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &scope)?;
-            let snapshot = prepared.proposal(&account);
-            let size = snapshot.to_string().len();
+            let draft = prepared.draft_proof();
+            let proposal = Proposal {
+                target: prepared.proposal(&account),
+                review_names,
+                activity: prepared.activity,
+            };
+            let size = serde_json::to_vec(&proposal)
+                .map_err(|_| Failure::InvalidRequest)?
+                .len();
             if size + action.preview().to_string().len() > 480 * 1024 {
                 return Err(Failure::ResponseTooLarge);
             }
@@ -173,10 +221,10 @@ impl Manager {
             let item = local.queue.reserve(
                 &access.lock().unwrap(),
                 action,
-                snapshot,
+                proposal,
                 digest,
                 bytes + size,
-                prepared.draft_proof(),
+                draft,
             )?;
             Ok((item, true))
         };
@@ -278,7 +326,7 @@ impl Manager {
                 local.settings.clone(),
                 local.generation.clone(),
                 job.action.clone(),
-                job.snapshot.clone(),
+                job.proposal.target.clone(),
             )
         };
         let mut stage = Stage::Verification;
@@ -291,7 +339,7 @@ impl Manager {
             let prepared = reader.inspect(&action).await?;
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &item.scope)?;
-            if snapshot != prepared.proposal(&account) {
+            if !prepared.matches_proposal(&account, &item.scope, snapshot) {
                 return Err(Failure::TargetChanged);
             }
             let mut local = self.local.lock().unwrap();

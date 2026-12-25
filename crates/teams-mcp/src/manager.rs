@@ -794,6 +794,9 @@ impl Manager {
             | OwnerCommand::MenuDirectory(_)
             | OwnerCommand::HttpToken { .. }
             | OwnerCommand::Start { .. }
+            | OwnerCommand::ReviewQueue
+            | OwnerCommand::Preview(_)
+            | OwnerCommand::RecordDecision(_)
             | OwnerCommand::Review
             | OwnerCommand::Decision(_) => Err(Failure::OwnerUnavailable),
             OwnerCommand::Logout => {

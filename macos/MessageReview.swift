@@ -20,10 +20,26 @@ struct MessagePreview: Decodable {
             case alerts = "set_channel_notifications"
 
             var isMessage: Bool { self == .write || self == .post || self == .reply }
+
+            func readBoundary(_ date: Date?) -> String? {
+                guard let date else { return nil }
+                switch self {
+                case .read: return "Through \(date.formatted())"
+                case .unread: return "From \(date.formatted())"
+                default: return nil
+                }
+            }
         }
         let tool: Tool
         let text: String
-        let subject: String?
+        let subject, emoji, topic, comment, name, messageId: String?
+        enum NotificationLevel: String, Decodable {
+            case off, feed, bannerAndFeed = "banner_and_feed"
+        }
+        let level: NotificationLevel?
+        let includeReplies, requireSelfOnly: Bool?
+        let mentions: [Mention]?
+        struct Mention: Decodable { let name: String }
         let images: [Picture]?
     }
     struct Target: Decodable {
@@ -33,14 +49,37 @@ struct MessagePreview: Decodable {
     struct Destination: Decodable {
         let conversationId: String
         let recipients: [String: String?]
-        let chatType, topic, team, channel: String?
+        let file: File?
+        struct File: Decodable { let name: String }
+        let subject: String?
+        let preservedMentions: [Request.Mention]?
+        let createdAt: Date?
         let imagePreviews: [Thumbnail]?
+        let sender, excerpt, messageId, currentText, kind, existingChat: String?
+        let currentSendAt, sendAt, lastMessageAt: Date?
+        let source: Source?
+        struct Source: Decodable {
+            let messages: [Forwarded]
+            struct Forwarded: Decodable {
+                let sender, excerpt: String?
+                let files: [String]
+            }
+        }
 
-        func name(_ id: String) -> String {
-            let name = (recipients[id] ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return name.isEmpty ? id : name
+        var originalMessage: String? {
+            for case let text? in [excerpt, subject] {
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+            }
+            if let createdAt { return "Message from \(createdAt.formatted())" }
+            return sender == nil ? nil : "Original message"
         }
     }
+
+    struct Activity: Decodable {
+        let excerpt: String
+        let time: Date
+    }
+
     struct Thumbnail: Decodable {
         let image: CGImage
 
@@ -68,10 +107,11 @@ struct MessagePreview: Decodable {
     let operationId: String
     private let proof: String
     private(set) var details = ""
-    private(set) var newMembers: [String] = []
-    private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof }
+    let recipient: Recipient
+    let activity: Activity?
+    private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof, recipient, activity }
 
-    static func decode(_ data: Data) throws -> Self? {
+    static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .custom { input in
@@ -83,6 +123,11 @@ struct MessagePreview: Decodable {
             }
             return try Date(raw, strategy: .iso8601)
         }
+        return decoder
+    }
+
+    static func decode(_ data: Data) throws -> Self? {
+        let decoder = decoder()
         guard var envelope = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any],
               var target = envelope["target"] as? [String: Any],
               var destination = target["destination"] as? [String: Any],
@@ -112,11 +157,6 @@ struct MessagePreview: Decodable {
               (dest.imagePreviews?.count ?? 0) == (item.request.images?.count ?? 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        if tool == .create, let members = location["recipients"] as? [[String: Any]] {
-            item.newMembers = members.compactMap {
-                ($0["name"] as? String) ?? ($0["address"] as? String) ?? ($0["user_id"] as? String)
-            }
-        }
         // Keep literal string values quoted so user content cannot impersonate
         // a label. Include every field of the original request and target.
         func fields(_ object: [String: Any]) throws -> String {
@@ -130,7 +170,36 @@ struct MessagePreview: Decodable {
         reviewedTarget.removeValue(forKey: "destination")
         item.details = try fields(originalRequest) + "\n\nDestination\n" + fields(location)
             + "\n\nSigned in as\n" + fields(reviewedTarget)
+        if tool == .edit {
+            item.details = item.editSummary + "\n\n" + item.details
+        }
         return item
+    }
+
+    private var editSummary: String {
+        func quoted(_ value: String) -> String { literal(String(reflecting: value)) }
+        let destination = target.destination
+        let original = destination.subject ?? ""
+        var lines: [String] = []
+        if let subject = request.subject {
+            if subject.isEmpty {
+                lines.append(original.isEmpty ? "No subject" : "Remove subject " + quoted(original))
+            } else if original.isEmpty {
+                lines.append("Set subject to " + quoted(subject))
+            } else {
+                lines.append("Change subject from \(quoted(original)) to \(quoted(subject))")
+            }
+        } else if !original.isEmpty {
+            lines.append("Keep subject " + quoted(original))
+        }
+        let mentions = request.mentions ?? destination.preservedMentions ?? []
+        if !mentions.isEmpty {
+            let label = request.mentions == nil ? "Keep mentions " : "Mentions after edit "
+            lines.append(label + mentions.map { quoted("@" + $0.name) }.joined(separator: ", "))
+        } else {
+            lines.append(request.mentions == nil ? "No mentions" : "Remove all mentions (names stay as plain text)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     func decision(approve: Bool) throws -> Data {
@@ -139,14 +208,14 @@ struct MessagePreview: Decodable {
         ])
     }
 
-    struct Recipient: Equatable {
-        enum Kind: String {
-            case person = "Person", group = "Group", channel = "Channel"
+    struct Recipient: Equatable, Decodable {
+        enum Kind: String, Decodable {
+            case person, group, channel
 
-            var icon: String {
+            func icon(filled: Bool) -> String {
                 switch self {
-                case .person: return "person.fill"
-                case .group: return "person.2.fill"
+                case .person: return filled ? "person.fill" : "person"
+                case .group: return filled ? "person.2.fill" : "person.2"
                 case .channel: return "number"
                 }
             }
@@ -155,120 +224,199 @@ struct MessagePreview: Decodable {
         let name: String
     }
 
-    var recipient: Recipient {
-        let dest = target.destination
-        if !newMembers.isEmpty {
-            return Recipient(kind: newMembers.count == 1 ? .person : .group, name: newMembers.joined(separator: ", "))
-        }
-        if dest.conversationId.isEmpty { return Recipient(kind: .person, name: "Teams account") }
-        if let channel = dest.channel {
-            let names = [dest.team, channel.isEmpty ? dest.conversationId : channel].compactMap { $0 }
-                .filter { !$0.isEmpty }
-            return Recipient(kind: .channel, name: names.joined(separator: " › "))
-        }
-        if dest.conversationId == "48:notes" {
-            return Recipient(kind: .person, name: "Notes to self")
-        }
-        let others = dest.recipients.keys.filter { $0 != target.account.userId }.sorted()
-        let topic = dest.topic?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if others.count == 1 && (dest.chatType == "oneOnOne" || (dest.chatType == nil && topic.isEmpty)) {
-            return Recipient(kind: .person, name: dest.name(others[0]))
-        }
-        if !topic.isEmpty { return Recipient(kind: .group, name: topic) }
-        let members = others.prefix(3).map(dest.name).joined(separator: ", ")
-        let suffix = others.count > 3 ? " +\(others.count - 3)" : ""
-        return Recipient(kind: .group, name: others.isEmpty ? dest.conversationId : members + suffix)
-    }
+    var fileName: String? { target.destination.file?.name ?? request.name }
 
     var message: AttributedString {
+        if request.messageId == nil, let boundary = request.tool.readBoundary(target.destination.lastMessageAt) {
+            return AttributedString(boundary)
+        }
+        if request.tool == .alerts, let level = request.level {
+            if level == .off { return AttributedString("Off") }
+            let delivery = level == .feed ? "Activity feed" : "Banner and feed"
+            let replies = request.includeReplies == true ? "Include replies" : "Exclude replies"
+            return AttributedString(delivery + " · " + replies)
+        }
         var text = AttributedString()
         if let subject = request.subject, !subject.isEmpty {
             text = AttributedString(literal(subject))
             text.font = .system(size: 13, weight: .semibold)
             if !request.text.isEmpty { text += AttributedString("\n") }
         }
-        text += AttributedString(literal(request.text, multiline: true))
+        text += AttributedString(literal(request.comment ?? request.text, multiline: true))
         return text
     }
 }
 
-struct DecisionResult: Decodable {
-    enum State: String, Decodable {
-        case succeeded, rejected, expired, changed, failed, unknown
+struct ReviewSummary: Decodable, Identifiable {
+    var id: String { operationId }
+    let operationId, title: String
+    private let excerpt: String
+    private let lastMessageAt: Date?
+    var context: String { tool.readBoundary(lastMessageAt) ?? excerpt }
+    let tool: MessagePreview.Request.Tool
+    let reply: Bool
+    let kind: MessagePreview.Recipient.Kind
+    let expires: Date
 
-        var explanation: String {
-            switch self {
-            case .succeeded: return "Change accepted."
-            case .rejected: return "Change declined."
-            case .expired: return "This request expired or was already handled. Check Teams before retrying."
-            case .changed: return "The conversation or original message changed. Nothing was sent."
-            case .failed: return "Teams could not apply this change."
-            case .unknown: return "Delivery is uncertain. Check Teams before trying to send again."
-            }
-        }
+    private enum CodingKeys: String, CodingKey {
+        case operationId, title, tool, reply, kind, expires, lastMessageAt
+        case excerpt = "context"
     }
+
+    static func decode(_ data: Data) throws -> [Self] {
+        let rows = try MessagePreview.decoder().decode([Self].self, from: data)
+        guard Set(rows.map(\.id)).count == rows.count, rows.allSatisfy({ !$0.id.isEmpty }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return rows
+    }
+}
+
+struct DecisionResult: Decodable {
+    enum State: String, Decodable { case queued, rejected, expired }
     let state: State
+    let operationId: String?
 }
 
 @MainActor
 final class MessageReviewPage: ObservableObject {
     @Published private(set) var open = false
+    @Published private(set) var rows: [ReviewSummary] = []
     @Published private(set) var preview: MessagePreview?
     @Published private(set) var outcome = ""
     @Published var expanded = false
     @Published var showDetails = false
+    private var refreshPending = false
 
-    func close() {
-        open = false
+    static let unavailable = "This request is no longer available."
+
+    private func collapse() {
         preview = nil
         expanded = false
         showDetails = false
+    }
+
+    func close() {
+        open = false
+        refreshPending = false
+        rows = []
+        collapse()
         outcome = ""
     }
 
     func lock(during action: Action?) {
-        // Drop the preview and proof on lock. A receipt contains no account data.
-        guard preview != nil else { return }
+        guard open else { return }
         close()
         if action == .decision {
             open = true
-            outcome = "Waiting for a result…"
+            outcome = "Waiting for confirmation…"
         }
     }
 
     func load(_ model: MenuModel) async {
-        guard model.canReview, preview == nil else { return }
-        do {
-            preview = try await model.reviewMessage()
-            showDetails = preview?.request.tool.isMessage == false
-            outcome = preview == nil ? "No changes waiting for approval." : ""
-        } catch {
-            outcome = "Couldn’t load the request. Refresh the server status and try again."
-        }
+        guard model.canReview else { return }
+        collapse()
         open = true
+        await refresh(model)
+        if let first = rows.first { await select(first.id, model: model) }
+    }
+
+    // Only an explicit entry into Write Approvals can automatically open a row.
+    func refresh(_ model: MenuModel) async {
+        guard open else { return }
+        // The expiry timer can fire while the helper is fetching a preview or list.
+        if model.busy == .review {
+            refreshPending = true
+            return
+        }
+        guard model.canReview else { return }
+        do {
+            var latest: [ReviewSummary]
+            repeat {
+                refreshPending = false
+                latest = try await model.reviewQueue()
+                guard open, model.current.isReady else { return }
+            } while refreshPending
+            rows = latest
+            if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
+                collapse()
+                outcome = Self.unavailable
+            } else if outcome != Self.unavailable {
+                outcome = ""
+            }
+        } catch {
+            rows = []
+            collapse()
+            outcome = "Couldn’t load the queue. Refresh to try again."
+        }
+    }
+
+    func select(_ id: String, model: MenuModel) async {
+        guard open, model.canReview, let row = rows.first(where: { $0.id == id }) else { return }
+        let wasOpen = preview?.operationId == id
+        collapse()
+        outcome = ""
+        guard !wasOpen else { return }
+        do {
+            let selected = try await model.reviewMessage(id)
+            guard open, model.current.isReady else { return }
+            if let selected, selected.operationId == id, selected.request.tool == row.tool {
+                preview = selected
+            } else {
+                rows.removeAll { $0.id == id }
+                outcome = Self.unavailable
+                // A new request may have replaced this one without changing the count.
+                refreshPending = true
+            }
+        } catch {
+            outcome = "Couldn’t load the request. Refresh to try again."
+        }
+        if refreshPending {
+            let notice = outcome
+            await refresh(model)
+            if open && outcome.isEmpty { outcome = notice }
+        }
     }
 
     func decide(_ message: MessagePreview, approve: Bool, model: MenuModel) async {
-        guard model.canReview, preview?.operationId == message.operationId else { return }
+        guard open, model.canReview, preview?.operationId == message.operationId else { return }
+        let receipt: DecisionResult
         do {
-            let receipt = try await model.decide(message, approve: approve)
-            outcome = receipt.state.explanation
+            receipt = try await model.decide(message, approve: approve)
+            guard receipt.state == .expired ||
+                    (receipt.operationId == message.operationId && receipt.state == (approve ? .queued : .rejected)) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
         } catch HelperError.decisionNotSubmitted {
+            collapse()
+            if !model.current.isReady { rows = [] }
             outcome = "Decision not submitted. Review the request again."
+            return
         } catch {
-            outcome = approve ? DecisionResult.State.unknown.explanation :
-                "Couldn’t confirm your decision. Check the pending requests again."
+            // A count change or a lost helper response cannot acknowledge this ID.
+            collapse()
+            rows = []
+            model.hasUnconfirmedDecision = true
+            outcome = "Refresh to see pending requests."
+            return
         }
-        // Never replace a reviewed message under the user's pointer.
-        preview = nil
-        expanded = false
-        showDetails = false
+        collapse()
+        rows.removeAll { $0.id == message.operationId }
+        outcome = ""
+        if !model.current.isReady {
+            rows = []
+        } else if !rows.isEmpty || (model.current.pendingMessages ?? 0) > 0 {
+            // A remaining row can expire and be replaced during the decision.
+            // A matching count cannot tell us which IDs are still waiting.
+            await refresh(model)
+        }
+        if open && receipt.state == .expired && outcome.isEmpty { outcome = Self.unavailable }
     }
 }
 
 /// Display untrusted names and Markdown literally. Make directional overrides
 /// and control characters visible without collapsing the message's paragraphs.
-private func literal(_ text: String, multiline: Bool = false) -> String {
+func literal(_ text: String, multiline: Bool = false) -> String {
     var output = ""
     for scalar in text.unicodeScalars {
         if multiline && scalar == "\n" {
@@ -281,119 +429,4 @@ private func literal(_ text: String, multiline: Bool = false) -> String {
         }
     }
     return output
-}
-
-extension Panel {
-    var approvalsButton: some View {
-        menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
-                 count: model.current.pendingMessages) {
-            await review.load(model)
-        }
-        .disabled(!model.canReview)
-        .help("Review all pending Teams changes")
-    }
-
-    var reviewPage: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if let item = review.preview {
-                HStack {
-                    Button("Back") { review.close() }.buttonStyle(.link)
-                    Spacer()
-                    Text(item.request.tool.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
-                        .font(.headline)
-                }
-                let recipient = item.recipient
-                let name = literal(recipient.name)
-                Label {
-                    Text(verbatim: name)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: recipient.kind.icon).foregroundStyle(.secondary)
-                }
-                .font(.system(size: 14, weight: .semibold))
-                .padding(.horizontal, 4)
-                .accessibilityLabel(recipient.kind.rawValue + ", " + name)
-                .help(name)
-                let message = item.message
-                if !message.characters.isEmpty || item.request.images?.isEmpty == false {
-                    card {
-                        if !message.characters.isEmpty { messageText(message) }
-                        if let images = item.target.destination.imagePreviews, !images.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(images.indices, id: \.self) { i in
-                                    Image(images[i].image, scale: 1, label: Text("Image \(i + 1), first frame"))
-                                        .resizable().scaledToFit()
-                                        .frame(maxWidth: 96, maxHeight: 72)
-                                }
-                            }
-                        }
-                    }
-                    .id(item.operationId)
-                }
-                DisclosureGroup("Request and destination", isExpanded: $review.showDetails) {
-                    ScrollView {
-                        Text(verbatim: item.details).font(.system(size: 11, design: .monospaced))
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(height: 154)
-                }
-                Text("Review before \(item.expires.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Decline", role: .destructive) {
-                        Task { await review.decide(item, approve: false, model: model) }
-                    }
-                    Button("Approve") {
-                        Task { await review.decide(item, approve: true, model: model) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .help("Approve this exact change")
-                }
-                .disabled(!model.canReview)
-            } else {
-                card {
-                    Text(review.outcome).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer()
-                        Button(model.current.pendingMessages == nil ? "Check Again" : "Next Request") {
-                            Task { await review.load(model) }
-                        }
-                        .disabled(!model.canReview)
-                        Button("Done") { review.close() }
-                    }
-                }
-            }
-        }
-        .font(.system(size: 13))
-        .disabled(model.busy != nil)
-        .onExitCommand { if model.busy == nil { review.close() } }
-    }
-
-    @ViewBuilder private func messageText(_ message: AttributedString) -> some View {
-        let body = Text(message).lineSpacing(2)
-        let full = body.fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if review.expanded {
-            ViewThatFits(in: .vertical) {
-                full
-                ScrollView { full }.frame(height: 280)
-            }
-            .frame(maxHeight: 280)
-            Button("Show less") { review.expanded = false }
-                .buttonStyle(.link)
-        } else {
-            // Let SwiftUI measure the wrapped text before the popover opens.
-            ViewThatFits(in: .vertical) {
-                full
-                VStack(alignment: .leading, spacing: 4) {
-                    body.lineLimit(3)
-                    Button("Show more") { review.expanded = true }
-                        .buttonStyle(.link)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 76)
-        }
-    }
 }
