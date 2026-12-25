@@ -4,6 +4,7 @@ mod client;
 mod collections;
 mod journal;
 mod operation_wait;
+mod review;
 mod scheduled;
 mod sending;
 mod session_loss;
@@ -404,7 +405,7 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
 }
 
 #[tokio::test]
-async fn rejection_revocation_and_changed_recipients_never_send() {
+async fn rejection_and_revocation_never_send() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
@@ -414,20 +415,6 @@ async fn rejection_revocation_and_changed_recipients_never_send() {
     assert_eq!(
         decide(&manager, &first, false).await.unwrap()["state"],
         "rejected"
-    );
-    manager.submit(write("b", "hello")).await.unwrap();
-    let second = manager.review().unwrap().unwrap();
-    fake.service(|s| s.extra_member = true);
-    assert_eq!(
-        decide(&manager, &second, true).await,
-        Err(Failure::TargetChanged)
-    );
-    manager.submit(reply("c", "m1")).await.unwrap();
-    let third = manager.review().unwrap().unwrap();
-    fake.service(|s| s.messages.get_mut("m1").unwrap()["content"] = json!("changed"));
-    assert_eq!(
-        decide(&manager, &third, true).await,
-        Err(Failure::TargetChanged)
     );
     manager.submit(write("d", "hello")).await.unwrap();
     let fourth = manager.review().unwrap().unwrap();

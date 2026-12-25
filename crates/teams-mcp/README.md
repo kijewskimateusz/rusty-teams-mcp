@@ -596,19 +596,36 @@ will send a real note if you approve it on a live account.
 }
 ```
 
-For a message in `pending_review`, tell the user once that it is unsent,
-where to review it (`review_location`, **Teams MCP → Write Approvals**)
-and when it expires (`review_before`, converted to local time). The
-`next_action` is `wait_for_owner_approval`. Keep the MCP process running.
+For any write in `pending_review`, tell the user once which change is waiting,
+that it has yet to take effect, where to review it (`review_location`,
+**Teams MCP → Write Approvals**) and when it expires (`review_before`,
+converted to local time). The `next_action` is `wait_for_owner_approval`.
+Keep the MCP process running.
 
-Open **Write Approvals** in the menu. Inspect the oldest pending action,
-its content and destination. Approve once or decline. Closing the preview
-leaves it pending. Chat messages, channel posts and replies must start
-sending within **five minutes of creation**. Approval queues the message
-without extending this deadline. Other writes have up to ten minutes or
-an earlier scheduled deadline. A changed roster, target or version prevents
-dispatch. The server checks again just before writing. There can still be
-a race if Teams changes after that check.
+Open **Write Approvals** in the menu. The oldest request opens first.
+Requests stay in arrival order across clients. Select any row to expand
+it in place and collapse the previous preview. Inspect the action, target,
+content and deadline. **Details** shows technical fields. Closing a preview
+leaves the request pending.
+
+Once the server records your decision, that row disappears. Select the next
+request yourself, even if only one remains. You can do this while Teams
+processes an approved change. If the menu cannot confirm a decision, refresh
+the queue and have your assistant check the original operation ID.
+
+Chat messages, channel posts and replies must start sending within
+**five minutes of creation**. Approval queues the message without extending
+this deadline. Other writes have up to ten minutes or an earlier scheduled
+deadline.
+
+For an ordinary send, check the selected chat or channel, reply target,
+message, mentions and images. A new group or channel member may see it.
+The server checks the account, permissions, destination and mentions again
+before sending. For replies with a Teams quote, the server builds that quote
+from the original at send time. An edit can change the quote shown to
+recipients. The text you approved stays the same. A missing target or
+unavailable quote still prevents the send. Edits, deletions, restorations
+and file sharing keep their own checks.
 
 Use `get_operation` with `{"operation_id":"<returned ID>"}` to check the outcome.
 Reusing a key with identical arguments returns the existing operation. Different
@@ -622,7 +639,7 @@ the following call waits up to 30 seconds, including verification.
 {"operation_id":"00000000000040008000000000000017","wait_seconds":30}
 ```
 
-Repeat while the message is pending, queued or executing. An unchanged
+Repeat while the operation is pending, queued or executing. An unchanged
 result needs no reminder. If verification runs out of time, the tool
 returns `request_timeout` with a `reason` and no operation data.
 

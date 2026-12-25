@@ -33,6 +33,39 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// The queued intent holds the immutable authored content. For ordinary sends
+    /// only, separate live Teams context from the reviewed address (ADR 0081).
+    pub fn matches_proposal(
+        &self,
+        account: &super::Account,
+        scope: &Scope,
+        mut reviewed: Value,
+    ) -> bool {
+        let mut current = self.proposal(account);
+        if scope.permission == crate::policy::Permission::Send {
+            for proposal in [&mut reviewed, &mut current] {
+                let Some(dest) = proposal["destination"].as_object_mut() else {
+                    return false;
+                };
+                // inspect() still resolves the destination and checks each explicit mention.
+                if scope.conversation_id.as_deref().is_some_and(valid_channel)
+                    || matches!(
+                        dest.get("chat_type").and_then(Value::as_str),
+                        Some("group" | "meeting")
+                    )
+                {
+                    dest.remove("recipients");
+                }
+                if scope.message_id.is_some() {
+                    for field in ["version", "subject", "excerpt"] {
+                        dest.remove(field);
+                    }
+                }
+            }
+        }
+        reviewed == current
+    }
+
     pub fn proposal(&self, account: &super::Account) -> Value {
         json!({
             "account":account.identity,
@@ -194,9 +227,15 @@ impl Reader<'_> {
         Ok(members)
     }
 
-    async fn horizon(&self, id: &str) -> Result<(ReadHorizon, Option<String>)> {
+    async fn horizon(
+        &self,
+        id: &str,
+        destination: &mut Value,
+    ) -> Result<(ReadHorizon, Option<String>)> {
         if id != "48:notes" {
             let (raw, state) = self.state(id).await?;
+            destination["topic"] = raw["threadProperties"]["topic"].clone();
+            destination["chat_type"] = json!(teams_core::native::chat_type(&raw));
             let latest = chatsvc::id_text(&raw["lastMessage"]["id"]).filter(|id| valid_id(id));
             return Ok((state.read, latest));
         }
@@ -259,15 +298,10 @@ impl Reader<'_> {
             p.snapshot["team_id"] = json!(addr.team.id);
             p.snapshot["team"] = json!(addr.team.display_name);
             p.snapshot["channel"] = json!(addr.channel.display_name);
-        } else if id != "48:notes"
-            && (scope.message_id.is_none() || scope.permission == crate::policy::Permission::Send)
-            && !matches!(action, MarkRead(_) | MarkUnread(_))
-        {
+        } else if id != "48:notes" && !matches!(action, MarkRead(_) | MarkUnread(_)) {
             let (raw, state) = self.state(id).await?;
             p.snapshot["topic"] = raw["threadProperties"]["topic"].clone();
-            if scope.permission == crate::policy::Permission::Send {
-                p.snapshot["chat_type"] = json!(teams_core::native::chat_type(&raw));
-            }
+            p.snapshot["chat_type"] = json!(teams_core::native::chat_type(&raw));
             chat = Some(state);
         }
         if let SetChannelNotifications(input) = action {
@@ -354,7 +388,7 @@ impl Reader<'_> {
             }
         }
         if matches!(action, MarkRead(_) | MarkUnread(_)) {
-            let (read, latest) = self.horizon(id).await?;
+            let (read, latest) = self.horizon(id, &mut p.snapshot).await?;
             if read.last_message_at().is_none() && p.row.is_none() {
                 return Err(Failure::NotFound);
             }

@@ -58,6 +58,8 @@ enum Command {
     #[command(hide = true)]
     MenuReview,
     #[command(hide = true)]
+    MenuPreview,
+    #[command(hide = true)]
     MenuDecision,
 }
 
@@ -90,11 +92,14 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
             );
             return Ok(());
         }
-        Command::MenuReview | Command::MenuDecision => {
-            println!(
-                "{}",
-                teams_mcp::menu_review(matches!(command, Command::MenuDecision)).await?
-            );
+        Command::MenuReview | Command::MenuPreview | Command::MenuDecision => {
+            use teams_mcp::MenuReview;
+            let review = match command {
+                Command::MenuReview => MenuReview::List,
+                Command::MenuPreview => MenuReview::Preview,
+                _ => MenuReview::Decision,
+            };
+            println!("{}", teams_mcp::menu_review(review).await?);
             return Ok(());
         }
     };

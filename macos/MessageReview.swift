@@ -23,7 +23,10 @@ struct MessagePreview: Decodable {
         }
         let tool: Tool
         let text: String
-        let subject: String?
+        let subject, emoji, topic, comment, name, level: String?
+        let includeReplies, requireSelfOnly: Bool?
+        let mentions: [Mention]?
+        struct Mention: Decodable { let name: String }
         let images: [Picture]?
     }
     struct Target: Decodable {
@@ -35,6 +38,16 @@ struct MessagePreview: Decodable {
         let recipients: [String: String?]
         let chatType, topic, team, channel: String?
         let imagePreviews: [Thumbnail]?
+        let sender, excerpt, messageId, currentText, kind, existingChat: String?
+        let currentSendAt, sendAt, lastMessageAt: Date?
+        let source: Source?
+        struct Source: Decodable {
+            let messages: [Forwarded]
+            struct Forwarded: Decodable {
+                let sender, excerpt: String?
+                let files: [String]
+            }
+        }
 
         func name(_ id: String) -> String {
             let name = (recipients[id] ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -71,7 +84,7 @@ struct MessagePreview: Decodable {
     private(set) var newMembers: [String] = []
     private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof }
 
-    static func decode(_ data: Data) throws -> Self? {
+    static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .custom { input in
@@ -83,6 +96,11 @@ struct MessagePreview: Decodable {
             }
             return try Date(raw, strategy: .iso8601)
         }
+        return decoder
+    }
+
+    static func decode(_ data: Data) throws -> Self? {
+        let decoder = decoder()
         guard var envelope = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? [String: Any],
               var target = envelope["target"] as? [String: Any],
               var destination = target["destination"] as? [String: Any],
@@ -160,6 +178,7 @@ struct MessagePreview: Decodable {
         if !newMembers.isEmpty {
             return Recipient(kind: newMembers.count == 1 ? .person : .group, name: newMembers.joined(separator: ", "))
         }
+        if request.tool == .notification { return Recipient(kind: .person, name: "Activity") }
         if dest.conversationId.isEmpty { return Recipient(kind: .person, name: "Teams account") }
         if let channel = dest.channel {
             let names = [dest.team, channel.isEmpty ? dest.conversationId : channel].compactMap { $0 }
@@ -187,88 +206,146 @@ struct MessagePreview: Decodable {
             text.font = .system(size: 13, weight: .semibold)
             if !request.text.isEmpty { text += AttributedString("\n") }
         }
-        text += AttributedString(literal(request.text, multiline: true))
+        text += AttributedString(literal(request.comment ?? request.text, multiline: true))
         return text
     }
 }
 
-struct DecisionResult: Decodable {
-    enum State: String, Decodable {
-        case succeeded, rejected, expired, changed, failed, unknown
+struct ReviewSummary: Decodable, Identifiable {
+    var id: String { operationId }
+    let operationId, title, context: String
+    let tool: MessagePreview.Request.Tool
+    let reply: Bool
+    let kind: String
+    let expires: Date
 
-        var explanation: String {
-            switch self {
-            case .succeeded: return "Change accepted."
-            case .rejected: return "Change declined."
-            case .expired: return "This request expired or was already handled. Check Teams before retrying."
-            case .changed: return "The conversation or original message changed. Nothing was sent."
-            case .failed: return "Teams could not apply this change."
-            case .unknown: return "Delivery is uncertain. Check Teams before trying to send again."
-            }
+    static func decode(_ data: Data) throws -> [Self] {
+        let rows = try MessagePreview.decoder().decode([Self].self, from: data)
+        guard Set(rows.map(\.id)).count == rows.count, rows.allSatisfy({ !$0.id.isEmpty }) else {
+            throw CocoaError(.fileReadCorruptFile)
         }
+        return rows
     }
+}
+
+struct DecisionResult: Decodable {
+    enum State: String, Decodable { case queued, rejected, expired }
     let state: State
+    let operationId: String?
 }
 
 @MainActor
 final class MessageReviewPage: ObservableObject {
     @Published private(set) var open = false
+    @Published private(set) var rows: [ReviewSummary] = []
     @Published private(set) var preview: MessagePreview?
     @Published private(set) var outcome = ""
     @Published var expanded = false
     @Published var showDetails = false
 
-    func close() {
-        open = false
+    static let unavailable = "This request is no longer available."
+    static let unconfirmed = "Couldn’t confirm your decision. Refresh the queue before trying again."
+
+    private func collapse() {
         preview = nil
         expanded = false
         showDetails = false
+    }
+
+    func close() {
+        open = false
+        rows = []
+        collapse()
         outcome = ""
     }
 
     func lock(during action: Action?) {
-        // Drop the preview and proof on lock. A receipt contains no account data.
-        guard preview != nil else { return }
+        guard open else { return }
         close()
         if action == .decision {
             open = true
-            outcome = "Waiting for a result…"
+            outcome = "Waiting for confirmation…"
         }
     }
 
     func load(_ model: MenuModel) async {
-        guard model.canReview, preview == nil else { return }
-        do {
-            preview = try await model.reviewMessage()
-            showDetails = preview?.request.tool.isMessage == false
-            outcome = preview == nil ? "No changes waiting for approval." : ""
-        } catch {
-            outcome = "Couldn’t load the request. Refresh the server status and try again."
-        }
+        guard model.canReview else { return }
+        collapse()
         open = true
+        await refresh(model)
+        if let first = rows.first { await select(first.id, model: model) }
+    }
+
+    // Only an explicit entry into Write Approvals can automatically open a row.
+    func refresh(_ model: MenuModel) async {
+        guard open, model.canReview else { return }
+        do {
+            let latest = try await model.reviewQueue()
+            guard open, model.current.isReady else { return }
+            rows = latest
+            if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
+                collapse()
+                outcome = Self.unavailable
+            } else {
+                outcome = ""
+            }
+        } catch {
+            rows = []
+            collapse()
+            outcome = "Couldn’t load the queue. Refresh to try again."
+        }
+    }
+
+    func select(_ id: String, model: MenuModel) async {
+        guard open, model.canReview, let row = rows.first(where: { $0.id == id }) else { return }
+        let wasOpen = preview?.operationId == id
+        collapse()
+        outcome = ""
+        guard !wasOpen else { return }
+        do {
+            let selected = try await model.reviewMessage(id)
+            guard open, model.current.isReady else { return }
+            guard let selected, selected.operationId == id, selected.request.tool == row.tool else {
+                rows.removeAll { $0.id == id }
+                outcome = Self.unavailable
+                return
+            }
+            preview = selected
+        } catch {
+            outcome = "Couldn’t load the request. Refresh to try again."
+        }
     }
 
     func decide(_ message: MessagePreview, approve: Bool, model: MenuModel) async {
-        guard model.canReview, preview?.operationId == message.operationId else { return }
+        guard open, model.canReview, preview?.operationId == message.operationId else { return }
         do {
             let receipt = try await model.decide(message, approve: approve)
-            outcome = receipt.state.explanation
+            guard receipt.state == .expired ||
+                    (receipt.operationId == message.operationId && receipt.state == (approve ? .queued : .rejected)) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            rows.removeAll { $0.id == message.operationId }
+            outcome = receipt.state == .expired ? Self.unavailable : ""
         } catch HelperError.decisionNotSubmitted {
             outcome = "Decision not submitted. Review the request again."
         } catch {
-            outcome = approve ? DecisionResult.State.unknown.explanation :
-                "Couldn’t confirm your decision. Check the pending requests again."
+            // A count change or a lost helper response cannot acknowledge this ID.
+            rows = []
+            outcome = Self.unconfirmed
         }
-        // Never replace a reviewed message under the user's pointer.
-        preview = nil
-        expanded = false
-        showDetails = false
+        collapse()
+        if !model.current.isReady {
+            rows = []
+        } else if outcome.isEmpty, rows.count != (model.current.pendingMessages ?? 0) {
+            // A new arrival can replace the decided row without changing the status count.
+            await refresh(model)
+        }
     }
 }
 
 /// Display untrusted names and Markdown literally. Make directional overrides
 /// and control characters visible without collapsing the message's paragraphs.
-private func literal(_ text: String, multiline: Bool = false) -> String {
+func literal(_ text: String, multiline: Bool = false) -> String {
     var output = ""
     for scalar in text.unicodeScalars {
         if multiline && scalar == "\n" {
@@ -281,119 +358,4 @@ private func literal(_ text: String, multiline: Bool = false) -> String {
         }
     }
     return output
-}
-
-extension Panel {
-    var approvalsButton: some View {
-        menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
-                 count: model.current.pendingMessages) {
-            await review.load(model)
-        }
-        .disabled(!model.canReview)
-        .help("Review all pending Teams changes")
-    }
-
-    var reviewPage: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if let item = review.preview {
-                HStack {
-                    Button("Back") { review.close() }.buttonStyle(.link)
-                    Spacer()
-                    Text(item.request.tool.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
-                        .font(.headline)
-                }
-                let recipient = item.recipient
-                let name = literal(recipient.name)
-                Label {
-                    Text(verbatim: name)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: recipient.kind.icon).foregroundStyle(.secondary)
-                }
-                .font(.system(size: 14, weight: .semibold))
-                .padding(.horizontal, 4)
-                .accessibilityLabel(recipient.kind.rawValue + ", " + name)
-                .help(name)
-                let message = item.message
-                if !message.characters.isEmpty || item.request.images?.isEmpty == false {
-                    card {
-                        if !message.characters.isEmpty { messageText(message) }
-                        if let images = item.target.destination.imagePreviews, !images.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(images.indices, id: \.self) { i in
-                                    Image(images[i].image, scale: 1, label: Text("Image \(i + 1), first frame"))
-                                        .resizable().scaledToFit()
-                                        .frame(maxWidth: 96, maxHeight: 72)
-                                }
-                            }
-                        }
-                    }
-                    .id(item.operationId)
-                }
-                DisclosureGroup("Request and destination", isExpanded: $review.showDetails) {
-                    ScrollView {
-                        Text(verbatim: item.details).font(.system(size: 11, design: .monospaced))
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(height: 154)
-                }
-                Text("Review before \(item.expires.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Decline", role: .destructive) {
-                        Task { await review.decide(item, approve: false, model: model) }
-                    }
-                    Button("Approve") {
-                        Task { await review.decide(item, approve: true, model: model) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .help("Approve this exact change")
-                }
-                .disabled(!model.canReview)
-            } else {
-                card {
-                    Text(review.outcome).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer()
-                        Button(model.current.pendingMessages == nil ? "Check Again" : "Next Request") {
-                            Task { await review.load(model) }
-                        }
-                        .disabled(!model.canReview)
-                        Button("Done") { review.close() }
-                    }
-                }
-            }
-        }
-        .font(.system(size: 13))
-        .disabled(model.busy != nil)
-        .onExitCommand { if model.busy == nil { review.close() } }
-    }
-
-    @ViewBuilder private func messageText(_ message: AttributedString) -> some View {
-        let body = Text(message).lineSpacing(2)
-        let full = body.fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if review.expanded {
-            ViewThatFits(in: .vertical) {
-                full
-                ScrollView { full }.frame(height: 280)
-            }
-            .frame(maxHeight: 280)
-            Button("Show less") { review.expanded = false }
-                .buttonStyle(.link)
-        } else {
-            // Let SwiftUI measure the wrapped text before the popover opens.
-            ViewThatFits(in: .vertical) {
-                full
-                VStack(alignment: .leading, spacing: 4) {
-                    body.lineLimit(3)
-                    Button("Show more") { review.expanded = true }
-                        .buttonStyle(.link)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 76)
-        }
-    }
 }

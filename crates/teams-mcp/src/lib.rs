@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use mcp::Access;
 
-pub use control::{menu_permissions, menu_review, menu_token, status, stop};
+pub use control::{MenuReview, menu_permissions, menu_review, menu_token, status, stop};
 pub use error::Failure;
 
 use manager::Manager;

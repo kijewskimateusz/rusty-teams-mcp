@@ -91,12 +91,47 @@ impl Manager {
         local.queue.review()
     }
 
+    pub fn review_queue(&self) -> Result<Vec<Value>> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        local.queue.summaries()
+    }
+
+    pub fn preview(&self, id: &str) -> Result<Option<Value>> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        local.queue.preview(id)
+    }
+
+    fn record_decision(
+        &self,
+        id: &str,
+        proof: &str,
+        approve: bool,
+    ) -> Result<(Record, SessionLoss)> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        Ok((local.queue.decide(id, proof, approve)?, local.loss.clone()))
+    }
+
+    /// Hand off a durably queued write before replying to the private helper.
+    /// A disconnected helper cannot cancel the job or submit the same proof again.
+    pub fn acknowledge(
+        self: &Arc<Self>,
+        decision: &crate::profile::WriteDecision,
+    ) -> Result<Value> {
+        let (record, loss) =
+            self.record_decision(&decision.operation_id, &decision.proof, decision.approve)?;
+        let ack = serde_json::json!({"state": record.state, "operation_id":record.operation_id});
+        if record.state == State::Queued {
+            let manager = self.clone();
+            tokio::spawn(async move { manager.execute_job(record, loss).await });
+        }
+        Ok(ack)
+    }
+
     pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {
-        let (record, loss) = {
-            let mut local = self.local.lock().unwrap();
-            local.verified_owner()?;
-            (local.queue.decide(id, proof, approve)?, local.loss.clone())
-        };
+        let (record, loss) = self.record_decision(id, proof, approve)?;
         self.process(record, loss).await.map_err(|error| error.code)
     }
 
@@ -291,7 +326,7 @@ impl Manager {
             let prepared = reader.inspect(&action).await?;
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &item.scope)?;
-            if snapshot != prepared.proposal(&account) {
+            if !prepared.matches_proposal(&account, &item.scope, snapshot) {
                 return Err(Failure::TargetChanged);
             }
             let mut local = self.local.lock().unwrap();

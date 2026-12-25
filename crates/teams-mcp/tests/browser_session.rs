@@ -343,6 +343,7 @@ async fn all_commands_reject_legacy_profile_selection_before_touching_local_data
         "menu-permissions",
         "menu-directory",
         "menu-review",
+        "menu-preview",
         "menu-decision",
     ] {
         let help = cli(&root).args([action, "--help"]).output().await.unwrap();

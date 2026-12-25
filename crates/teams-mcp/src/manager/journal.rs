@@ -1,5 +1,7 @@
 //! One SQLite ledger for the local session. Only hashes, addresses, timestamps and
 //! receipts cross a restart. Text and image bytes live in the pending queue.
+mod review;
+
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -137,10 +139,8 @@ impl Record {
         }
         if self.state == State::PendingReview {
             data["review_before"] = json!(self.deadline);
-            if self.scope.permission == Permission::Send {
-                data["review_location"] = json!("Teams MCP → Write Approvals");
-                data["next_action"] = json!("wait_for_owner_approval");
-            }
+            data["review_location"] = json!("Teams MCP → Write Approvals");
+            data["next_action"] = json!("wait_for_owner_approval");
         }
         if self.state == State::Unknown {
             data["warning"] = json!("delivery_unknown_do_not_resend");
@@ -160,6 +160,7 @@ fn account(settings: &Settings) -> Result<String> {
 }
 
 pub struct Pending {
+    arrival: u64,
     pub action: Arc<Intent>,
     pub record: Record,
     pub snapshot: Value,
@@ -170,6 +171,7 @@ pub struct Pending {
 
 #[derive(Default)]
 pub struct Queue {
+    arrivals: u64,
     db: Option<Connection>,
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
@@ -396,9 +398,11 @@ impl Queue {
                 encode(&item)?
             ],
         )?;
+        self.arrivals += 1;
         self.pending.insert(
             item.operation_id.clone(),
             Pending {
+                arrival: self.arrivals,
                 action,
                 snapshot,
                 automatic,
@@ -440,27 +444,6 @@ impl Queue {
             .values()
             .filter(|p| p.record.state == State::PendingReview && p.record.deadline > now)
             .count()
-    }
-
-    pub fn review(&mut self) -> Result<Option<Value>> {
-        if self.pending.is_empty() {
-            return Ok(None);
-        }
-        self.expire()?;
-        let proposal = self
-            .pending
-            .values()
-            .filter(|p| p.record.state == State::PendingReview)
-            .min_by_key(|p| p.record.created_at);
-        Ok(proposal.map(|p| {
-            json!({
-                "operation_id":p.record.operation_id,
-                "proof":p.proof,
-                "expires":p.record.deadline,
-                "target":p.snapshot,
-                "request":p.action.preview(),
-            })
-        }))
     }
 
     pub fn decide(&mut self, id: &str, proof: &str, approve: bool) -> Result<Record> {

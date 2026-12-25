@@ -34,10 +34,11 @@ same terms apply in the macOS menu and the MCP tools.
 
 ### Writes and delivery
 
-- **Operation** — One requested write tracked by the server, from proposal through outcome. The server assigns an operation ID for checking its status.
-- **Proposal** — The specific action, target, recipients and content presented to the **owner** for review.
+- **Operation** — One requested change in Teams, tracked under a single operation ID from request through outcome. An operation can involve several steps.
+- **Proposal** — The action, destination and content presented to the **owner** for one decision, including any recipients the action explicitly names. A single **approval** covers all the steps shown together for that **operation**.
+- **Preview** — The details of one **proposal** that the **owner** inspects before approving or declining it. A summary in the **review queue** helps the owner choose which preview to open.
 - **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview leaves the **proposal** pending until a decision or expiry.
-- **Review queue** — All **proposals** awaiting the **owner**'s decision, regardless of which **MCP client** requested them. An approved **operation** leaves the queue even if delivery is still in progress.
+- **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
 - **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.
 - **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.

@@ -175,8 +175,15 @@ off sending preserves the file grant. Removing read access clears both.
 Activity, general alerts, saved messages, directory search and chat creation
 have separate controls.
 
-Open **Write Approvals** to inspect and decide each request once. Confirm
-**Skip individual approvals** only if you intend every client to make all
+Open [**Write Approvals**](crates/teams-mcp/README.md#review-a-write) to
+review pending changes from all clients. The oldest request opens first.
+Select any row to inspect the action, destination and local deadline.
+After you approve or decline, choose the next row while your assistant
+checks the outcome.
+
+<img src="macos/Tests/review-demo.png" alt="Write Approvals with a reply expanded between a group message and a channel post" width="336">
+
+Confirm **Skip individual approvals** only if you intend every client to make all
 current and future permitted changes without asking. This includes actions
 such as creating chats. The switch grants no access. [Upgrading](crates/teams-mcp/README.md#upgrading-permissions)
 keeps existing grants and restores individual approvals.

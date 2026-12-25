@@ -10,7 +10,7 @@ struct Panel: View {
     var body: some View {
         Group {
             if !model.current.canEdit { dashboard }
-            else if review.open { reviewPage }
+            else if review.open && model.current.isReady { reviewPage }
             else if let row = permissions.actionTarget, let picker = permissions.picker, let saved = permissions.original {
                 actionsPage(row, picker.directory, saved)
             }
@@ -30,7 +30,12 @@ struct Panel: View {
         setup.sync(from: previous, to: snapshot)
         if !snapshot.canEdit {
             permissions.lock()
+        }
+        if !snapshot.isReady {
             review.lock(during: model.busy)
+        } else if review.open, model.canReview, previous.pendingMessages != snapshot.pendingMessages,
+                  review.rows.count != (snapshot.pendingMessages ?? 0), review.outcome.isEmpty {
+            Task { await review.refresh(model) }
         }
     }
 

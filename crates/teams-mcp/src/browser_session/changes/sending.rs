@@ -1,4 +1,4 @@
-use super::client::{answer, call, connect, start_call};
+use super::client::{answer, call, connect, http_clients, start_call};
 use super::*;
 use crate::PermissionChange;
 
@@ -141,7 +141,7 @@ async fn submission_denial_depends_on_continuous_access_during_verification() {
 }
 
 #[tokio::test]
-async fn pending_messages_explain_where_and_when_to_review_once_submitted() {
+async fn pending_writes_explain_where_and_when_to_review_once_submitted() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
@@ -184,13 +184,8 @@ async fn pending_messages_explain_where_and_when_to_review_once_submitted() {
         );
         let preview = server.review().unwrap().unwrap();
         assert_eq!(preview["expires"], pending["review_before"]);
-        if message {
-            assert_eq!(pending["next_action"], "wait_for_owner_approval");
-            assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
-        } else {
-            assert!(pending.get("next_action").is_none());
-            assert!(pending.get("review_location").is_none());
-        }
+        assert_eq!(pending["next_action"], "wait_for_owner_approval");
+        assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
         assert!(!pending.to_string().contains("private body"));
         assert!(pending.get("proof").is_none());
         assert_eq!(call(&client, name, args).await, pending);
@@ -340,4 +335,33 @@ async fn read_tools_describe_sending_even_without_any_send_grants() {
     }
     let chat = call(&client, "get_conversation", json!({"conversation_id":CHAT})).await;
     assert_eq!(chat["sending_policy"], "blocked");
+}
+
+#[tokio::test]
+async fn http_pending_reaction_guides_both_clients_until_a_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[React], false).await;
+    let (a, b, http) = http_clients(&server).await;
+    let tools = a.list_all_tools().await.unwrap();
+    let tool = tools.iter().find(|t| t.name == "add_reaction").unwrap();
+    assert_eq!(
+        json!(tool.output_schema)["properties"]["next_action"]["const"],
+        "wait_for_owner_approval"
+    );
+    let args = json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"http-review"});
+    let pending = call(&a, "add_reaction", args.clone()).await;
+    assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
+    assert_eq!(pending["next_action"], "wait_for_owner_approval");
+    assert_eq!(call(&a, "add_reaction", args).await, pending);
+    let status = json!({"operation_id":pending["operation_id"]});
+    assert_eq!(call(&b, "get_operation", status.clone()).await, pending);
+    let preview = server.review().unwrap().unwrap();
+    decide(&server, &preview, false).await.unwrap();
+    let rejected = call(&a, "get_operation", status).await;
+    assert_eq!(rejected["state"], "rejected");
+    assert!(rejected.get("review_location").is_none());
+    assert!(fake.sent().is_empty());
+    http.abort();
 }

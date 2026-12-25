@@ -301,6 +301,97 @@ enum MenuTests {
         }
         """#.utf8)
 
+    static func summaries(_ requests: [Data]) throws -> Data {
+        let rows: [[String:Any]] = try requests.compactMap { data in
+            guard let item = try MessagePreview.decode(data) else { return nil }
+            return ["operation_id":item.operationId, "title":item.recipient.name,
+                    "kind":item.recipient.kind.rawValue.lowercased(), "tool":item.request.tool.rawValue,
+                    "reply":item.request.tool.isMessage && item.target.destination.messageId != nil,
+                    "context":item.request.subject ?? item.request.text,
+                    "expires":item.expires.ISO8601Format()]
+        }
+        return try JSONSerialization.data(withJSONObject: rows)
+    }
+
+    @MainActor static func testArrivalDuringDecision() async throws {
+        var items = try [groupPreview(), sampleMessage]
+        let model = MenuModel { args, input in
+            switch args {
+            case ["menu-status"]: return queued
+            case ["menu-review"]: return try summaries(items)
+            case ["menu-preview"]: return items[0]
+            case ["menu-decision"]:
+                items = try [sampleMessage, channelPreview()]
+                return Data(#"{"state":"queued","operation_id":"group"}"#.utf8)
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        await page.decide(page.preview!, approve: true, model: model)
+        precondition(page.rows.map(\.id) == ["proposal-1", "post"] && page.preview == nil)
+        await page.select("proposal-1", model: model)
+        items.removeLast()
+        await page.refresh(model)
+        precondition(page.preview?.operationId == "proposal-1")
+        items = try [groupPreview()]
+        await page.refresh(model)
+        precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
+    }
+
+    @MainActor static func testReviewQueue() async throws {
+        var items = try [groupPreview(), sampleMessage, channelPreview()]
+        var decisions: [String] = []
+        var missing = false
+        let model = MenuModel { args, input in
+            switch args {
+            case ["menu-status"]: return queued
+            case ["menu-review"]: return try summaries(items)
+            case ["menu-preview"]:
+                let id = try JSONDecoder().decode(String.self, from: input!)
+                if missing { return Data("null".utf8) }
+                return try items.first { try MessagePreview.decode($0)?.operationId == id }!
+            case ["menu-decision"]:
+                let decision = try JSONSerialization.jsonObject(with: input!) as! [String:Any]
+                let id = decision["operation_id"] as! String
+                decisions.append(id)
+                try items.removeAll { try MessagePreview.decode($0)?.operationId == id }
+                let state = (decision["approve"] as! Bool) ? "queued" : "rejected"
+                return try JSONSerialization.data(withJSONObject: ["state":state, "operation_id":id])
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let order = page.rows.map(\.operationId)
+        precondition(order.count == 3 && page.preview?.operationId == order[0])
+        let first = page.preview!
+        await page.select(order[1], model: model)
+        precondition(page.rows.map(\.operationId) == order && page.preview?.operationId == order[1])
+        precondition(!page.showDetails)
+        await page.decide(first, approve: true, model: model)
+        precondition(decisions.isEmpty)
+        let middle = page.preview!
+        await page.decide(middle, approve: true, model: model)
+        await page.decide(middle, approve: true, model: model)
+        precondition(page.rows.map(\.operationId) == [order[0],order[2]] && page.preview == nil)
+        await page.select(order[2], model: model)
+        await page.decide(page.preview!, approve: false, model: model)
+        precondition(decisions == [order[1],order[2]] && page.preview == nil && page.rows.count == 1)
+        page.close()
+        precondition(page.rows.isEmpty)
+        await page.load(model)
+        precondition(page.preview?.operationId == order[0])
+        await page.select(order[0], model: model)
+        missing = true
+        await page.select(order[0], model: model)
+        precondition(page.preview == nil && !page.outcome.isEmpty && decisions.count == 2)
+        page.lock(during: nil)
+        precondition(!page.open && page.rows.isEmpty)
+    }
+
     @MainActor static func testReviewDuringRefresh() async throws {
         var pending: CheckedContinuation<Data, Never>?
         var reply: Data? = queued
@@ -309,13 +400,14 @@ enum MenuTests {
             case ["menu-status"]:
                 if let reply { return reply }
                 return await withCheckedContinuation { pending = $0 }
-            case ["menu-review"]: return sampleMessage
+            case ["menu-review"]: return try summaries([sampleMessage])
+            case ["menu-preview"]: return sampleMessage
             case ["menu-decision"]:
                 let decision = try JSONSerialization.jsonObject(with: input!) as! [String: Any]
                 precondition(decision["operation_id"] as? String == "proposal-1")
                 precondition(decision["approve"] as? Bool == false, "A failed refresh must block approval")
                 reply = emptyQueue
-                return Data(#"{"state":"rejected"}"#.utf8)
+                return Data(#"{"operation_id":"proposal-1","state":"rejected"}"#.utf8)
             default: preconditionFailure("Unexpected helper")
             }
         }
@@ -338,7 +430,7 @@ enum MenuTests {
         }
         await page.decide(message, approve: false, model: model)
         await refresh.value
-        precondition(page.outcome == DecisionResult.State.rejected.explanation)
+        precondition(page.rows.isEmpty && page.outcome.isEmpty)
         precondition(model.current.pendingMessages == nil)
 
         reply = queued
@@ -357,13 +449,16 @@ enum MenuTests {
         precondition(page.open && page.outcome == "Decision not submitted. Review the request again.")
     }
 
-    @MainActor static func testCountDuringDelivery(interrupted: Bool) async {
+    @MainActor static func testCountDuringDecision(interrupted: Bool) async {
         var delivery: CheckedContinuation<Data, Never>?
         var status = onePendingRequest
         let model = MenuModel { arguments, _ in
             switch arguments {
             case ["menu-status"]: return status
-            case ["menu-review"]: return sampleMessage
+            case ["menu-review"]:
+                if status == queued { return try summaries([groupPreview(), channelPreview()]) }
+                return try summaries([sampleMessage])
+            case ["menu-preview"]: return status == queued ? try groupPreview() : sampleMessage
             case ["menu-decision"]: return await withCheckedContinuation { delivery = $0 }
             default: preconditionFailure("Unexpected helper")
             }
@@ -391,11 +486,13 @@ enum MenuTests {
             await refresh(queued)
         }
         status = queued
-        let result: DecisionResult.State = interrupted ? .unknown : .succeeded
-        delivery?.resume(returning: Data(#"{"state":"\#(result.rawValue)"}"#.utf8))
+        let reply = interrupted ? "{}" : #"{"state":"queued","operation_id":"proposal-1"}"#
+        delivery?.resume(returning: Data(reply.utf8))
         await approval.value
         precondition(model.current.pendingMessages == 2)
-        precondition(page.open && page.outcome == result.explanation, "The delivery result must stay visible")
+        precondition(page.open && page.preview == nil)
+        precondition(page.outcome == (interrupted ? MessageReviewPage.unconfirmed : ""))
+        precondition(page.rows.count == (interrupted ? 0 : 2))
         page.close()
         await page.load(model)
         precondition(page.preview != nil)
@@ -462,20 +559,22 @@ enum MenuTests {
     @MainActor static func testReview() async throws {
         var requests: [String] = []
         var preview = sampleMessage
-        var result = "succeeded"
+        var result = "queued"
         var decisions: [[String: Any]] = []
         let model = MenuModel { args, input in
             requests.append(args.joined(separator: " "))
             switch args {
-            case ["menu-status"]: return queued
+            case ["menu-status"]: return decisions.isEmpty ? queued : emptyQueue
             case ["menu-review"]:
                 precondition(input == nil)
+                return try summaries([preview])
+            case ["menu-preview"]:
                 return preview
             case ["menu-decision"]:
                 let decision = try JSONSerialization.jsonObject(with: input!) as! [String: Any]
                 decisions.append(decision)
                 if result.isEmpty { throw CocoaError(.fileReadUnknown) }
-                return try JSONSerialization.data(withJSONObject: ["state":result])
+                return try JSONSerialization.data(withJSONObject: ["state":result, "operation_id":decision["operation_id"]!])
             default: preconditionFailure("Unexpected helper")
             }
         }
@@ -499,10 +598,10 @@ enum MenuTests {
         await page.decide(first, approve: true, model: model)
         precondition(!page.expanded)
         await page.decide(first, approve: true, model: model)
-        precondition(requests == ["menu-status", "menu-review", "menu-review", "menu-decision", "menu-status"])
+        precondition(requests == ["menu-status", "menu-review", "menu-preview", "menu-review", "menu-preview", "menu-decision", "menu-status"])
         precondition(decisions.count == 1 && decisions[0]["proof"] as? String == "synthetic-proof")
         precondition(decisions[0]["operation_id"] as? String == "proposal-1" && decisions[0]["approve"] as? Bool == true)
-        precondition(page.preview == nil && page.outcome == DecisionResult.State.succeeded.explanation)
+        precondition(page.preview == nil && page.rows.isEmpty && page.outcome.isEmpty)
         result = "rejected"
         preview = Data(String(decoding: sampleMessage, as: UTF8.self)
             .replacingOccurrences(of: "proposal-1", with: "proposal-2")
@@ -513,17 +612,17 @@ enum MenuTests {
         precondition(page.preview?.operationId == "proposal-2" && decisions.count == 1)
         await page.decide(page.preview!, approve: false, model: model)
         precondition(decisions.count == 2 && decisions[1]["approve"] as? Bool == false)
-        precondition(page.outcome == DecisionResult.State.rejected.explanation)
-        for state in [DecisionResult.State.expired, .changed, .unknown, .failed] {
-            result = state.rawValue
+        precondition(page.rows.isEmpty && page.outcome.isEmpty)
+        for state in ["expired", "rejected", "unrecognized"] {
+            result = state
             await page.load(model)
             await page.decide(page.preview!, approve: true, model: model)
-            precondition(page.preview == nil && page.outcome == state.explanation)
+            precondition(page.preview == nil && page.outcome == (state == "expired" ? MessageReviewPage.unavailable : MessageReviewPage.unconfirmed))
         }
         result = ""
         await page.load(model)
         await page.decide(page.preview!, approve: true, model: model)
-        precondition(page.outcome == DecisionResult.State.unknown.explanation)
+        precondition(page.outcome == MessageReviewPage.unconfirmed)
         preview = Data("null".utf8)
         await page.load(model)
         precondition(page.preview == nil && model.current.pendingMessages == nil)
@@ -537,9 +636,9 @@ enum MenuTests {
         }
         preview = Data(#"{"operation_id":"other","proof":"synthetic-proof","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"conversation_id":"19:demo@thread.v2","version":"42","excerpt":"Sample"}},"request":{"tool":"add_reaction","emoji":"👍"}}"#.utf8)
         await page.load(model)
-        precondition(page.showDetails && page.preview!.details.contains("👍") && page.preview!.details.contains("42"))
+        precondition(!page.showDetails && page.preview!.request.emoji == "👍" && page.preview!.details.contains("👍") && page.preview!.details.contains("42"))
         precondition(!page.preview!.details.contains("synthetic-proof"))
-        result = "succeeded"
+        result = "queued"
         await page.decide(page.preview!, approve: true, model: model)
         precondition(decisions.last?["operation_id"] as? String == "other")
         let creation = Data(#"{"operation_id":"create","proof":"never-render","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"recipients":[{"name":"Ada Example","address":"ada@example.invalid","user_id":"b"}]}},"request":{"tool":"create_chat","user_ids":["b"]}}"#.utf8)
@@ -690,9 +789,11 @@ enum MenuTests {
         try testClientSetup()
         try await testLockAndRecovery()
         try await testPicker()
+        try await testReviewQueue()
+        try await testArrivalDuringDecision()
         try await testReviewDuringRefresh()
-        await testCountDuringDelivery(interrupted: false)
-        await testCountDuringDelivery(interrupted: true)
+        await testCountDuringDecision(interrupted: false)
+        await testCountDuringDecision(interrupted: true)
         try await testStatusDuringSlowActions()
         try await testCountDuringClientSetup()
         try await testReview()
@@ -703,10 +804,16 @@ enum MenuTests {
         let verified = Data(#"{"server":"inactive","state":"unverified","last_verified_at":1797424200}"#.utf8)
         var calls: [String] = []
         var reply = active
+        var demoQueue: [Data] = []
         var fail = false
-        let model = MenuModel { arguments, _ in
+        let model = MenuModel { arguments, input in
             let command = arguments.joined(separator: " ")
             calls.append(command)
+            if command == "menu-review" { return try summaries(demoQueue.isEmpty ? [reply] : demoQueue) }
+            if command == "menu-preview", !demoQueue.isEmpty {
+                let id = try JSONDecoder().decode(String.self, from: input!)
+                return try demoQueue.first { try MessagePreview.decode($0)?.operationId == id }!
+            }
             if fail && command != "menu-status" { throw CocoaError(.executableLoad) }
             return reply
         }
@@ -896,6 +1003,7 @@ enum MenuTests {
             var reviewHeights: [String: CGFloat] = [:]
             for (name, data, expanded) in [
                 ("queued", queued, false), ("review", queued, false), ("review-long", queued, false),
+                ("review-queue", queued, false), ("review-queue-collapsed", queued, false),
                 ("review-long-expanded", queued, false), ("review-image", queued, false),
                 ("review-group", queued, false), ("review-group-expanded", queued, false),
                 ("permissions-picker", active, false), ("permissions-actions", active, false),
@@ -935,7 +1043,10 @@ enum MenuTests {
                 }
                 let review = MessageReviewPage()
                 if name.hasPrefix("review") {
-                    if name.hasPrefix("review-group") {
+                    demoQueue = []
+                    if name.hasPrefix("review-queue") {
+                        demoQueue = try [groupPreview(), sampleMessage, channelPreview()]
+                    } else if name.hasPrefix("review-group") {
                         reply = try groupPreview()
                     } else if name == "review" {
                         reply = sampleMessage
@@ -944,6 +1055,10 @@ enum MenuTests {
                     }
                     await review.load(model)
                     precondition(review.preview != nil)
+                    if name.hasPrefix("review-queue") {
+                        await review.select("proposal-1", model: model)
+                        if name.hasSuffix("-collapsed") { await review.select("proposal-1", model: model) }
+                    }
                     review.expanded = name.hasSuffix("-expanded")
                 }
                 let panel = Panel(model: model, setup: setup, permissions: page, review: review, quit: {})
@@ -953,7 +1068,8 @@ enum MenuTests {
                 try save(panel, at: folder.appendingPathComponent(name + ".png"), appearance: .aqua)
                 try save(panel, at: folder.appendingPathComponent(name + "-dark.png"), appearance: .darkAqua)
             }
-            precondition(reviewHeights["review"]! < reviewHeights["review-group"]!)
+            precondition(reviewHeights["review"]! < reviewHeights["review-queue"]!)
+            precondition(reviewHeights["review-queue-collapsed"]! < reviewHeights["review-queue"]!)
             for name in ["review-group", "review-long"] {
                 let expanded = reviewHeights[name + "-expanded"]!
                 precondition(reviewHeights[name]! < expanded && expanded < 600)

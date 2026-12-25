@@ -331,7 +331,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Schedule Markdown in Teams up to seven days ahead with read, send and schedule grants in the destination. Optional thread_root_id for a channel reply. No notes or chat replies. Scheduled confirms a server draft, not delivery. It can send even after logout. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Schedule Markdown in Teams up to seven days ahead with read, send and schedule grants in the destination. Optional thread_root_id for a channel reply. No notes or chat replies. Scheduled confirms a server draft, not delivery. It can send even after logout. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn schedule_message(
         &self,
@@ -351,7 +351,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Change text, send_at or both on one pending simple draft at expected_version with read, send and schedule grants. Keep the exact conversation and thread_root_id from list_scheduled. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Change text, send_at or both on one pending simple draft at expected_version with read, send and schedule grants. Keep the exact conversation and thread_root_id from list_scheduled. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn update_scheduled(
         &self,
@@ -371,7 +371,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Cancel a pending Teams draft before delivery using its exact conversation, thread_root_id, draft_id and expected_version. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Cancel a pending Teams draft before delivery using its exact conversation, thread_root_id, draft_id and expected_version. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn cancel_scheduled(
         &self,
@@ -391,7 +391,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Set personal notifications for one channel at expected_version. Choose banner_and_feed, feed or off. Off requires include_replies=false. Individual thread follows stay intact. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Set personal notifications for one channel at expected_version. Choose banner_and_feed, feed or off. Off requires include_replies=false. Individual thread follows stay intact. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn set_channel_notifications(
         &self,
@@ -424,7 +424,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Forward 1–5 messages from a permitted source to one destination conversation_id with read, send and forward grants. Use source_thread_root_id for replies from one thread. Posts to a channel create a root. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Forward 1–5 messages from a permitted source to one destination conversation_id with read, send and forward grants. Use source_thread_root_id for replies from one thread. Posts to a channel create a root. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn forward_messages(
         &self,
@@ -444,7 +444,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Upload a new file up to 512 KiB and post it to a conversation with read, send and upload grants. Uses OneDrive with read access for other chat members or the channel folder. Optional thread_root_id for a channel reply. No local paths. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Upload a new file up to 512 KiB and post it to a conversation with read, send and upload grants. Uses OneDrive with read access for other chat members or the channel folder. Optional thread_root_id for a channel reply. No local paths. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn upload_file(
         &self,
@@ -488,7 +488,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Save an existing message or channel reply to your private saved list. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Save an existing message or channel reply to your private saved list. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn save_message(
         &self,
@@ -508,7 +508,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Remove an item from your private saved list. Keeps the original message. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Remove an item from your private saved list. Keeps the original message. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn unsave_message(
         &self,
@@ -528,7 +528,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Pin a chat message or a channel root post. This changes shared pins for everyone in the conversation. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Pin a chat message or a channel root post. This changes shared pins for everyone in the conversation. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn pin_message(
         &self,
@@ -548,7 +548,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Remove a shared chat pin or pinned channel root for everyone in the conversation. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Remove a shared chat pin or pinned channel root for everyone in the conversation. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn unpin_message(
         &self,
@@ -568,7 +568,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Explicitly follow a channel root post for your account. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Explicitly follow a channel root post for your account. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn follow_thread(
         &self,
@@ -588,7 +588,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Stop following a channel root post for your account. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Stop following a channel root post for your account. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn unfollow_thread(
         &self,
@@ -668,7 +668,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Set your reaction emoji on the addressed message. Include the channel root for channel messages. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Set your reaction emoji on the addressed message. Include the channel root for channel messages. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn add_reaction(
         &self,
@@ -688,7 +688,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Remove your reaction emoji without toggling it. Include the channel root for channel messages. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Remove your reaction emoji without toggling it. Include the channel root for channel messages. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn remove_reaction(
         &self,
@@ -708,7 +708,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Resolve recipients by directory user IDs. Reuse an existing one-to-one chat or create a chat. This grants no additional reading or sending rights. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Resolve recipients by directory user IDs. Reuse an existing one-to-one chat or create a chat. This grants no additional reading or sending rights. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn create_chat(
         &self,
@@ -728,7 +728,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Edit your own simple message using its expected_version. Existing complex content is protected. Only a channel post can change subject. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Edit your own simple message using its expected_version. Existing complex content is protected. Only a channel post can change subject. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn edit_message(
         &self,
@@ -748,7 +748,7 @@ impl LiveTools {
             destructive_hint = true,
             idempotent_hint = true
         ),
-        description = "Soft-delete one of your messages at expected_version. Does not remove conversation history. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Soft-delete one of your messages at expected_version. Does not remove conversation history. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn delete_message(
         &self,
@@ -768,7 +768,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Restore one of your soft-deleted messages using its deleted version and full address. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Restore one of your soft-deleted messages using its deleted version and full address. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn restore_message(
         &self,
@@ -788,7 +788,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Explicitly advance the chat or channel read horizon to the reviewed latest message. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Explicitly advance the chat or channel read horizon to the reviewed latest message. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn mark_read(
         &self,
@@ -808,7 +808,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Explicitly mark a chat unread at message_id or the latest message. Chats only. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Explicitly mark a chat unread at message_id or the latest message. Chats only. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn mark_unread(
         &self,
@@ -828,7 +828,7 @@ impl LiveTools {
             destructive_hint = false,
             idempotent_hint = true
         ),
-        description = "Mark exactly one permitted Activity entry read. Supply its conversation_id unless the entry is unlinked. Reuse the same idempotency_key for retries. Check pending_review via get_operation."
+        description = "Mark exactly one permitted Activity entry read. Supply its conversation_id unless the entry is unlinked. Reuse the same idempotency_key for retries. On pending_review explain where and when to approve, then wait using get_operation."
     )]
     async fn mark_notification_read(
         &self,
@@ -845,7 +845,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Check an operation by ID. Omit wait_seconds for an immediate lookup or wait 1–30 seconds for a change. For messages, repeat on pending_review, queued, executing or wait_timeout. On confirmation_timeout stop, report uncertainty and keep the ID for a later lookup. Unknown delivery is reconciled by reading only. Never resend automatically."
+        description = "Check an operation by ID. Omit wait_seconds for an immediate lookup or wait 1–30 seconds for a change. Repeat on pending_review, queued, executing or wait_timeout. On confirmation_timeout stop, report uncertainty and keep the ID for a later lookup. Unknown delivery is reconciled by reading only. Never resend automatically."
     )]
     async fn get_operation(
         &self,
@@ -982,7 +982,7 @@ impl ServerHandler for LiveTools {
                     "Keep each idempotency_key stable. For permission questions, read sending_policy with get_conversation or the chat or channel list. Never test with a write. ",
                     "For an explicit message request, submit once without an extra lookup or chat confirmation. The approval_required policy allows submission for review. The direct policy allows immediate sending. Settings can change, so never promise individual review. ",
                     "For blocked or sending_not_allowed, explain that this attempt has no approval request. Point to Send under Permissions → Chats or Channels. Never bypass a block. ",
-                    "For a pending_review message tell the user once that it is unsent and give review_location and review_before in local time. ",
+                    "For any pending_review write, tell the user once which action awaits approval, that it has not taken effect, and give review_location and review_before in local time. ",
                     "Wait with get_operation on that operation_id using wait_seconds of 30. Continue dependent work only after succeeded. Explain rejection, expiry or failure and stop. ",
                     "If delivery remains unknown, report uncertainty and keep the ID. Never resend automatically. ",
                     "The owner signs in through the macOS menu. Never request credentials in chat. ",
@@ -1074,20 +1074,15 @@ fn sending_policy_schema() -> Value {
 
 fn result_schema(name: &str) -> Value {
     if permission(name).is_some() || name == "get_operation" {
-        let mut schema = json!({"type":"object","required":["operation_id","state","tool","created_at","deduplicated_until","cache_pending"],
+        return json!({"type":"object","required":["operation_id","state","tool","created_at","deduplicated_until","cache_pending"],
             "properties":{"operation_id":{"type":"string"},"state":{"enum":["pending_review","queued","executing","succeeded","rejected","expired","failed","unknown"]},
             "tool":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"deduplicated_until":{"type":"string","format":"date-time"},
+            "review_location":{"const":"Teams MCP → Write Approvals"},"next_action":{"const":"wait_for_owner_approval"},
             "review_before":{"type":"string","format":"date-time"},"unchanged":{"type":"boolean"},"cache_pending":{"type":"boolean"},
             "conversation_id":{"type":["string","null"]},"thread_root_id":{"type":["string","null"]},"message_id":{"type":["string","null"]},
             "draft_id":{"type":["string","null"]},"send_at":{"type":"string","format":"date-time"},
             "schedule_state":{"enum":["scheduled","cancelled"],"description":"Confirmed server change at operation time. Does not report actual delivery."},
             "target_message_id":{"type":["string","null"]},"version":{"type":["string","null"]},"error":{"type":["string","null"]}}});
-        if permission(name) == Some(Permission::Send) || name == "get_operation" {
-            schema["properties"]["review_location"] =
-                json!({"const":"Teams MCP → Write Approvals"});
-            schema["properties"]["next_action"] = json!({"const":"wait_for_owner_approval"});
-        }
-        return schema;
     }
     if name == "wait_for_event" {
         use rmcp::schemars::JsonSchema;

@@ -99,5 +99,8 @@ from GitHub Actions to a local Mac.
 | [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
 | [0077](0077-commit-and-pr-references.md) | Superseded by [0078](0078-commit-issue-references.md) — Carry issue references from commits into pull requests |
 | [0078](0078-commit-issue-references.md) | Proposed for this fork — Reference GitHub issues in commit messages |
+| [0079](0079-choose-a-proposal.md) | Proposed for this fork — Let the owner choose which Teams change to review |
+| [0080](0080-pending-review-guidance.md) | Proposed for this fork — Tell assistants where to review any pending Teams change |
+| [0081](0081-message-approval-scope.md) | Proposed for this fork — Bind message approval to the conversation and authored content |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).
