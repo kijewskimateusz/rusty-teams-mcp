@@ -22,6 +22,7 @@ use crate::requests::{Notification, Page, Reader, valid_id};
 #[derive(Default)]
 pub struct Prepared {
     pub snapshot: Value,
+    pub activity: Value,
     row: Option<MessageRecord>,
     draft: Option<chatsvc::ScheduledDraft>,
     html: String,
@@ -227,6 +228,31 @@ impl Reader<'_> {
         Ok(members)
     }
 
+    /// Personal actions have no audience to recheck. Look up a display name
+    /// only when preparing the owner's preview, before the final account check.
+    pub async fn review_peer(&self, dest: &Value) -> Result<Option<String>> {
+        if dest["chat_type"] != "oneOnOne" || !dest["recipients"].is_null() {
+            return Ok(None);
+        }
+        let id = dest["conversation_id"]
+            .as_str()
+            .ok_or(Failure::InvalidRequest)?;
+        let mut members = match self.recipients(id, None).await {
+            Ok(members) => members,
+            Err(error) if error.ends_session() => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        members.remove(&self.account.identity.user_id);
+        if members.len() != 1 {
+            return Ok(None);
+        }
+        Ok(members
+            .into_values()
+            .next()
+            .flatten()
+            .map(|name| name.trim().chars().take(120).collect()))
+    }
+
     async fn horizon(
         &self,
         id: &str,
@@ -278,8 +304,15 @@ impl Reader<'_> {
             if item["target"]["conversation_id"].as_str() != input.conversation_id.as_deref() {
                 return Err(Failure::AccessDenied);
             }
+            let actor = [&item["actor"], &item["app"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map(|s| s.chars().take(120).collect::<String>());
             return Ok(Prepared {
                 snapshot: json!({"notification_id":input.notification_id,"target":item["target"],"kind":item["kind"],"version":item["version"],"read":item["read"]}),
+                activity: json!({"actor":actor,"time":item["time"],"excerpt":item["preview"]}),
                 ..Default::default()
             });
         }

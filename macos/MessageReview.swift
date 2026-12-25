@@ -36,7 +36,10 @@ struct MessagePreview: Decodable {
     struct Destination: Decodable {
         let conversationId: String
         let recipients: [String: String?]
-        let chatType, topic, team, channel: String?
+        let file: File?
+        struct File: Decodable { let name: String }
+        let subject: String?
+        let createdAt: Date?
         let imagePreviews: [Thumbnail]?
         let sender, excerpt, messageId, currentText, kind, existingChat: String?
         let currentSendAt, sendAt, lastMessageAt: Date?
@@ -49,11 +52,20 @@ struct MessagePreview: Decodable {
             }
         }
 
-        func name(_ id: String) -> String {
-            let name = (recipients[id] ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return name.isEmpty ? id : name
+        var originalMessage: String? {
+            for case let text? in [excerpt, subject] {
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+            }
+            if let createdAt { return "Message from \(createdAt.formatted())" }
+            return sender == nil ? nil : "Original message"
         }
     }
+
+    struct Activity: Decodable {
+        let excerpt: String
+        let time: Date
+    }
+
     struct Thumbnail: Decodable {
         let image: CGImage
 
@@ -81,8 +93,9 @@ struct MessagePreview: Decodable {
     let operationId: String
     private let proof: String
     private(set) var details = ""
-    private(set) var newMembers: [String] = []
-    private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof }
+    let recipient: Recipient
+    let activity: Activity?
+    private enum CodingKeys: String, CodingKey { case target, request, expires, operationId, proof, recipient, activity }
 
     static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
@@ -130,11 +143,6 @@ struct MessagePreview: Decodable {
               (dest.imagePreviews?.count ?? 0) == (item.request.images?.count ?? 0) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        if tool == .create, let members = location["recipients"] as? [[String: Any]] {
-            item.newMembers = members.compactMap {
-                ($0["name"] as? String) ?? ($0["address"] as? String) ?? ($0["user_id"] as? String)
-            }
-        }
         // Keep literal string values quoted so user content cannot impersonate
         // a label. Include every field of the original request and target.
         func fields(_ object: [String: Any]) throws -> String {
@@ -157,9 +165,9 @@ struct MessagePreview: Decodable {
         ])
     }
 
-    struct Recipient: Equatable {
-        enum Kind: String {
-            case person = "Person", group = "Group", channel = "Channel"
+    struct Recipient: Equatable, Decodable {
+        enum Kind: String, Decodable {
+            case person, group, channel
 
             var icon: String {
                 switch self {
@@ -173,31 +181,7 @@ struct MessagePreview: Decodable {
         let name: String
     }
 
-    var recipient: Recipient {
-        let dest = target.destination
-        if !newMembers.isEmpty {
-            return Recipient(kind: newMembers.count == 1 ? .person : .group, name: newMembers.joined(separator: ", "))
-        }
-        if request.tool == .notification { return Recipient(kind: .person, name: "Activity") }
-        if dest.conversationId.isEmpty { return Recipient(kind: .person, name: "Teams account") }
-        if let channel = dest.channel {
-            let names = [dest.team, channel.isEmpty ? dest.conversationId : channel].compactMap { $0 }
-                .filter { !$0.isEmpty }
-            return Recipient(kind: .channel, name: names.joined(separator: " › "))
-        }
-        if dest.conversationId == "48:notes" {
-            return Recipient(kind: .person, name: "Notes to self")
-        }
-        let others = dest.recipients.keys.filter { $0 != target.account.userId }.sorted()
-        let topic = dest.topic?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if others.count == 1 && (dest.chatType == "oneOnOne" || (dest.chatType == nil && topic.isEmpty)) {
-            return Recipient(kind: .person, name: dest.name(others[0]))
-        }
-        if !topic.isEmpty { return Recipient(kind: .group, name: topic) }
-        let members = others.prefix(3).map(dest.name).joined(separator: ", ")
-        let suffix = others.count > 3 ? " +\(others.count - 3)" : ""
-        return Recipient(kind: .group, name: others.isEmpty ? dest.conversationId : members + suffix)
-    }
+    var fileName: String? { target.destination.file?.name ?? request.name }
 
     var message: AttributedString {
         var text = AttributedString()
@@ -318,28 +302,36 @@ final class MessageReviewPage: ObservableObject {
 
     func decide(_ message: MessagePreview, approve: Bool, model: MenuModel) async {
         guard open, model.canReview, preview?.operationId == message.operationId else { return }
+        let receipt: DecisionResult
         do {
-            let receipt = try await model.decide(message, approve: approve)
+            receipt = try await model.decide(message, approve: approve)
             guard receipt.state == .expired ||
                     (receipt.operationId == message.operationId && receipt.state == (approve ? .queued : .rejected)) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            rows.removeAll { $0.id == message.operationId }
-            outcome = receipt.state == .expired ? Self.unavailable : ""
         } catch HelperError.decisionNotSubmitted {
+            collapse()
+            if !model.current.isReady { rows = [] }
             outcome = "Decision not submitted. Review the request again."
+            return
         } catch {
             // A count change or a lost helper response cannot acknowledge this ID.
+            collapse()
             rows = []
             outcome = Self.unconfirmed
+            return
         }
         collapse()
+        rows.removeAll { $0.id == message.operationId }
+        outcome = ""
         if !model.current.isReady {
             rows = []
-        } else if outcome.isEmpty, rows.count != (model.current.pendingMessages ?? 0) {
-            // A new arrival can replace the decided row without changing the status count.
+        } else if !rows.isEmpty || (model.current.pendingMessages ?? 0) > 0 {
+            // A remaining row can expire and be replaced during the decision.
+            // A matching count cannot tell us which IDs are still waiting.
             await refresh(model)
         }
+        if open && receipt.state == .expired && outcome.isEmpty { outcome = Self.unavailable }
     }
 }
 

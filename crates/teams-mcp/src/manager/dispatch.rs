@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::journal::{Record, State};
+use super::journal::{Proposal, Record, State};
 use super::{Local, Manager, SessionLoss, Stage};
 use crate::error::{CallError, CallReason, CallResult, Failure, Result};
 use crate::operations::{Intent, Scope, hash};
@@ -195,10 +195,18 @@ impl Manager {
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
+            let peer = reader.review_peer(&prepared.snapshot).await?;
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &scope)?;
-            let snapshot = prepared.proposal(&account);
-            let size = snapshot.to_string().len();
+            let draft = prepared.draft_proof();
+            let proposal = Proposal {
+                target: prepared.proposal(&account),
+                peer,
+                activity: prepared.activity,
+            };
+            let size = serde_json::to_vec(&proposal)
+                .map_err(|_| Failure::InvalidRequest)?
+                .len();
             if size + action.preview().to_string().len() > 480 * 1024 {
                 return Err(Failure::ResponseTooLarge);
             }
@@ -208,10 +216,10 @@ impl Manager {
             let item = local.queue.reserve(
                 &access.lock().unwrap(),
                 action,
-                snapshot,
+                proposal,
                 digest,
                 bytes + size,
-                prepared.draft_proof(),
+                draft,
             )?;
             Ok((item, true))
         };
@@ -313,7 +321,7 @@ impl Manager {
                 local.settings.clone(),
                 local.generation.clone(),
                 job.action.clone(),
-                job.snapshot.clone(),
+                job.proposal.target.clone(),
             )
         };
         let mut stage = Stage::Verification;

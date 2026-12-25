@@ -617,6 +617,17 @@ async fn file_review_binds_name_and_digest_then_shares_only_with_actual_chat_mem
         Err(Failure::TargetChanged)
     );
     assert!(fake.sent().is_empty());
+    manager.submit(upload("renamed", CHAT)).await.unwrap();
+    let renamed = manager.review().unwrap().unwrap();
+    assert_eq!(
+        renamed["target"]["destination"]["file"]["name"],
+        "test 1.txt"
+    );
+    assert_eq!(manager.review_queue().unwrap()[0]["context"], "test 1.txt");
+    assert_eq!(
+        decide(&manager, &renamed, false).await.unwrap()["state"],
+        "rejected"
+    );
     fake.service(|s| s.transfers.name_taken = false);
     manager.submit(upload("roster", CHAT)).await.unwrap();
     let ticket = manager.review().unwrap().unwrap();

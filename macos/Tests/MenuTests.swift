@@ -292,6 +292,7 @@ enum MenuTests {
 
     static let sampleMessage = Data(#"""
         {
+          "recipient":{"kind":"person","name":"Alex Lee"},
           "operation_id":"proposal-1", "proof":"synthetic-proof", "expires":"2026-12-17T08:31:00.123456789Z",
           "target":{"organization":"Example Studio", "account":{"user_id":"user-a","tenant_id":"org"},
             "destination":{"conversation_id":"19:demo@thread.v2","chat_type":"oneOnOne","message_id":"m1","sender":"Alex Lee",
@@ -305,7 +306,7 @@ enum MenuTests {
         let rows: [[String:Any]] = try requests.compactMap { data in
             guard let item = try MessagePreview.decode(data) else { return nil }
             return ["operation_id":item.operationId, "title":item.recipient.name,
-                    "kind":item.recipient.kind.rawValue.lowercased(), "tool":item.request.tool.rawValue,
+                    "kind":item.recipient.kind.rawValue, "tool":item.request.tool.rawValue,
                     "reply":item.request.tool.isMessage && item.target.destination.messageId != nil,
                     "context":item.request.subject ?? item.request.text,
                     "expires":item.expires.ISO8601Format()]
@@ -317,10 +318,15 @@ enum MenuTests {
         var items = try [groupPreview(), sampleMessage]
         let model = MenuModel { args, input in
             switch args {
-            case ["menu-status"]: return queued
+            case ["menu-status"]: return items.count == 1 ? onePendingRequest : queued
             case ["menu-review"]: return try summaries(items)
             case ["menu-preview"]: return items[0]
             case ["menu-decision"]:
+                if items[0] == sampleMessage {
+                    // The post expired and a group request arrived while we declined the reply.
+                    items = try [groupPreview()]
+                    return Data(#"{"state":"rejected","operation_id":"proposal-1"}"#.utf8)
+                }
                 items = try [sampleMessage, channelPreview()]
                 return Data(#"{"state":"queued","operation_id":"group"}"#.utf8)
             default: preconditionFailure("Unexpected helper")
@@ -332,6 +338,10 @@ enum MenuTests {
         await page.decide(page.preview!, approve: true, model: model)
         precondition(page.rows.map(\.id) == ["proposal-1", "post"] && page.preview == nil)
         await page.select("proposal-1", model: model)
+        await page.decide(page.preview!, approve: false, model: model)
+        precondition(page.rows.map(\.id) == ["group"] && page.preview == nil)
+        items = try [sampleMessage, channelPreview()]
+        await page.load(model)
         items.removeLast()
         await page.refresh(model)
         precondition(page.preview?.operationId == "proposal-1")
@@ -340,7 +350,7 @@ enum MenuTests {
         precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
     }
 
-    @MainActor static func testReviewQueue() async throws {
+    @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
         var items = try [groupPreview(), sampleMessage, channelPreview()]
         var decisions: [String] = []
         var missing = false
@@ -355,6 +365,7 @@ enum MenuTests {
             case ["menu-decision"]:
                 let decision = try JSONSerialization.jsonObject(with: input!) as! [String:Any]
                 let id = decision["operation_id"] as! String
+                if id == "proposal-1" { precondition(decision["approve"] as? Bool == approveMiddle) }
                 decisions.append(id)
                 try items.removeAll { try MessagePreview.decode($0)?.operationId == id }
                 let state = (decision["approve"] as! Bool) ? "queued" : "rejected"
@@ -374,8 +385,8 @@ enum MenuTests {
         await page.decide(first, approve: true, model: model)
         precondition(decisions.isEmpty)
         let middle = page.preview!
-        await page.decide(middle, approve: true, model: model)
-        await page.decide(middle, approve: true, model: model)
+        await page.decide(middle, approve: approveMiddle, model: model)
+        await page.decide(middle, approve: approveMiddle, model: model)
         precondition(page.rows.map(\.operationId) == [order[0],order[2]] && page.preview == nil)
         await page.select(order[2], model: model)
         await page.decide(page.preview!, approve: false, model: model)
@@ -556,6 +567,32 @@ enum MenuTests {
         precondition(model.current.pendingMessages == nil)
     }
 
+    static func testPreviewContext() throws {
+        func preview(_ request: [String: String], _ dest: [String: Any], activity: [String: String]? = nil) throws -> MessagePreview {
+            var data: [String: Any] = [
+                "operation_id":"context", "proof":"test", "expires":"2026-12-17T08:31:00Z",
+                "recipient":["kind":"person","name":"Alex"],
+                "target":["account":["user_id":"user-a"], "destination":dest], "request":request
+            ]
+            data["activity"] = activity
+            return try MessagePreview.decode(JSONSerialization.data(withJSONObject: data))!
+        }
+        let direct = try preview(["tool":"mark_read"], ["chat_type":"oneOnOne", "conversation_id":"19:demo@thread.v2"])
+        precondition(direct.recipient == .init(kind: .person, name: "Alex"))
+        let time = "2026-12-17T08:20:00Z"
+        let reply = try preview(["tool":"reply_to_message","text":"Looks good"], [
+            "conversation_id":"19:demo@thread.v2","message_id":"m1","sender":"Alex",
+            "recipients":["user-b":"Alex"], "excerpt":"", "created_at":time
+        ])
+        let original = reply.target.destination
+        precondition(original.sender == "Alex" && original.originalMessage?.contains(original.createdAt!.formatted()) == true)
+        let notification = try preview(["tool":"mark_notification_read"], ["kind":"mention"],
+                                       activity: ["time":time,"excerpt":"Ready?"])
+        precondition(notification.activity?.excerpt == "Ready?" && notification.activity?.time == original.createdAt)
+        let file = try preview(["tool":"upload_file","name":"test.txt"], ["file":["name":"test 1.txt"]])
+        precondition(file.fileName == "test 1.txt" && file.request.name == "test.txt")
+    }
+
     @MainActor static func testReview() async throws {
         var requests: [String] = []
         var preview = sampleMessage
@@ -634,14 +671,14 @@ enum MenuTests {
             await page.load(model)
             precondition(page.preview == nil && !page.outcome.isEmpty)
         }
-        preview = Data(#"{"operation_id":"other","proof":"synthetic-proof","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"conversation_id":"19:demo@thread.v2","version":"42","excerpt":"Sample"}},"request":{"tool":"add_reaction","emoji":"👍"}}"#.utf8)
+        preview = Data(#"{"recipient":{"kind":"group","name":"Design"},"operation_id":"other","proof":"synthetic-proof","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"conversation_id":"19:demo@thread.v2","version":"42","excerpt":"Sample"}},"request":{"tool":"add_reaction","emoji":"👍"}}"#.utf8)
         await page.load(model)
         precondition(!page.showDetails && page.preview!.request.emoji == "👍" && page.preview!.details.contains("👍") && page.preview!.details.contains("42"))
         precondition(!page.preview!.details.contains("synthetic-proof"))
         result = "queued"
         await page.decide(page.preview!, approve: true, model: model)
         precondition(decisions.last?["operation_id"] as? String == "other")
-        let creation = Data(#"{"operation_id":"create","proof":"never-render","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"recipients":[{"name":"Ada Example","address":"ada@example.invalid","user_id":"b"}]}},"request":{"tool":"create_chat","user_ids":["b"]}}"#.utf8)
+        let creation = Data(#"{"recipient":{"kind":"person","name":"Ada Example"},"operation_id":"create","proof":"never-render","expires":"2026-12-17T08:31:00Z","target":{"account":{"user_id":"user-a"},"destination":{"recipients":[{"name":"Ada Example","address":"ada@example.invalid","user_id":"b"}]}},"request":{"tool":"create_chat","user_ids":["b"]}}"#.utf8)
         let chat = try MessagePreview.decode(creation)
         precondition(chat?.recipient.name == "Ada Example" && chat!.details.contains("ada@example.invalid"))
         precondition(!chat!.details.contains("never-render"))
@@ -685,6 +722,7 @@ enum MenuTests {
         let target: [String: Any] = ["organization":"Example Studio", "account":["user_id":"user-a","tenant_id":"org"],
                                      "destination":destination]
         return try JSONSerialization.data(withJSONObject: ["operation_id":"group","proof":"test",
+            "recipient":["kind":"group","name":topic.isEmpty ? "Alex Lee" : topic],
             "expires":"2026-12-17T08:31:00Z","target":target,"request":["tool":"write_message","text":groupText]])
     }
 
@@ -700,6 +738,7 @@ enum MenuTests {
                                       "text": long ? String(repeating:"Long text\n", count:80) : "Please review the new colours.",
                                       "mentions":[["user_id":"user-b","name":"Alex Lee"]]]
         return try JSONSerialization.data(withJSONObject: ["operation_id":"post","proof":"test",
+            "recipient":["kind":"channel","name":"Design › Product"],
             "expires":"2026-12-17T08:31:00Z","target":target,"request":request])
     }
 
@@ -789,13 +828,15 @@ enum MenuTests {
         try testClientSetup()
         try await testLockAndRecovery()
         try await testPicker()
-        try await testReviewQueue()
+        try await testReviewQueue(approveMiddle: true)
+        try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()
         try await testReviewDuringRefresh()
         await testCountDuringDecision(interrupted: false)
         await testCountDuringDecision(interrupted: true)
         try await testStatusDuringSlowActions()
         try await testCountDuringClientSetup()
+        try testPreviewContext()
         try await testReview()
         let active = Data(#"{"server":"active","state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8)
         let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)

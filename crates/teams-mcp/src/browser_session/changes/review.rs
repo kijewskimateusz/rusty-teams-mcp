@@ -25,6 +25,15 @@ fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
 
 #[tokio::test]
 async fn owner_can_choose_a_later_request_while_teams_is_busy() {
+    decide_middle_request(true).await;
+}
+
+#[tokio::test]
+async fn declining_the_middle_request_leaves_both_neighbors_pending_and_sends_nothing() {
+    decide_middle_request(false).await;
+}
+
+async fn decide_middle_request(approve: bool) {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
@@ -58,6 +67,18 @@ async fn owner_can_choose_a_later_request_while_teams_is_busy() {
     }
     let b = preview(&server, &ids[1]).await.unwrap();
     assert_eq!(b["operation_id"], ids[1]);
+    if !approve {
+        let response: Value = owner_request(&server.profile, &decision(&b, false))
+            .await
+            .unwrap();
+        assert_eq!(response["operation_id"], ids[1]);
+        assert_eq!(response["state"], "rejected");
+        assert_eq!(queue(&server).await, vec![rows[0].clone(), rows[2].clone()]);
+        assert!(preview(&server, &ids[1]).await.is_none());
+        assert!(fake.sent().is_empty());
+        listener.abort();
+        return;
+    }
     let gate = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_send = Some(gate.clone());
     let approve = decision(&b, true);
@@ -88,6 +109,75 @@ async fn owner_can_choose_a_later_request_while_teams_is_busy() {
     assert_eq!(sent["state"], "succeeded");
     assert_eq!(fake.sent().len(), 1);
     listener.abort();
+}
+
+#[tokio::test]
+async fn personal_actions_name_the_other_person_without_binding_their_roster() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    fake.service(|s| {
+        s.direct_chat = true;
+        s.messages.insert("100".into(), raw("100", "Saved"));
+    });
+    grant(&manager, Some(CHAT), &[Save, ReadState], false).await;
+    manager
+        .submit(Intent::MarkRead(input(json!({
+            "conversation_id":CHAT, "idempotency_key":"read"
+        }))))
+        .await
+        .unwrap();
+    manager
+        .submit(Intent::SaveMessage(input(json!({
+            "target":{"conversation_id":CHAT, "message_id":"100"}, "idempotency_key":"save"
+        }))))
+        .await
+        .unwrap();
+    let rows = manager.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let item = manager
+            .preview(row["operation_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(row["kind"], "person");
+        assert_eq!(row["title"], "Alex");
+        assert_eq!(item["recipient"], json!({"kind":"person","name":"Alex"}));
+        assert!(item["target"]["destination"].get("recipients").is_none());
+    }
+    let read = manager.review().unwrap().unwrap();
+    fake.service(|s| s.extra_member = true);
+    assert_eq!(
+        decide(&manager, &read, true).await.unwrap()["state"],
+        "succeeded"
+    );
+}
+
+#[tokio::test]
+async fn activity_review_distinguishes_mentions_without_exposing_them_in_operation_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    super::super::activity::grant(&manager, crate::profile::ActivityAccess::Scoped).await;
+    grant(&manager, Some(CHAT), &[Notification], false).await;
+    for (id, actor, excerpt) in [("notice", "Sam", "Ready?"), ("second", "Ari", "Lunch?")] {
+        let op = manager
+            .submit(Intent::MarkNotificationRead(input(json!({
+                "conversation_id":CHAT, "notification_id":id, "idempotency_key":id
+            }))))
+            .await
+            .unwrap();
+        let row = manager.review_queue().unwrap().pop().unwrap();
+        assert_eq!(row["title"], actor);
+        assert_eq!(row["context"], excerpt);
+        let id = op["operation_id"].as_str().unwrap();
+        let item = manager.preview(id).unwrap().unwrap();
+        assert_eq!(item["recipient"]["name"], actor);
+        assert_eq!(item["activity"]["excerpt"], excerpt);
+        assert!(item["activity"]["time"].is_string());
+        let status = manager.operation(id).await.unwrap().to_string();
+        assert!(!status.contains(actor) && !status.contains(excerpt));
+    }
 }
 
 #[tokio::test]

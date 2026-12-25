@@ -150,7 +150,7 @@ extension Panel {
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(recipient.kind.rawValue), \(name), \(labels.action), review by \(item.expires.formatted())")
+            .accessibilityLabel("\(recipient.kind.rawValue.capitalized), \(name), \(labels.action), review by \(item.expires.formatted())")
             .help(name)
             reviewContext(item)
             if !item.message.characters.isEmpty { messageText(item.message) }
@@ -194,7 +194,7 @@ extension Panel {
     @ViewBuilder private func reviewContext(_ item: MessagePreview) -> some View {
         let dest = item.target.destination
         let action = item.request
-        if let excerpt = dest.excerpt, !excerpt.isEmpty {
+        if let excerpt = dest.originalMessage {
             VStack(alignment: .leading, spacing: 3) {
                 if let sender = dest.sender {
                     Text(verbatim: literal(sender)).fontWeight(.semibold)
@@ -213,7 +213,7 @@ extension Panel {
         }
         if dest.existingChat != nil { Text("Use the existing chat with this person.") }
         if let topic = action.topic { Text(verbatim: literal(topic)).fontWeight(.medium) }
-        if let name = action.name { Text(verbatim: literal(name)).fontWeight(.medium) }
+        if let name = item.fileName { Text(verbatim: literal(name)).fontWeight(.medium) }
         if let date = dest.currentSendAt { Text("Currently scheduled for \(date.formatted())") }
         if let current = dest.currentText { Text(verbatim: literal(current, multiline: true)).foregroundStyle(.secondary) }
         if action.tool != .cancel, let date = dest.sendAt { Text("Send on \(date.formatted())") }
@@ -223,7 +223,13 @@ extension Panel {
             if action.includeReplies == true { Text("Include replies") }
         }
         if action.tool == .read, let date = dest.lastMessageAt { Text("Through \(date.formatted())") }
-        if let kind = dest.kind { Text(verbatim: literal(kind)) }
+        if let activity = item.activity, let kind = dest.kind {
+            let label = kind.replacingOccurrences(of: "_", with: " ").capitalized
+            Text(verbatim: literal(label) + " · " + activity.time.formatted()).foregroundStyle(.secondary)
+            if !activity.excerpt.isEmpty {
+                Text(verbatim: literal(activity.excerpt, multiline: true)).fixedSize(horizontal: false, vertical: true)
+            }
+        }
         if let source = dest.source {
             ForEach(source.messages.indices, id: \.self) { index in
                 let message = source.messages[index]

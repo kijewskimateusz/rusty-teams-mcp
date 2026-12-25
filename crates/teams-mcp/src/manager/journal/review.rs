@@ -47,15 +47,17 @@ fn line(text: &str) -> String {
 
 impl Pending {
     fn preview(&self) -> Value {
+        let (kind, name) = self.title(&self.proposal.target["destination"]);
         json!({
             "operation_id":self.record.operation_id, "proof":self.proof,
-            "expires":self.record.deadline, "target":self.snapshot,
+            "expires":self.record.deadline, "target":self.proposal.target,
+            "recipient":{"kind":kind,"name":name}, "activity":self.proposal.activity,
             "request":self.action.preview(),
         })
     }
 
     fn summary(&self) -> Value {
-        let dest = &self.snapshot["destination"];
+        let dest = &self.proposal.target["destination"];
         let scope = &self.record.scope;
         let (kind, title) = self.title(dest);
         let context = self.context(dest);
@@ -90,7 +92,7 @@ impl Pending {
                 format!("{} {}", r.emoji, excerpt)
             }
             Intent::CreateChat(c) => c.topic.clone().unwrap_or_default(),
-            Intent::UploadFile(file) => file.name.clone(),
+            Intent::UploadFile(file) => dest["file"]["name"].as_str().unwrap_or(&file.name).into(),
             Intent::ForwardMessages(forward) => line(
                 forward
                     .comment
@@ -98,7 +100,12 @@ impl Pending {
                     .or_else(|| dest["source"]["messages"][0]["excerpt"].as_str())
                     .unwrap_or_default(),
             ),
-            Intent::MarkNotificationRead(_) => line(dest["kind"].as_str().unwrap_or_default()),
+            Intent::MarkNotificationRead(_) => self.proposal.activity["excerpt"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| dest["kind"].as_str())
+                .unwrap_or_default()
+                .into(),
             Intent::UpdateScheduled(_) | Intent::CancelScheduled(_) => {
                 line(dest["current_text"].as_str().unwrap_or_default())
             }
@@ -115,7 +122,13 @@ impl Pending {
     fn title(&self, dest: &Value) -> (&'static str, String) {
         let id = dest["conversation_id"].as_str().unwrap_or_default();
         if matches!(self.action.as_ref(), Intent::MarkNotificationRead(_)) {
-            return ("person", "Activity".into());
+            return (
+                "person",
+                self.proposal.activity["actor"]
+                    .as_str()
+                    .unwrap_or("Activity")
+                    .into(),
+            );
         }
         if id == "48:notes" {
             return ("person", "Notes to self".into());
@@ -132,10 +145,32 @@ impl Pending {
                 },
             );
         }
-        if let Some(topic) = dest["topic"].as_str().filter(|s| !s.trim().is_empty()) {
+        let me = self.proposal.target["account"]["user_id"].as_str();
+        let topic = dest["topic"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if dest["chat_type"] == "oneOnOne" {
+            let other = dest["recipients"].as_object().and_then(|users| {
+                users
+                    .iter()
+                    .find(|(id, _)| Some(id.as_str()) != me)
+                    .and_then(|(_, name)| name.as_str())
+            });
+            let sender = dest["sender"]
+                .as_str()
+                .filter(|_| dest["sender_id"].as_str().is_some_and(|id| Some(id) != me));
+            let name = [self.proposal.peer.as_deref(), other, topic, sender]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or("One-to-one chat");
+            return ("person", name.into());
+        }
+        if let Some(topic) = topic {
             return ("group", topic.into());
         }
-        let me = self.snapshot["account"]["user_id"].as_str();
         let names: Vec<_> = match &dest["recipients"] {
             Value::Object(users) => users
                 .iter()
@@ -156,14 +191,8 @@ impl Pending {
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
             [] => ("group", id.into()),
-            [one]
-                if dest["chat_type"]
-                    .as_str()
-                    .is_none_or(|kind| kind == "oneOnOne") =>
-            {
-                ("person", one.to_string())
-            }
-            [a, b, c, others @ ..] if !others.is_empty() => {
+            [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
+            [a, b, c, others @ ..] if !others.is_empty() && !dest["recipients"].is_array() => {
                 ("group", format!("{a}, {b}, {c} +{}", others.len()))
             }
             _ => ("group", names.join(", ")),

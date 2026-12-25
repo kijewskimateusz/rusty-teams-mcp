@@ -159,11 +159,20 @@ fn account(settings: &Settings) -> Result<String> {
     ))
 }
 
+/// Only the target participates in dispatch checks. The extra display
+/// context stays in memory and never enters a record or MCP response.
+#[derive(Default, Serialize)]
+pub struct Proposal {
+    pub target: Value,
+    pub peer: Option<String>,
+    pub activity: Value,
+}
+
 pub struct Pending {
     arrival: u64,
     pub action: Arc<Intent>,
     pub record: Record,
-    pub snapshot: Value,
+    pub proposal: Proposal,
     proof: String,
     automatic: bool,
     bytes: usize,
@@ -342,7 +351,7 @@ impl Queue {
         &mut self,
         settings: &Settings,
         action: Arc<Intent>,
-        snapshot: Value,
+        proposal: Proposal,
         digest: String,
         bytes: usize,
         draft: Option<DraftProof>,
@@ -364,7 +373,7 @@ impl Queue {
         if let Some(proof) = &draft {
             deadline = deadline.min(proof.send_at);
             // Moving a draft later still has to beat the original delivery time.
-            if let Some(current) = snapshot["destination"]["current_send_at"].as_str() {
+            if let Some(current) = proposal.target["destination"]["current_send_at"].as_str() {
                 deadline = deadline.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
             }
         }
@@ -404,7 +413,7 @@ impl Queue {
             Pending {
                 arrival: self.arrivals,
                 action,
-                snapshot,
+                proposal,
                 automatic,
                 proof: Uuid::new_v4().simple().to_string(),
                 record: item.clone(),
@@ -533,7 +542,7 @@ mod tests {
             .reserve(
                 settings,
                 action,
-                json!({}),
+                Proposal::default(),
                 hash(args.to_string()),
                 128,
                 None,
@@ -680,7 +689,14 @@ mod tests {
         }
         let action = queue.pending[&item.operation_id].action.clone();
         assert!(matches!(
-            queue.reserve(&settings, action, json!({}), item.digest.clone(), 1, None),
+            queue.reserve(
+                &settings,
+                action,
+                Proposal::default(),
+                item.digest.clone(),
+                1,
+                None
+            ),
             Err(Failure::QueueFull)
         ));
         queue.revoke();

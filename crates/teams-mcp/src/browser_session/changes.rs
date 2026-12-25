@@ -32,6 +32,7 @@ pub(super) struct Service {
     hide_delivery: bool,
     reject_write: Option<u16>,
     existing_direct: bool,
+    direct_chat: bool,
     read_notice: bool,
 }
 
@@ -183,9 +184,16 @@ impl Service {
             return response(200, json!({"properties":{}}));
         }
         if path.contains("48:notifications/messages/") {
+            let id = path.rsplit('/').next().unwrap();
+            let (actor, preview) = if id == "second" {
+                ("Ari", "Lunch?")
+            } else {
+                ("Sam", "Ready?")
+            };
             return response(
                 200,
-                json!({"id":"notice","version":"200","properties":{"isread":self.read_notice,"activity":{
+                json!({"id":id,"version":"200","properties":{"isread":self.read_notice,"activity":{
+                "sourceUserImDisplayName":actor,"messagePreview":preview,
                 "activityType":"mentionInChat","sourceThreadId":CHAT,"sourceMessageId":"m1","activityTimestamp":"200"}}}),
             );
         }
@@ -229,9 +237,14 @@ impl Service {
             return response(200, json!({"messages":rows}));
         }
         if path.ends_with(CHAT) {
+            let thread = if self.direct_chat {
+                json!({"productThreadType":"OneToOneChat"})
+            } else {
+                json!({"productThreadType":"Chat","topic":"Synthetic group"})
+            };
             return response(
                 200,
-                json!({"id":CHAT,"threadProperties":{"productThreadType":"Chat","topic":"Synthetic group"},
+                json!({"id":CHAT,"threadProperties":thread,
                 "lastMessage":{"id":"m1","originalarrivaltime":"2026-03-01T10:00:00Z"}}),
             );
         }
