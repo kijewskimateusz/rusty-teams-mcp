@@ -38,7 +38,7 @@ impl Queue {
 fn line(text: &str) -> String {
     text.lines()
         .map(str::trim)
-        .find(|s| !s.is_empty())
+        .find(|value| !value.is_empty())
         .unwrap_or_default()
         .chars()
         .take(120)
@@ -74,7 +74,7 @@ impl Pending {
             if let Some(label) = subject
                 .into_iter()
                 .chain([text])
-                .find(|s| !s.trim().is_empty())
+                .find(|value| !value.trim().is_empty())
             {
                 return line(label);
             }
@@ -88,10 +88,10 @@ impl Pending {
         }
         let excerpt = dest["excerpt"].as_str().unwrap_or_default();
         match self.action.as_ref() {
-            Intent::AddReaction(r) | Intent::RemoveReaction(r) => {
-                format!("{} {}", r.emoji, excerpt)
+            Intent::AddReaction(reaction) | Intent::RemoveReaction(reaction) => {
+                format!("{} {}", reaction.emoji, excerpt)
             }
-            Intent::CreateChat(c) => c.topic.clone().unwrap_or_default(),
+            Intent::CreateChat(chat) => chat.topic.clone().unwrap_or_default(),
             Intent::UploadFile(file) => dest["file"]["name"].as_str().unwrap_or(&file.name).into(),
             Intent::ForwardMessages(forward) => line(
                 forward
@@ -102,7 +102,7 @@ impl Pending {
             ),
             Intent::MarkNotificationRead(_) => self.proposal.activity["excerpt"]
                 .as_str()
-                .filter(|s| !s.trim().is_empty())
+                .filter(|value| !value.trim().is_empty())
                 .or_else(|| dest["kind"].as_str())
                 .unwrap_or_default()
                 .into(),
@@ -149,24 +149,26 @@ impl Pending {
         let topic = dest["topic"]
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|value| !value.is_empty());
         if dest["chat_type"] == "oneOnOne" {
-            let other = dest["recipients"].as_object().and_then(|users| {
-                users
-                    .iter()
-                    .find(|(id, _)| Some(id.as_str()) != me)
-                    .and_then(|(_, name)| name.as_str())
-            });
+            let other = dest["recipients"]
+                .as_object()
+                .and_then(|users| users.iter().find(|(id, _)| Some(id.as_str()) != me));
             let sender = dest["sender"]
                 .as_str()
                 .filter(|_| dest["sender_id"].as_str().is_some_and(|id| Some(id) != me));
-            let peer = self.proposal.review_names.first().map(String::as_str);
-            let name = [peer, other, topic, sender]
+            let names = &self.proposal.review_names;
+            let peer = names.members.first().map(String::as_str);
+            let other_name = other.and_then(|(_, name)| name.as_str());
+            let other_id = other
+                .map(|(user_id, _)| user_id.as_str())
+                .or(names.peer_id.as_deref());
+            let name = [peer, other_name, topic, sender, other_id]
                 .into_iter()
                 .flatten()
                 .map(str::trim)
-                .find(|s| !s.is_empty())
-                .unwrap_or("One-to-one chat");
+                .find(|value| !value.is_empty())
+                .unwrap_or(id);
             return ("person", name.into());
         }
         if let Some(topic) = topic {
@@ -176,31 +178,41 @@ impl Pending {
             Value::Object(users) => users
                 .iter()
                 .filter(|(id, _)| Some(id.as_str()) != me)
-                .map(|(id, name)| name.as_str().filter(|s| !s.is_empty()).unwrap_or(id))
+                .map(|(id, name)| {
+                    name.as_str()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(id)
+                })
                 .collect(),
             Value::Array(users) => users
                 .iter()
-                .filter_map(|u| {
-                    u["name"]
+                .filter_map(|user| {
+                    user["name"]
                         .as_str()
-                        .or_else(|| u["address"].as_str())
-                        .or_else(|| u["user_id"].as_str())
+                        .or_else(|| user["address"].as_str())
+                        .or_else(|| user["user_id"].as_str())
                 })
                 .collect(),
             _ => self
                 .proposal
                 .review_names
+                .members
                 .iter()
                 .map(String::as_str)
                 .collect(),
         };
         match names.as_slice() {
             [] if id.is_empty() => ("person", "Teams account".into()),
-            [] if dest["chat_type"] == "meeting" => ("group", "Meeting chat".into()),
-            [] => ("group", "Group chat".into()),
+            [] if dest["chat_type"] == "meeting" => ("group", format!("Meeting chat · {id}")),
+            [] => ("group", format!("Group chat · {id}")),
             [one] if dest["chat_type"].is_null() => ("person", one.to_string()),
-            [a, b, c, others @ ..] if !others.is_empty() && !dest["recipients"].is_array() => {
-                ("group", format!("{a}, {b}, {c} +{}", others.len()))
+            [first, second, third, others @ ..]
+                if !others.is_empty() && !dest["recipients"].is_array() =>
+            {
+                (
+                    "group",
+                    format!("{first}, {second}, {third} +{}", others.len()),
+                )
             }
             _ => ("group", names.join(", ")),
         }

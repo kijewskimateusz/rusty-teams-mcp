@@ -605,13 +605,18 @@ Keep the MCP process running.
 Open **Write Approvals** in the menu. The oldest request opens first.
 Requests stay in arrival order across clients. Select any row to expand
 it in place and collapse the previous preview. Inspect the action, target,
-content and deadline. **Details** shows technical fields. Closing a preview
-leaves the request pending.
+content and deadline. For edits, open **Details** to see how the subject
+and mentions will change, followed by the technical fields. Omitting them
+keeps the existing subject and mentions. An empty subject clears it and
+`mentions: []` leaves names as plain text. Closing a preview leaves the
+request pending.
 
 Once the server records your decision, that row disappears. Select the next
 request yourself, even if only one remains. You can do this while Teams
-processes an approved change. If the menu cannot confirm a decision, refresh
-the queue and have your assistant check the original operation ID.
+processes an approved change. If the menu cannot confirm a decision, a
+warning stays visible even offline until you dismiss it or quit. Have your
+assistant check the original operation ID. A change in the count alone
+cannot confirm the decision.
 
 Chat messages, channel posts and replies must start sending within
 **five minutes of creation**. Approval queues the message without extending
@@ -645,15 +650,18 @@ returns `request_timeout` with a `reason` and no operation data.
 
 | `reason` | Next step |
 |---|---|
-| `wait_timeout` | Check the same ID again. The current call ran out of time. |
+| `wait_timeout` for `write_message`, `post_to_channel` or `reply_to_message` | Check the same ID again. The current call ran out of time. |
+| `wait_timeout` for any other write | Stop automatic checks on the first timeout. Report the outcome as unconfirmed and keep the ID for a later lookup without `wait_seconds`. |
 | `confirmation_timeout` | Stop waiting and explain that delivery is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
 
-If verification stalls when review expires, `wait_timeout` lets the client
-check the same ID again. Once sending starts, all clients share **five
-minutes** to confirm the outcome. Automatic waiting always ends within
-ten minutes of creation, even if the server cannot verify a rejection or
-expiry. A timeout or cancelled wait leaves the write alone. Never resend
-automatically. Continue tasks that depend on the send only after `succeeded`.
+Only the three message tools above have a shared confirmation deadline.
+Once sending starts, all clients share **five minutes** to confirm the
+outcome. Automatic waiting for these messages ends within ten minutes of
+creation, even if the server cannot verify a rejection or expiry. For
+other writes, the review deadline alone cannot bound the time needed to
+verify the outcome. A timeout or cancelled wait leaves the write alone.
+Never resend automatically. Continue tasks that depend on the write
+only after `succeeded`.
 
 Revoking an unsent operation invalidates its approval immediately, even if
 the journal cannot record the change. If you still have access, `get_operation`

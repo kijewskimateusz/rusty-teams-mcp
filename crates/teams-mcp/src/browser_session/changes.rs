@@ -28,6 +28,7 @@ pub(super) struct Service {
     downloads: usize,
     delayed_edit: bool,
     extra_member: bool,
+    changed_peer: bool,
     lose_reply: bool,
     hide_delivery: bool,
     reject_write: Option<u16>,
@@ -140,9 +141,14 @@ impl Service {
             return response(200, json!({"base64":png(),"contentType":"image/png"}));
         }
         if url.contains("/api/csa/") && path.ends_with(CHAT) {
+            let peer = if self.changed_peer {
+                "8:orgid:user-c"
+            } else {
+                "8:orgid:user-b"
+            };
             let mut rows = vec![
                 json!({"mri":"8:orgid:user-a","displayName":"Sample User"}),
-                json!({"mri":"8:orgid:user-b","displayName":"Alex"}),
+                json!({"mri":peer,"displayName":"Alex"}),
             ];
             if self.extra_member {
                 rows.push(json!({"mri":"8:orgid:user-c","displayName":"Alex"}));

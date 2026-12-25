@@ -164,7 +164,7 @@ fn account(settings: &Settings) -> Result<String> {
 #[derive(Default, Serialize)]
 pub struct Proposal {
     pub target: Value,
-    pub review_names: Vec<String>,
+    pub review_names: crate::requests::changes::ReviewNames,
     pub activity: Value,
 }
 

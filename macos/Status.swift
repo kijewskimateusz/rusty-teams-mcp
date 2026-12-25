@@ -170,6 +170,8 @@ final class MenuModel: ObservableObject {
 
     @Published var browser = "chrome"
     @Published var confirmingRemoval = false
+    // The popover is recreated on every opening. Keep no proposal data here.
+    @Published var hasUnconfirmedDecision = false
     var refreshing: Bool { refreshTask != nil }
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }

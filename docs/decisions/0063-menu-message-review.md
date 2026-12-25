@@ -8,8 +8,12 @@ superseded-by: 0075-wait-for-operation.md
 
 [ADR 0075](0075-wait-for-operation.md) keeps private menu review and
 shortens the deadline for message proposals. [ADR 0076](0076-menu-bar-readiness.md)
-supersedes the scope and timing of the pending count. The owner still
-opens each preview explicitly. See the
+supersedes the scope and timing of the pending count.
+[ADR 0079](0079-choose-a-proposal.md) replaces the oldest-send view with
+a queue of all pending changes. The oldest opens on entry. The owner can
+choose any row and continue as soon as the server records the decision,
+while Teams processes the change. Each decision still needs the selected
+proposal's ID and one-use proof. See the
 [menu permissions guide](../../crates/teams-mcp/README.md#menu-permissions)
 for current sending scopes and review settings.
 

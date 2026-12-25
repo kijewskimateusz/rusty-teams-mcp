@@ -338,28 +338,73 @@ async fn read_tools_describe_sending_even_without_any_send_grants() {
 }
 
 #[tokio::test]
+async fn both_transports_limit_automatic_wait_retries_to_message_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Fake::default().writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send, React], false).await;
+    let stdio = connect(&server).await;
+    let (http, _other, listener) = http_clients(&server).await;
+    for client in [&stdio, &http] {
+        let info = client.peer_info().unwrap();
+        let instructions = info.instructions.as_deref().unwrap();
+        let tools = client.list_all_tools().await.unwrap();
+        let description = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+        };
+        for guidance in [instructions, description("get_operation")] {
+            for send in ["write_message", "post_to_channel", "reply_to_message"] {
+                assert!(guidance.contains(send), "{guidance}");
+            }
+            assert!(guidance.contains("wait_timeout"));
+            assert!(guidance.contains("For other writes, stop"));
+            assert!(guidance.contains("unconfirmed"));
+            assert!(guidance.contains("without wait_seconds"));
+            assert!(guidance.contains("Never resend automatically"));
+        }
+        for name in ["write_message", "add_reaction"] {
+            assert_eq!(description(name).matches("pending_review").count(), 1);
+            assert!(description(name).contains("get_operation"));
+        }
+        assert!(!description("get_conversation").contains("pending_review"));
+    }
+    listener.abort();
+}
+
+#[tokio::test]
 async fn http_pending_reaction_guides_both_clients_until_a_decision() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[React], false).await;
-    let (a, b, http) = http_clients(&server).await;
-    let tools = a.list_all_tools().await.unwrap();
-    let tool = tools.iter().find(|t| t.name == "add_reaction").unwrap();
+    let (first_client, second_client, http) = http_clients(&server).await;
+    let tools = first_client.list_all_tools().await.unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "add_reaction")
+        .unwrap();
     assert_eq!(
         json!(tool.output_schema)["properties"]["next_action"]["const"],
         "wait_for_owner_approval"
     );
     let args = json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"http-review"});
-    let pending = call(&a, "add_reaction", args.clone()).await;
+    let pending = call(&first_client, "add_reaction", args.clone()).await;
     assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
     assert_eq!(pending["next_action"], "wait_for_owner_approval");
-    assert_eq!(call(&a, "add_reaction", args).await, pending);
+    assert_eq!(call(&first_client, "add_reaction", args).await, pending);
     let status = json!({"operation_id":pending["operation_id"]});
-    assert_eq!(call(&b, "get_operation", status.clone()).await, pending);
+    assert_eq!(
+        call(&second_client, "get_operation", status.clone()).await,
+        pending
+    );
     let preview = server.review().unwrap().unwrap();
     decide(&server, &preview, false).await.unwrap();
-    let rejected = call(&a, "get_operation", status).await;
+    let rejected = call(&first_client, "get_operation", status).await;
     assert_eq!(rejected["state"], "rejected");
     assert!(rejected.get("review_location").is_none());
     assert!(fake.sent().is_empty());

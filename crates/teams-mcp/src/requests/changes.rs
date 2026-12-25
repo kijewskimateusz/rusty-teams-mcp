@@ -19,6 +19,12 @@ use crate::operations::{Create, Intent, Scope};
 use crate::profile::valid_channel;
 use crate::requests::{Notification, Page, Reader, valid_id};
 
+#[derive(Default, serde::Serialize)]
+pub struct ReviewNames {
+    pub members: Vec<String>,
+    pub peer_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Prepared {
     pub snapshot: Value,
@@ -43,11 +49,11 @@ impl Prepared {
         mut reviewed: Value,
     ) -> bool {
         let mut current = self.proposal(account);
-        if scope.permission == crate::policy::Permission::Send {
-            for proposal in [&mut reviewed, &mut current] {
-                let Some(dest) = proposal["destination"].as_object_mut() else {
-                    return false;
-                };
+        for proposal in [&mut reviewed, &mut current] {
+            let Some(dest) = proposal["destination"].as_object_mut() else {
+                return false;
+            };
+            if scope.permission == crate::policy::Permission::Send {
                 // inspect() still resolves the destination and checks each explicit mention.
                 if scope.conversation_id.as_deref().is_some_and(valid_channel)
                     || matches!(
@@ -61,6 +67,15 @@ impl Prepared {
                     for field in ["version", "subject", "excerpt"] {
                         dest.remove(field);
                     }
+                }
+            } else {
+                // Message actions and read horizons gained chat labels for display only.
+                // Other actions such as file sharing already bind the reviewed chat topic.
+                dest.remove("chat_type");
+                if scope.message_id.is_some()
+                    || scope.permission == crate::policy::Permission::ReadState
+                {
+                    dest.remove("topic");
                 }
             }
         }
@@ -230,12 +245,12 @@ impl Reader<'_> {
 
     /// Personal actions have no audience to recheck. Look up display names
     /// only when preparing the owner's preview, before the final account check.
-    pub async fn review_names(&self, dest: &Value) -> Result<Vec<String>> {
+    pub async fn review_names(&self, dest: &Value) -> Result<ReviewNames> {
         let direct = dest["chat_type"] == "oneOnOne";
         let untitled_group = matches!(dest["chat_type"].as_str(), Some("group" | "meeting"))
             && dest["topic"].as_str().is_none_or(|s| s.trim().is_empty());
         if !(direct || untitled_group) || !dest["recipients"].is_null() {
-            return Ok(Vec::new());
+            return Ok(ReviewNames::default());
         }
         let id = dest["conversation_id"]
             .as_str()
@@ -243,18 +258,24 @@ impl Reader<'_> {
         let mut members = match self.recipients(id, None).await {
             Ok(members) => members,
             Err(error) if error.ends_session() => return Err(error),
-            Err(_) => return Ok(Vec::new()),
+            Err(_) => return Ok(ReviewNames::default()),
         };
         members.remove(&self.account.identity.user_id);
         if direct && members.len() != 1 {
-            return Ok(Vec::new());
+            return Ok(ReviewNames::default());
         }
-        Ok(members
+        let peer_id = if direct {
+            members.keys().next().cloned()
+        } else {
+            None
+        };
+        let members = members
             .into_values()
             .flatten()
             .filter(|name| !name.trim().is_empty())
             .map(|name| name.trim().chars().take(120).collect())
-            .collect())
+            .collect();
+        Ok(ReviewNames { members, peer_id })
     }
 
     async fn horizon(

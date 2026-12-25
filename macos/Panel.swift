@@ -33,15 +33,30 @@ struct Panel: View {
         }
         if !snapshot.isReady {
             review.lock(during: model.busy)
-        } else if review.open, model.canReview, previous.pendingMessages != snapshot.pendingMessages,
-                  review.rows.count != (snapshot.pendingMessages ?? 0), review.outcome.isEmpty {
+        } else if review.open, previous.pendingMessages != snapshot.pendingMessages,
+                  review.rows.count != (snapshot.pendingMessages ?? 0) {
             Task { await review.refresh(model) }
+        }
+    }
+
+    @ViewBuilder var decisionWarning: some View {
+        if model.hasUnconfirmedDecision {
+            HStack(alignment: .top) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("Couldn’t confirm your decision. The change may already be in progress. Ask your assistant to check its status.")
+                    .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                Button { model.hasUnconfirmedDecision = false } label: {
+                    Label("Dismiss warning", systemImage: "xmark").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
     private var dashboard: some View {
         VStack(spacing: 11) {
             header
+            decisionWarning
             sessionCard
             if model.current.canEdit || model.current.server == .active { serverCard }
             if model.current.isReady {

@@ -34,6 +34,8 @@ Show what will change and where, with context specific to the action.
 For example, show a reaction beside the message it targets and a deletion
 with the message that will disappear. Name the action on the confirmation
 button. Keep technical details collapsed by default.
+For edits, start **Details** with a plain-language explanation of what
+happens to the original subject and mentions.
 
 Use the [private owner channel](0048-mcp-reviewed-writes.md) for the list,
 preview and decision. Only the selected preview carries its one-use proof.
@@ -49,6 +51,9 @@ with the oldest pending proposal expanded again.
 Each decision requires a fresh gesture. A double-click or a held key
 must never decide two proposals. A change in the pending count cannot
 confirm a decision if the acknowledgement was lost.
+Clear the private preview and show a warning even on the offline dashboard.
+Keep only the fact that a decision was unconfirmed until the owner dismisses
+the warning or quits the app.
 
 ## Consequences
 

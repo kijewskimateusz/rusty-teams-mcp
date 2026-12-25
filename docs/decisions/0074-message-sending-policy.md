@@ -5,6 +5,10 @@ date: 2026-12-24
 
 # ADR 0074 — Distinguish sending policy from the outcome of a message
 
+[ADR 0080](0080-pending-review-guidance.md) extends the pending review
+instructions to every write. The sending policy and the explanation of
+a blocked send still apply only to chat messages, channel posts and replies.
+
 ## Context
 
 An assistant can read chats A and B while the owner permits sending only

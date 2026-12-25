@@ -39,6 +39,7 @@ struct MessagePreview: Decodable {
         let file: File?
         struct File: Decodable { let name: String }
         let subject: String?
+        let preservedMentions: [Request.Mention]?
         let createdAt: Date?
         let imagePreviews: [Thumbnail]?
         let sender, excerpt, messageId, currentText, kind, existingChat: String?
@@ -156,7 +157,36 @@ struct MessagePreview: Decodable {
         reviewedTarget.removeValue(forKey: "destination")
         item.details = try fields(originalRequest) + "\n\nDestination\n" + fields(location)
             + "\n\nSigned in as\n" + fields(reviewedTarget)
+        if tool == .edit {
+            item.details = item.editSummary + "\n\n" + item.details
+        }
         return item
+    }
+
+    private var editSummary: String {
+        func quoted(_ value: String) -> String { literal(String(reflecting: value)) }
+        let destination = target.destination
+        let original = destination.subject ?? ""
+        var lines: [String] = []
+        if let subject = request.subject {
+            if subject.isEmpty {
+                lines.append(original.isEmpty ? "No subject" : "Remove subject " + quoted(original))
+            } else if original.isEmpty {
+                lines.append("Set subject to " + quoted(subject))
+            } else {
+                lines.append("Change subject from \(quoted(original)) to \(quoted(subject))")
+            }
+        } else if !original.isEmpty {
+            lines.append("Keep subject " + quoted(original))
+        }
+        let mentions = request.mentions ?? destination.preservedMentions ?? []
+        if !mentions.isEmpty {
+            let label = request.mentions == nil ? "Keep mentions " : "Mentions after edit "
+            lines.append(label + mentions.map { quoted("@" + $0.name) }.joined(separator: ", "))
+        } else {
+            lines.append(request.mentions == nil ? "No mentions" : "Remove all mentions (names stay as plain text)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     func decision(approve: Bool) throws -> Data {
@@ -169,10 +199,10 @@ struct MessagePreview: Decodable {
         enum Kind: String, Decodable {
             case person, group, channel
 
-            var icon: String {
+            func icon(filled: Bool) -> String {
                 switch self {
-                case .person: return "person.fill"
-                case .group: return "person.2.fill"
+                case .person: return filled ? "person.fill" : "person"
+                case .group: return filled ? "person.2.fill" : "person.2"
                 case .channel: return "number"
                 }
             }
@@ -200,7 +230,7 @@ struct ReviewSummary: Decodable, Identifiable {
     let operationId, title, context: String
     let tool: MessagePreview.Request.Tool
     let reply: Bool
-    let kind: String
+    let kind: MessagePreview.Recipient.Kind
     let expires: Date
 
     static func decode(_ data: Data) throws -> [Self] {
@@ -229,7 +259,6 @@ final class MessageReviewPage: ObservableObject {
     private var refreshPending = false
 
     static let unavailable = "This request is no longer available."
-    static let unconfirmed = "Couldn’t confirm your decision. Refresh the queue before trying again."
 
     private func collapse() {
         preview = nil
@@ -282,7 +311,7 @@ final class MessageReviewPage: ObservableObject {
             if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
                 collapse()
                 outcome = Self.unavailable
-            } else {
+            } else if outcome != Self.unavailable {
                 outcome = ""
             }
         } catch {
@@ -335,7 +364,8 @@ final class MessageReviewPage: ObservableObject {
             // A count change or a lost helper response cannot acknowledge this ID.
             collapse()
             rows = []
-            outcome = Self.unconfirmed
+            model.hasUnconfirmedDecision = true
+            outcome = "Refresh to see pending requests."
             return
         }
         collapse()

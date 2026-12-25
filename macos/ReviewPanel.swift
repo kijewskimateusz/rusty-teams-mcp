@@ -41,6 +41,12 @@ extension Panel {
         .help("Review pending Teams changes")
     }
 
+    var reviewCount: (value: Int, label: String)? {
+        guard model.current.isReady else { return nil }
+        let count = model.current.pendingMessages ?? 0
+        return (count, count == 1 ? "1 pending request" : "\(count) pending requests")
+    }
+
     var reviewPage: some View {
         VStack(spacing: 11) {
             HStack {
@@ -50,12 +56,15 @@ extension Panel {
                 Button { Task { await review.refresh(model) } } label: {
                     Image(systemName: "arrow.clockwise")
                 }.buttonStyle(.plain).help("Refresh pending requests")
-                Text("\(review.rows.count)").fontWeight(.semibold).foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.1), in: Capsule())
-                    .accessibilityLabel("\(review.rows.count) pending requests")
+                if let count = reviewCount {
+                    Text("\(count.value)").fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.1), in: Capsule())
+                        .accessibilityLabel(count.label)
+                }
             }
             .overlay { Text("Write Approvals").fontWeight(.semibold).allowsHitTesting(false) }
+            decisionWarning
             if !review.outcome.isEmpty {
                 Text(review.outcome).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if review.rows.isEmpty {
@@ -95,12 +104,12 @@ extension Panel {
                 } else {
                     Button { Task { await review.select(row.id, model: model) } } label: {
                         HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: row.kind == "channel" ? "number" :
-                                    row.kind == "group" ? "person.2" : "person")
+                            Image(systemName: row.kind.icon(filled: false))
                                 .foregroundStyle(.secondary).frame(width: 17)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Text(verbatim: literal(row.title)).fontWeight(.semibold).lineLimit(1)
+                                        .truncationMode(.middle)
                                     Spacer(minLength: 3)
                                     deadline(row.expires, full: false)
                                 }
@@ -137,7 +146,7 @@ extension Panel {
         return VStack(alignment: .leading, spacing: 10) {
             Button { Task { await review.select(item.operationId, model: model) } } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: recipient.kind.icon).foregroundStyle(Color.accentColor)
+                    Image(systemName: recipient.kind.icon(filled: true)).foregroundStyle(Color.accentColor)
                         .frame(width: 30, height: 30).background(Color.accentColor.opacity(0.1), in: Circle())
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: name).fontWeight(.semibold).lineLimit(3).truncationMode(.middle)

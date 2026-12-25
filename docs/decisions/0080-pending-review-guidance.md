@@ -28,7 +28,11 @@ to take effect and give the location and deadline in the owner's local
 time. Follow the [existing operation](0075-wait-for-operation.md) through
 `get_operation` using the same ID. Only a confirmed success allows
 dependent work to proceed. Never repeat a write to check its outcome.
-Use the deadline returned for each operation. The common review window
+Use the deadline returned for each operation. Only ordinary message sends
+have the automatic confirmation deadline in ADR 0075. For other writes,
+stop automatic checks on the first `wait_timeout`, report the unconfirmed
+outcome and keep the ID for a later lookup without `wait_seconds`.
+The common review window
 is tracked separately in [#38](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/38).
 
 ## Consequences
