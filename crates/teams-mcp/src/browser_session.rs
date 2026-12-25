@@ -38,7 +38,9 @@ impl Manager {
     }
 
     async fn operation(self: &Arc<Self>, id: &str) -> Result<Value> {
-        self.call_operation(id).await.map_err(|error| error.code)
+        self.call_operation(id, None)
+            .await
+            .map_err(|error| error.code)
     }
 
     async fn extra_read(

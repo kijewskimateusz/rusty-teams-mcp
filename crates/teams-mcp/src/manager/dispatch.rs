@@ -1,4 +1,3 @@
-use chrono::Utc;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::journal::{Record, State};
 use super::{Local, Manager, SessionLoss, Stage};
-use crate::error::{CallError, CallResult, Failure, Result};
+use crate::error::{CallError, CallReason, CallResult, Failure, Result};
 use crate::operations::{Intent, Scope, hash};
 use crate::policy::Permission;
 use crate::profile::Settings;
@@ -15,10 +14,25 @@ use crate::requests::{Key, Read, Reader};
 
 const READ_LIMIT: Duration = Duration::from_secs(100);
 
+// Only the local submission check can say that this call created no proposal.
+// In particular, a Teams 403 and a denied lookup may follow a real send.
+fn submission_error(code: Failure, scope: &Scope, settings: &Settings) -> CallError {
+    let mut error = CallError::from(code);
+    if code == Failure::AccessDenied
+        && scope.permission == Permission::Send
+        && let Some(id) = scope.conversation_id.as_deref()
+        && crate::requests::allowed(settings, id)
+        && !settings.sends_to(id)
+    {
+        error.reason = Some(CallReason::SendingNotAllowed);
+    }
+    error
+}
+
 impl Local {
-    fn check_scope(&self, scope: &Scope) -> Result<()> {
+    fn check_scope(&self, scope: &Scope, settings: &Settings) -> Result<()> {
         self.authorize(&Read::Me)?;
-        scope.authorize(&self.settings)?;
+        scope.authorize(settings)?;
         if let Some(source) = &scope.forward_source {
             for msg in &source.message_ids {
                 let root = source
@@ -91,7 +105,9 @@ impl Manager {
         let (settings, generation, loss, access) = {
             let mut local = self.local.lock().unwrap();
             local.authorize(&Read::Me)?;
-            scope.authorize(&local.settings)?;
+            scope
+                .authorize(&local.settings)
+                .map_err(|code| submission_error(code, &scope, &local.settings))?;
             action.validate()?;
             (
                 local.settings.clone(),
@@ -110,8 +126,20 @@ impl Manager {
             return Err(CallError::lost(Failure::WriteNotStarted));
         }
         self.local.lock().unwrap().check(&generation)?;
-        scope.authorize(&access.lock().unwrap())?;
+        {
+            let settings = access.lock().unwrap();
+            scope
+                .authorize(&settings)
+                .map_err(|code| submission_error(code, &scope, &settings))?;
+        }
         let mut stage = Stage::Verification;
+        let mut reason = None;
+        let mut check_submission = |local: &Local| {
+            let continuous = access.lock().unwrap();
+            local.check_scope(&scope, &continuous).inspect_err(|&code| {
+                reason = submission_error(code, &scope, &continuous).reason;
+            })
+        };
         let reserve = async {
             let account = self
                 .connect(&mut active, &settings, &mut stage, &generation)
@@ -127,7 +155,7 @@ impl Manager {
                 {
                     return Ok((old, false));
                 }
-                local.check_scope(&scope)?;
+                check_submission(&local)?;
             }
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
@@ -141,7 +169,7 @@ impl Manager {
             }
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
-            local.check_scope(&scope)?;
+            check_submission(&local)?;
             let item = local.queue.reserve(
                 &access.lock().unwrap(),
                 action,
@@ -173,7 +201,13 @@ impl Manager {
         });
         let result = self
             .finish_request(&mut active, stage, result, &generation)
-            .await?;
+            .await
+            .map_err(|mut error| {
+                if !error.session_lost && error.code == Failure::AccessDenied {
+                    error.reason = reason;
+                }
+                error
+            })?;
         if queued.is_none() {
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
@@ -192,9 +226,12 @@ impl Manager {
     fn expire_later(self: &Arc<Self>, item: Record) {
         // Expire the body even if the owner never opens review.
         let manager = Arc::downgrade(self);
-        let wait = (item.deadline - Utc::now()).to_std().unwrap_or_default();
+        let wait = (item.deadline - self.local.lock().unwrap().queue.now())
+            .to_std()
+            .unwrap_or_default();
+        let deadline = tokio::time::Instant::now() + wait;
         tokio::spawn(async move {
-            tokio::time::sleep(wait + Duration::from_millis(10)).await;
+            tokio::time::sleep_until(deadline).await;
             if let Some(manager) = manager.upgrade() {
                 let mut local = manager.local.lock().unwrap();
                 if local.queue.pending.contains_key(&item.operation_id) {
@@ -231,7 +268,7 @@ impl Manager {
             if job.record.state != State::Queued {
                 return Ok(job.record.view());
             }
-            if let Err(err) = local.check_scope(&item.scope) {
+            if let Err(err) = local.check_scope(&item.scope, &local.settings) {
                 local
                     .queue
                     .finish_pending(&item.operation_id, State::Expired, Some(err))?;
@@ -259,7 +296,7 @@ impl Manager {
             }
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
-            local.check_scope(&item.scope)?;
+            local.check_scope(&item.scope, &local.settings)?;
             if !local
                 .queue
                 .pending
@@ -268,10 +305,7 @@ impl Manager {
             {
                 return Err(Failure::ReviewExpired);
             }
-            if item.deadline <= Utc::now() {
-                return Err(Failure::ReviewExpired);
-            }
-            local
+            item = local
                 .queue
                 .finish_pending(&item.operation_id, State::Executing, None)?;
             let dispatch = generation.child_token();

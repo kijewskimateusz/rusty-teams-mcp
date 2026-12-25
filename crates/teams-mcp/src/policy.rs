@@ -1,10 +1,19 @@
 //! Explicit owner grants, independent of the client's read grants.
 use mcp::Access;
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Failure, Result};
 use crate::profile::Settings;
 use crate::requests::allowed;
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SendingPolicy {
+    Blocked,
+    ApprovalRequired,
+    Direct,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +98,16 @@ impl Grant {
 }
 
 impl Settings {
+    pub(crate) fn sending_policy(&self, id: &str) -> SendingPolicy {
+        if !self.sends_to(id) {
+            SendingPolicy::Blocked
+        } else if self.skip_review {
+            SendingPolicy::Direct
+        } else {
+            SendingPolicy::ApprovalRequired
+        }
+    }
+
     pub fn sends_to(&self, id: &str) -> bool {
         allowed(self, id)
             && if crate::profile::valid_channel(id) {

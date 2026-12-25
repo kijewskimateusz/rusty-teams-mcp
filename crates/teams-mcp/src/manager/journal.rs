@@ -11,12 +11,15 @@ use uuid::Uuid;
 
 use crate::error::{Failure, Result};
 use crate::operations::{Intent, Scope, hash};
+use crate::policy::Permission;
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 const RETENTION_DAYS: i64 = 7;
-const REVIEW_MINUTES: i64 = 10;
+const MESSAGE_REVIEW: Duration = Duration::minutes(5);
+const MESSAGE_CONFIRMATION: Duration = Duration::minutes(5);
+const OTHER_REVIEW: Duration = Duration::minutes(10);
 const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,'$.state','expired')
     WHERE json_extract(record,'$.state') IN ('pending_review','queued')";
 
@@ -63,6 +66,8 @@ pub struct Record {
     pub state: State,
     pub created_at: DateTime<Utc>,
     pub deadline: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmation_deadline: Option<DateTime<Utc>>,
     expires: DateTime<Utc>,
     pub client_id: String,
     pub error: Option<Failure>,
@@ -74,6 +79,18 @@ pub struct Record {
 }
 
 impl Record {
+    pub(super) fn automatic_wait_deadline(&self) -> Option<DateTime<Utc>> {
+        if self.scope.permission != Permission::Send {
+            return None;
+        }
+        // Even a rejection or expiry needs verification before it can be disclosed.
+        // Without a dispatch time, use the outer limit from message creation.
+        Some(
+            self.confirmation_deadline
+                .unwrap_or(self.created_at + MESSAGE_REVIEW + MESSAGE_CONFIRMATION),
+        )
+    }
+
     pub fn view(&self) -> Value {
         let c = &self.receipt;
         let mut data = json!({
@@ -120,6 +137,10 @@ impl Record {
         }
         if self.state == State::PendingReview {
             data["review_before"] = json!(self.deadline);
+            if self.scope.permission == Permission::Send {
+                data["review_location"] = json!("Teams MCP → Write Approvals");
+                data["next_action"] = json!("wait_for_owner_approval");
+            }
         }
         if self.state == State::Unknown {
             data["warning"] = json!("delivery_unknown_do_not_resend");
@@ -150,6 +171,9 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Queue {
     db: Option<Connection>,
+    pub(super) changes: tokio::sync::watch::Sender<()>,
+    #[cfg(test)]
+    clock: std::sync::OnceLock<(DateTime<Utc>, tokio::time::Instant)>,
     retry_expiry: bool,
     pub pending: BTreeMap<String, Pending>,
     retry_changes: BTreeMap<String, Record>,
@@ -162,6 +186,20 @@ impl From<rusqlite::Error> for Failure {
 }
 
 impl Queue {
+    #[cfg(not(test))]
+    pub(super) fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    // Let paused Tokio tests advance journal time and the timers together.
+    #[cfg(test)]
+    pub(super) fn now(&self) -> DateTime<Utc> {
+        let (utc, start) = self
+            .clock
+            .get_or_init(|| (Utc::now(), tokio::time::Instant::now()));
+        *utc + start.elapsed()
+    }
+
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
         if let Some(db) = &self.db {
             if self.retry_expiry {
@@ -210,7 +248,7 @@ impl Queue {
     }
 
     fn expire(&mut self) -> Result<()> {
-        let now = Utc::now();
+        let now = self.now();
         let stale: Vec<_> = self
             .pending
             .iter()
@@ -228,6 +266,7 @@ impl Queue {
     }
 
     pub fn revoke(&mut self) {
+        self.changes.send_replace(());
         self.pending.clear();
         self.retry_changes.clear();
         // Block lookups and reservations until expiry succeeds. A live dispatch
@@ -241,6 +280,7 @@ impl Queue {
     // Keep unrelated proposals alive even if persisting a revocation fails.
     // Retry just the affected records on the next authorized lookup.
     pub fn restrict(&mut self, settings: &Settings) {
+        self.changes.send_replace(());
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
             if job.record.scope.authorize(settings).is_err() {
@@ -312,8 +352,13 @@ impl Queue {
         }
         let scope = action.scope();
         let automatic = scope.authorize(settings)?;
-        let now = Utc::now();
-        let mut deadline = now + Duration::minutes(REVIEW_MINUTES);
+        let now = self.now();
+        let mut deadline = now
+            + if scope.permission == Permission::Send {
+                MESSAGE_REVIEW
+            } else {
+                OTHER_REVIEW
+            };
         if let Some(proof) = &draft {
             deadline = deadline.min(proof.send_at);
             // Moving a draft later still has to beat the original delivery time.
@@ -332,6 +377,7 @@ impl Queue {
             state,
             created_at: now,
             deadline,
+            confirmation_deadline: None,
             expires: now + Duration::days(RETENTION_DAYS),
             client_id: chatsvc::new_client_message_id(),
             error: None,
@@ -366,6 +412,7 @@ impl Queue {
 
     pub fn save(&mut self, item: &Record) -> Result<()> {
         let saved = self.persist(item);
+        self.changes.send_replace(());
         self.retry_changes.remove(&item.operation_id);
         if saved.is_err() {
             // The on-disk state may precede the last network request. Reopen
@@ -388,7 +435,7 @@ impl Queue {
     }
 
     pub fn pending_messages(&self) -> usize {
-        let now = Utc::now();
+        let now = self.now();
         self.pending
             .values()
             .filter(|p| p.record.state == State::PendingReview && p.record.deadline > now)
@@ -443,12 +490,24 @@ impl Queue {
         state: State,
         error: Option<Failure>,
     ) -> Result<Record> {
+        let now = self.now();
+        if state == State::Executing
+            && self
+                .pending
+                .get(id)
+                .is_some_and(|job| job.record.deadline <= now)
+        {
+            return Err(Failure::ReviewExpired);
+        }
         let mut item = self
             .pending
             .remove(id)
             .ok_or(Failure::ReviewExpired)?
             .record;
         item.state = state;
+        if state == State::Executing && item.scope.permission == Permission::Send {
+            item.confirmation_deadline = Some(now + MESSAGE_CONFIRMATION);
+        }
         item.error = error;
         self.save(&item)?;
         Ok(item)
@@ -589,7 +648,7 @@ mod tests {
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
             automatic.deadline,
-            automatic.created_at + Duration::minutes(10)
+            automatic.created_at + Duration::minutes(5)
         );
         let past = Utc::now() - Duration::seconds(1);
         settings.skip_review = false;

@@ -35,7 +35,9 @@ fn current_reaction(row: &store::MessageRecord, me: &str, emoji: &str) -> bool {
 }
 
 pub(super) fn still_allowed(record: &Record, generation: &CancellationToken) -> Result<()> {
-    if generation.is_cancelled() || record.deadline <= Utc::now() {
+    // Message dispatch may span the review deadline, for example during an image upload.
+    let sending = record.scope.permission == Permission::Send && record.state == State::Executing;
+    if generation.is_cancelled() || (!sending && record.deadline <= Utc::now()) {
         return Err(Failure::ReviewExpired);
     }
     Ok(())

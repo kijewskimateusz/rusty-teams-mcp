@@ -161,7 +161,10 @@ input!(Mark {
 input!(Unread {idempotency_key:String,conversation_id:String,message_id:Option<String>});
 input!(Notice {idempotency_key:String,conversation_id:Option<String>,notification_id:String});
 input!(Operation {
-    operation_id: String
+    operation_id: String,
+    /// Wait locally for a change for up to 1–30 seconds. Omit for an immediate lookup.
+    #[schemars(range(min = 1, max = 30))]
+    wait_seconds: Option<u64>
 });
 input!(People { query: String });
 input!(#[derive(PartialEq, Eq, Hash)] Image {conversation_id:String,thread_root_id:Option<String>,message_id:String,image_id:String});

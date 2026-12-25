@@ -1,8 +1,11 @@
 //! Stateful synthetic Teams endpoints. The default read fixtures still reject
 //! every unexpected write. Only these cases enable the mutable fake.
+mod client;
 mod collections;
 mod journal;
+mod operation_wait;
 mod scheduled;
+mod sending;
 mod session_loss;
 mod transfers;
 

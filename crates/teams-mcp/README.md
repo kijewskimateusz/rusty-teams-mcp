@@ -167,10 +167,10 @@ server releases results. Reading a page sends no read acknowledgement.
 |---|---|---|
 | `session_status` | `{}` | Local state, time of last verification, browser, access and latest error code |
 | `get_me` | `{}` | Account and home organization verified online |
-| `list_chats` | `{"limit":10,"unread_only":true}` | Permitted chats, including older pages beyond the first 200 |
+| `list_chats` | `{"limit":10,"unread_only":true}` | Permitted chats and their [sending policy](#can-i-send-a-message), including older pages beyond the first 200 |
 | `list_teams` | `{"query":"Platform"}` | Teams containing at least one permitted channel |
-| `list_channels` | `{"team_id":"team"}` | Channels, team IDs and membership types |
-| `get_conversation` | `{"conversation_id":"48:notes","include_members":true}` | Conversation metadata and optionally up to 200 members |
+| `list_channels` | `{"team_id":"team"}` | Channels, team IDs, membership types and sending policy |
+| `get_conversation` | `{"conversation_id":"48:notes","include_members":true}` | Conversation metadata, sending policy and optionally up to 200 members |
 | `read_messages` | `{"conversation_id":"48:notes","limit":10}` | A chat page in chronological order, channel posts by activity, or a thread when `thread_root_id` is supplied |
 | `list_threads` | `{"conversation_id":"19:example@thread.tacv2"}` | Posts by thread activity, with preview counts |
 | `get_thread` | `{"conversation_id":"19:example@thread.tacv2","thread_root_id":"post"}` | A separate `root` and a page of `replies` |
@@ -532,6 +532,32 @@ history and the local search index. On a read error with `resync_required`,
 retry the original read without a cursor. Image reads check the current message
 and its parent again. Only supported Teams-hosted images can be fetched.
 
+## Can I send a message?
+
+For a permission question, use `get_conversation` with the exact ID or
+read `sending_policy` on a chat or channel in the list. This works even
+when the send tool is hidden. Checking the policy creates no proposal.
+Never try a write to discover access.
+
+| `sending_policy` | What to tell the user |
+|---|---|
+| `blocked` | Sending is disabled here. There is no request to approve. The owner can change **Send** under **Permissions → Chats** or **Permissions → Channels**. |
+| `approval_required` | I can submit a message for your approval. |
+| `direct` | I can send immediately when you ask me to. |
+
+This describes a new `write_message`, `post_to_channel` or
+`reply_to_message` at the time of the read. An explicit send request
+needs no preliminary lookup or second confirmation in chat. Permissions
+can change before submission. An ordinary send cannot guarantee that
+the owner will be asked to approve it.
+
+If a local Send check blocks a readable destination before submission,
+the tool returns `access_denied` with `reason: sending_not_allowed`,
+`operation_created: false` and `next_action: check_send_permissions`.
+This applies only to the current call. A generic denial or a blocked
+retry cannot rule out an earlier send. Never bypass a block with another
+tool or turn a failed reply into a new post.
+
 ## Review a write
 
 For a personal note, allow both reading and sending to `48:notes`. Keep
@@ -548,18 +574,47 @@ will send a real note if you approve it on a live account.
 }
 ```
 
-The result contains `pending_review`, an `operation_id` and a deadline. Keep
-the MCP process running.
+For a message in `pending_review`, tell the user once that it is unsent,
+where to review it (`review_location`, **Teams MCP → Write Approvals**)
+and when it expires (`review_before`, converted to local time). The
+`next_action` is `wait_for_owner_approval`. Keep the MCP process running.
 
 Open **Write Approvals** in the menu. Inspect the oldest pending action,
 its content and destination. Approve once or decline. Closing the preview
-leaves it pending for up to ten minutes or an earlier deadline. A changed roster, target or version prevents
-dispatch. The server checks again just before writing. There can still be a
-race if Teams changes after that check.
+leaves it pending. Chat messages, channel posts and replies must start
+sending within **five minutes of creation**. Approval queues the message
+without extending this deadline. Other writes have up to ten minutes or
+an earlier scheduled deadline. A changed roster, target or version prevents
+dispatch. The server checks again just before writing. There can still be
+a race if Teams changes after that check.
 
 Use `get_operation` with `{"operation_id":"<returned ID>"}` to check the outcome.
 Reusing a key with identical arguments returns the existing operation. Different
 arguments give `idempotency_conflict`. Use a fresh key for a new intent.
+
+To wait for a change, pass `wait_seconds` (an integer from 1 through 30)
+with the same operation ID. Omitting it checks immediately. For example,
+the following call waits up to 30 seconds, including verification.
+
+```json
+{"operation_id":"00000000000040008000000000000017","wait_seconds":30}
+```
+
+Repeat while the message is pending, queued or executing. An unchanged
+result needs no reminder. If verification runs out of time, the tool
+returns `request_timeout` with a `reason` and no operation data.
+
+| `reason` | Next step |
+|---|---|
+| `wait_timeout` | Check the same ID again. The current call ran out of time. |
+| `confirmation_timeout` | Stop waiting and explain that delivery is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
+
+If verification stalls when review expires, `wait_timeout` lets the client
+check the same ID again. Once sending starts, all clients share **five
+minutes** to confirm the outcome. Automatic waiting always ends within
+ten minutes of creation, even if the server cannot verify a rejection or
+expiry. A timeout or cancelled wait leaves the write alone. Never resend
+automatically. Continue tasks that depend on the send only after `succeeded`.
 
 Revoking an unsent operation invalidates its approval immediately, even if
 the journal cannot record the change. If you still have access, `get_operation`
