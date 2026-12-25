@@ -22,8 +22,12 @@ final class ClientSetup: ObservableObject {
     @Published private(set) var feedback = ""
     private var interruptedPortEdit: String?
 
-    init(status: SessionStatus = .unavailable, attemptedPort: UInt16? = nil) {
-        portText = String(attemptedPort ?? status.httpPort ?? Installation.port)
+    init(status: SessionStatus = .unavailable) {
+        portText = String(status.httpPort ?? Installation.port)
+    }
+
+    init(model: MenuModel) {
+        portText = String(model.attemptedPort ?? model.current.httpPort ?? Installation.port)
     }
 
     var port: UInt16? {

@@ -42,7 +42,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 await model.prepareForDisplay()
                 guard !Task.isCancelled else { return }
                 // Size the first frame from the complete local snapshot.
-                let setup = ClientSetup(status: model.current, attemptedPort: model.portInUse)
+                let setup = ClientSetup(model: model)
                 let panel = Panel(model: model, setup: setup, permissions: PermissionPage(),
                                   review: MessageReviewPage()) { [weak self] in
                     self?.quit()

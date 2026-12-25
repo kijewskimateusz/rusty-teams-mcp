@@ -17,7 +17,8 @@ approvals. Specify which one changes when describing a permissions bug.
 
 | Question | Start here |
 |---|---|
-| Which session does an HTTP client use? | [One Teams session](../decisions/0059-single-session.md) and [Streamable HTTP](../decisions/0061-streamable-http.md) |
+| Which session does an HTTP client use? | [Independent MCP sessions](../decisions/0082-http-only.md) share [one Teams session](../decisions/0059-single-session.md). |
+| When does the app start HTTP? | [Startup and recovery](../decisions/0083-server-startup.md) and [loopback authentication](../decisions/0061-streamable-http.md) |
 | How is a reply addressed? | [Conversation history and thread roots](../decisions/0046-mcp-history.md) |
 | Who can send, approve or retry a write? | [Write approvals](../../crates/teams-mcp/README.md#review-a-write) and [delivery checks](../decisions/0048-mcp-reviewed-writes.md) |
 | What changes when the owner edits a selection? | [Menu permissions](../../crates/teams-mcp/README.md#menu-permissions) and [private picker](../decisions/0065-conversation-picker.md) |

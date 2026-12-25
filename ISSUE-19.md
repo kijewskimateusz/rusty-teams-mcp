@@ -74,9 +74,11 @@ and what will happen on the next launch separately.
 | Situation | What the owner sees and can do |
 |---|---|
 | First install or upgrade without a saved choice | **Stopped** even with an existing token. **Start Server** becomes available after verification. A successful start enables startup on future launches. |
+| Local status unavailable at launch | Retry the local check for up to 10 seconds. After that, restore controls when status returns. With startup enabled, verify Teams if necessary and choose **Retry** manually. Keep the saved choice for the next launch. |
 | App opens with startup enabled | **Waiting for Teams** while the app verifies the saved session. **Cancel Start** is available even offline or during sign-in. It turns startup off and prevents a late verification result from starting the server. |
 | Verification succeeds with a pending start | Show **Starting…** and attempt one start with the saved port and token. Ignore duplicate status updates. |
 | **Running** | **Stop Server** disconnects clients and turns startup off. Preserve the Teams sign-in. **Quit** closes the server and browser and releases the profile lock while keeping the saved choice. |
+| Server stopped but the startup choice could not be saved | Keep the failed cancellation through unreadable settings. Once settings are readable, offer **Cancel Start** if startup is still enabled. Allow **Start Server** after verification. |
 | **Couldn't start** | Show the reason, **Retry** and **Cancel Start**. A failed first start leaves startup off. A failed automatic start keeps it on until cancelled. A successful retry enables startup. |
 | **Server stopped unexpectedly** while the menu app remains open | Keep the error visible. Let the owner verify again if needed, then **Retry**, or choose **Cancel Start**. An unreadable status alone means [status unavailable](docs/decisions/0076-menu-bar-readiness.md). |
 | Confirmed **Remove connection…** | Clear the profile including HTTP settings and the startup choice. The next setup starts with the server off. |
@@ -94,8 +96,10 @@ attempted port even if the panel was closed. Keep the last working port,
 token and startup choice. Never retry in the background or pick another
 port automatically. With Teams verified and the server stopped, the owner
 can free the port or edit it in **Client Setup**. Accept ports 1 through 65535.
-**Retry** uses the edited value. Save it only on success, retain the token
-and prompt the owner to update each client's URL if it changed.
+**Retry** uses the edited value. Reopening the panel during a start or
+after any failed start restores the attempted port. Closing the panel
+discards edits made since the last attempt. Save the port only on success,
+retain the token and prompt the owner to update each client's URL if it changed.
 [#42](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/42)
 tracks the occupied-port case separately.
 

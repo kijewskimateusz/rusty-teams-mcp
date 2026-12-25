@@ -1,7 +1,7 @@
 # teams-mcp
 
 Teams MCP reads Teams data on demand and supports [owner-reviewed writes](#review-a-write)
-for a work or school account. All access starts disabled. The menu bar app
+for a work or school account. A new profile starts with all access disabled. The menu bar app
 runs a local Streamable HTTP server on **macOS on Apple Silicon**.
 Open the DMG and drag the app into Applications. The browser profile is
 separate from the desktop app and from your normal browser.
@@ -56,7 +56,9 @@ original ID to check a delivery. Never automatically resend an unknown result.
 
 **Changing the port.** Choose **Stop Server**, edit the port in **Client
 Setup** (1–65535) and start the server. If the port is occupied, free it
-or change it and choose **Retry**. Only a successful start saves the new
+or change it and choose **Retry**. Reopening the panel during or after a
+failed attempt shows the port you tried. Closing the panel discards any
+further edits you haven't tried. Only a successful start saves the new
 port. Update the URL in each client. The token stays the same.
 
 **Changing the token.** Confirm **Regenerate…** to replace the token,
@@ -128,14 +130,24 @@ is lost, check the session or sign in again. For an account mismatch,
 remove the connection first.
 
 **Start Server** enables startup on future app launches after verification.
+If the previous app is still closing, the menu retries the local status
+check for up to 10 seconds. After a timeout, wait for status to return,
+verify Teams if needed and choose **Retry** to start manually. The saved
+choice still applies on the next launch.
+
+The 10-second limit applies only to the initial local check.
 If verification is delayed, **Waiting for Teams** stays visible. Sign in or
 check the session when online, or choose **Cancel Start** to stay stopped.
 A failed start or unexpected exit requires **Retry** or **Cancel Start**.
 Opening the panel and checking local status never start the server.
 
 **Stop Server** disconnects clients and turns startup off while keeping
-Teams signed in. **Quit** closes the server and browser and keeps your
-startup choice. Both discard unsent proposals. A loss of verification
+Teams signed in. If the server stops but the menu cannot save your choice,
+choose **Cancel Start** once the settings are readable to try saving again.
+You can also choose **Start Server** after verification to resume serving clients.
+
+**Quit** closes the server and browser and keeps your startup choice.
+Both **Stop Server** and **Quit** discard unsent proposals. A loss of verification
 also expires unsent work and blocks access to Teams data. Once the same
 account and organization are verified again, connected clients can resume.
 
@@ -795,8 +807,9 @@ running as your OS user share the local trust boundary.
   API. Firefox and guest organizations are outside this stage.
 - Teams MCP does not need macOS App Management permission. It starts Google
   Chrome without the temporary app copy that can trigger a system warning.
-  If a Chrome update interrupts the managed session, restart the server
-  and choose **Check Session**.
+  If a Chrome update interrupts the managed session, leave the server
+  running and choose **Check Session**. If prompted, sign in again with
+  the same account and organization. Connected clients can then resume.
 - The default directory is `~/Library/Application Support/RustyTeamsMcp`
   or `~/Library/Application Support/RustyTeamsMcpNightly` for nightly.
   If your installation overrides `TEAMS_MCP_HOME`, use the same private,

@@ -902,26 +902,30 @@ async fn closing_one_http_session_keeps_the_review_and_other_reader_alive() {
     )
     .await;
     assert_eq!(proposal["state"], "pending_review");
-    let wait = start_call(
-        &one,
-        "get_operation",
-        json!({
-            "operation_id":proposal["operation_id"], "wait_seconds":30
-        }),
-    )
-    .await;
     let read = || call(&two, "read_messages", json!({"conversation_id":CHAT}));
-    assert_eq!(
-        timeout(LIMIT, read()).await.unwrap()["messages"][0]["text"],
-        "Before"
-    );
-    one.close().await.unwrap();
-    assert!(
-        timeout(LIMIT, wait.await_response())
-            .await
-            .unwrap()
-            .is_err()
-    );
+    // Keep the entire overlap and disconnect inside the 30-second operation wait.
+    timeout(LIMIT, async {
+        assert_eq!(manager.active_operation_waits(), 0);
+        let wait = start_call(
+            &one,
+            "get_operation",
+            json!({"operation_id":proposal["operation_id"], "wait_seconds":30}),
+        )
+        .await;
+        // A request handle only confirms that the client queued the request.
+        while manager.active_operation_waits() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(read().await["messages"][0]["text"], "Before");
+        assert_eq!(manager.active_operation_waits(), 1);
+        one.close().await.unwrap();
+        assert!(wait.await_response().await.is_err());
+        while manager.active_operation_waits() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("client B must read during A's wait and closing A must end that wait");
     assert_eq!(read().await["messages"][0]["text"], "Before");
     let preview = owner_request::<Option<Value>>(&manager.profile, &OwnerCommand::Review)
         .await

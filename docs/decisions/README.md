@@ -65,7 +65,7 @@ from GitHub Actions to a local Mac.
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
 | [0043](0043-standalone-teams-mcp.md) | Stdio startup superseded by [0082](0082-http-only.md) — Run Teams MCP on demand over stdio |
 | [0044](0044-mcp-browser-session.md) | Proposed for this fork — Use the signed-in Teams Web tab for MCP requests |
-| [0045](0045-isolated-browser-control.md) | Proposed for this fork — Keep browser control private to the MCP process |
+| [0045](0045-isolated-browser-control.md) | Separate client profiles superseded by [0082](0082-http-only.md) — Keep browser control private to the MCP process |
 | [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
 | [0047](0047-mcp-activity-and-events.md) | Proposed for this fork — Read Activity on demand and share a temporary listener |
 | [0048](0048-mcp-reviewed-writes.md) | Review Teams writes outside MCP and reconcile interrupted delivery — [0081](0081-message-approval-scope.md) narrows the dispatch comparison for ordinary sends. Other writes keep their checks. |
@@ -78,8 +78,8 @@ from GitHub Actions to a local Mac.
 | [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
 | [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
 | [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
-| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) — Manage a local profile from the macOS menu bar |
-| [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
+| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and launch verification by [0083](0083-server-startup.md) — Manage a local profile from the macOS menu bar |
+| [0059](0059-single-session.md) | Single-client limit superseded by [0082](0082-http-only.md) — Use one Teams session per installation |
 | [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and stdio attachment by [0082](0082-http-only.md) — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Transport choice superseded by [0082](0082-http-only.md) and manual startup by [0083](0083-server-startup.md) — Offer Streamable HTTP on loopback |
 | [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |

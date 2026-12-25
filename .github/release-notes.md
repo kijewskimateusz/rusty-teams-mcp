@@ -16,15 +16,26 @@ Continue only if the result is `OK`. Quit the previous app and stop its
 MCP clients before replacing it. Open the disk image, drag **{app}** to
 Applications and start the app. {profile}
 
-Use the menu to sign in or verify Teams and choose **Start Server**.
-Keep the app running. Existing HTTP users keep their URL and token.
+Use the menu to sign in or verify Teams. Before reconnecting clients,
+check **Permissions** and **Skip individual approvals**.
+
+- A new profile starts with access disabled. Grant only the conversations
+  you need (for example `48:notes`). Writes require separate permission
+  and owner approval by default.
+- An upgrade keeps existing grants and the global approval setting. If
+  **Skip individual approvals** is on, every client can perform permitted
+  writes without asking you each time. Older profiles without this setting
+  require individual approvals.
+
+Choose **Start Server** if stopped and keep the app running.
+Existing HTTP users keep their URL and token.
 If your client launched a command, disable that entry and switch to
 [Streamable HTTP]({repo}/blob/{sha}/README.md#streamable-http) with the
 URL and Bearer token from **Client Setup**. The app remembers a successful
 start until you stop the server or cancel startup.
 
-Access starts disabled. Grant only the conversations you need (for example
-`48:notes`). Writes require separate permission and owner approval by default.
+Once this version saves HTTP settings, older versions may reject them.
+See the [upgrade guide]({repo}/blob/{sha}/RELEASE-PLAN.md#aktualizacja-i-powrót-do-poprzedniej-wersji).
 
 ## Verification and limitations
 

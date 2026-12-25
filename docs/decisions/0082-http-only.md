@@ -67,4 +67,7 @@ lets the owner restore the server on later app launches.
 This replaces the client launch model in [ADR 0043](0043-standalone-teams-mcp.md),
 the stdio demo in [ADR 0049](0049-server-workspace-and-packaging.md) and
 the attachment rules in [ADR 0060](0060-menu-server-start.md).
+It also replaces the separate-profile rule in
+[ADR 0045](0045-isolated-browser-control.md) and the one-client limit in
+[ADR 0059](0059-single-session.md).
 [ADR 0084](0084-offline-transport-checks.md) covers offline verification.

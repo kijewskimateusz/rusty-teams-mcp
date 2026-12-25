@@ -16,6 +16,12 @@ fn timed_out(reason: CallReason) -> CallError {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn active_operation_waits(&self) -> usize {
+        // Only timed operation lookups subscribe, for the lifetime of the wait.
+        self.local.lock().unwrap().queue.changes.receiver_count()
+    }
+
     pub(super) async fn wait_for_operation(
         self: &Arc<Self>,
         id: &str,

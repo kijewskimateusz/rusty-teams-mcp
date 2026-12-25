@@ -118,12 +118,24 @@ Te testy nie wymagają konta ani połączenia z GitHubem.
 
 Wykonaj polecenie sprawdzające SHA-256 z opisu wydania w katalogu pobranego
 pliku. Po wyniku `OK` zamknij klientów MCP i aplikację danego wariantu.
-Zachowaj kopię poprzedniej aplikacji. Otwórz DMG i przeciągnij aplikację
-do Applications. Jeżeli klient uruchamiał serwer poleceniem, wyłącz ten wpis
+Otwórz DMG i przeciągnij aplikację do Applications.
+Jeżeli klient uruchamiał serwer poleceniem, wyłącz ten wpis
 i ustaw [URL i nagłówek autoryzacji](README.md#streamable-http).
 Przy przejściu z poprzedniej wersji HTTP zachowaj adres i token.
-Wybierz **Start Server** po weryfikacji. Zachowaj istniejące połączenie z Teams.
+Po weryfikacji sprawdź **Permissions** i **Skip individual approvals**
+przed ponownym podłączeniem klientów. Jeśli serwer jest zatrzymany,
+wybierz **Start Server**. Zachowaj istniejące połączenie z Teams.
 
-Jeżeli format profilu pozostał zgodny, możesz przywrócić poprzednią
-aplikację. Przed nieodwracalną migracją opisz sposób wykonania kopii
-profilu. Wadliwą wersję oznacz ostrzeżeniem i wydaj poprawkę z nowym numerem.
+**Powrót do starszej wersji nie jest obsługiwany.** Przy zapisie ustawień
+HTTP aplikacja dodaje do `p-work.http.json` pole `start_on_launch`.
+Starsza wersja odrzuca ten plik nawet po **Stop Server**, gdy pole ma
+wartość `false`. Nie może wtedy uruchomić HTTP ani odczytać tokenu.
+
+Jeśli po przywróceniu starszej aplikacji wystąpi ten problem, zamknij ją
+i ponownie zainstaluj wersję obsługującą ten format w tym samym wariancie
+(wydanie numerowane lub Nightly). Zachowaj profil i ustawienia HTTP.
+Po weryfikacji uruchom serwer, jeśli jest zatrzymany. Reset ustawień
+zmieniłby token.
+
+Przed nieodwracalną migracją opisz sposób wykonania kopii profilu.
+Wadliwą wersję oznacz ostrzeżeniem i wydaj poprawkę z nowym numerem.

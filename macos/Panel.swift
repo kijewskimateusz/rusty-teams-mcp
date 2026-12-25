@@ -27,7 +27,7 @@ struct Panel: View {
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
-        setup.sync(from: previous, to: snapshot, attemptedPort: model.portInUse)
+        setup.sync(from: previous, to: snapshot, attemptedPort: model.attemptedPort)
         if !snapshot.canEdit {
             permissions.lock()
         }
@@ -108,7 +108,7 @@ struct Panel: View {
         .frame(height: 21)
     }
 
-    private var serverStatus: (String, Color, String) {
+    var serverStatus: (String, Color, String) {
         let status = model.current
         if status.server == .unavailable { return ("Unavailable", .secondary, "Can’t read local status.") }
         if model.cancellingStart { return ("Cancelling…", .blue, "Saving your choice.") }
@@ -125,16 +125,44 @@ struct Panel: View {
         }
         switch model.startup {
         case .waiting: return ("Waiting for Teams", .blue, "Starts after Teams verifies your account.")
+        case .timedOut:
+            let hint = switch status.action {
+            case .verify where status.canEdit: "Choose Retry to start the server."
+            case .verify: "Choose Check Session, then Retry."
+            case .login: "Sign in, then choose Retry."
+            default: "Check the Teams status above."
+            }
+            return ("Stopped", .orange, "Automatic startup timed out. " + hint)
         case .cancelFailed: return ("Stopped", .orange, "Couldn’t save your startup choice. Choose Cancel Start to try again.")
         case .unexpectedExit: return ("Stopped unexpectedly", .orange, "Check your Teams session, then retry.")
         case .failed:
-            if let port = model.portInUse {
+            switch (model.startError, model.attemptedPort) {
+            case (.portInUse, let port?):
                 return ("Couldn’t start", .orange, "Port \(port) is in use. Free it or change the port in Client Setup.")
+            case (.httpUnavailable, let port?):
+                return ("Couldn’t start", .orange, "Can’t listen on port \(port). Try another port in Client Setup.")
+            case (.profileUnavailable, _):
+                return ("Couldn’t start", .orange, "Check access to the local profile and HTTP settings, then retry.")
+            default:
+                return ("Couldn’t start", .orange, "Check the port and your Teams session, then retry.")
             }
-            return ("Couldn’t start", .orange, "Check the port and your Teams session, then retry.")
         case nil:
             return ("Stopped", .secondary, status.canEdit ? "Streamable HTTP on this Mac." : "Verify Teams to start the server.")
         }
+    }
+
+    var showsCancelStart: Bool {
+        model.current.server == .inactive && model.startup != nil &&
+            !(model.current.httpSettingsInvalid == true && model.current.canEdit)
+    }
+
+    var startButton: (title: String, enabled: Bool)? {
+        let current = model.current
+        guard current.server == .inactive, current.httpSettingsInvalid != true,
+              model.startup != .waiting, model.busy != .http else { return nil }
+        let enabled = current.canEdit && model.busy == nil && !model.cancellingStart && setup.port != nil
+        let retry = model.startup == .failed || model.startup == .unexpectedExit || model.startup == .timedOut
+        return (retry ? "Retry" : "Start Server", enabled)
     }
 
     private var serverCard: some View {
@@ -168,16 +196,16 @@ struct Panel: View {
                         Button("Stop Server") { Task { await model.performAction(.stop) } }
                             .disabled(model.busy != nil)
                             .help("Disconnect all clients and leave the server off on the next launch")
-                    } else if current.server == .inactive {
-                        if model.startup != nil {
+                    } else {
+                        if showsCancelStart {
                             Button("Cancel Start") { Task { await model.cancelStart() } }
                                 .disabled(model.cancellingStart || (model.busy != nil && model.busy != .verify && model.busy != .login))
                         }
-                        if model.startup != .waiting && model.startup != .cancelFailed && model.busy != .http {
-                            Button(model.startup == nil ? "Start Server" : "Retry") {
+                        if let startButton {
+                            Button(startButton.title) {
                                 Task { await model.performAction(.http, port: setup.port) }
                             }
-                            .disabled(!current.canEdit || model.busy != nil || model.cancellingStart || setup.port == nil)
+                            .disabled(!startButton.enabled)
                             .help("Start now and after Teams verification on future launches")
                         }
                     }

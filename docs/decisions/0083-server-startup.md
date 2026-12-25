@@ -29,11 +29,17 @@ preference. Preserve the existing profile, grants, journal, port and token.
 | Confirmed reset of HTTP settings | Stay stopped with the default port and a new token. |
 | Confirmed **Remove connection…** | Clear the profile and return to off. |
 
+On launch, allow up to 10 seconds for local status to become available
+while a previous helper releases the profile. Retry only the local read.
+An owner action takes precedence. After the deadline, a late status or
+successful verification can restore controls but starting HTTP requires
+an explicit action. Keep the saved choice for the next launch.
+
 When enabled, start once on the saved port with the saved token after
 [verifying the same account and home organization](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/22).
 If the Mac is offline or Microsoft requires sign-in, the owner can cancel
 the pending start. A later successful verification during that launch
-starts the server only if the choice still applies. Verification alone
+starts the server only while that start is still pending. Verification alone
 leaves the server stopped when the preference is off.
 
 Keep Teams sign-in and MCP server status separate in the menu. Explain
@@ -47,12 +53,20 @@ when the server will start again on the next launch.
 | Running | **Stop Server** |
 | Couldn't start | **Retry** or **Cancel Start** |
 | Server stopped unexpectedly | **Retry** or **Cancel Start** |
+| Initial status timed out with startup enabled | Verify if needed, then **Retry**, or choose **Cancel Start** |
+| Stopped but the choice could not be saved | **Cancel Start** to save again or **Start Server** after verification |
+
+Stopping disconnects clients before saving the choice. If that save
+fails, keep the option to cancel through a temporary settings outage.
+Clear the warning when readable settings confirm startup is off.
 
 If the [port is in use](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/42),
 show the failed port even if the panel was closed during startup. The
 owner can free it and retry. With Teams verified and the server stopped,
 the owner can also edit the port in **Client Setup**. **Retry** uses the
-edited port. Save a changed port only after a successful start. Keep the
+edited port. Reopening the panel during or after a failed attempt restores
+the attempted port, regardless of the error. Closing the panel discards
+unsubmitted edits. Save a changed port only after a successful start. Keep the
 token and remind the owner to update the URL in each client.
 
 On failure, preserve the saved port, token and startup preference.
@@ -67,7 +81,9 @@ Restore the installation's default port, issue a new token and turn
 automatic startup off. Preserve the Teams sign-in, grants and operation
 journal. The owner can then start the server and update the clients.
 
-This replaces the manual start requirement in [ADR 0061](0061-streamable-http.md).
+This replaces the explicit verification requirement at launch in
+[ADR 0058](0058-menu-bar.md) and the manual start requirement in
+[ADR 0061](0061-streamable-http.md). Interactive sign-in remains explicit.
 Opening the panel or reading local status never initiates a start.
 The owner manages login items in macOS.
 
@@ -78,3 +94,8 @@ The app can remember a request to start even while the server is stopped.
 and a verified Teams session. Quitting closes the server and browser.
 A new launch creates fresh MCP sessions as clients reconnect. It never
 restores pending approvals or resends interrupted writes.
+
+Store the preference with the port and token in one atomic save. Older
+versions reject the new field even when startup is off. Upgrades preserve
+existing HTTP settings. [Downgrades](../../RELEASE-PLAN.md#aktualizacja-i-powrót-do-poprzedniej-wersji)
+are unsupported.

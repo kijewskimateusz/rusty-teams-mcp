@@ -307,8 +307,8 @@ działa i potwierdził bieżącą sesję Teams. Ograniczona dostępność jednej
 funkcji nie zmienia tego stanu, jeśli sesja pozostaje zweryfikowana.
 Klient nie musi być podłączony. W pozostałych przypadkach ikona pokazuje
 kontur. Podpowiedź i VoiceOver informują, czy serwer jest zatrzymany lub
-sesja wymaga uwagi. Panel pokazuje stan sesji Teams. Osobna karta
-**MCP Server** pojawia się, gdy serwer działa lub sesja jest zweryfikowana.
+sesja wymaga uwagi. Główny panel zawsze pokazuje stan sesji Teams i osobną
+kartę **MCP Server**. Dostępne działania zależą od stanu serwera i weryfikacji sesji.
 
 **Kropka w prawym górnym rogu oznacza, że co najmniej jedna operacja czeka na decyzję.**
 Liczą się wszystkie rodzaje zapisów ze wszystkich klientów tej instalacji.

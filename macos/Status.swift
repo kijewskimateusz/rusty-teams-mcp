@@ -39,6 +39,10 @@ struct SessionStatus: Decodable, Equatable {
     var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
     var isReady: Bool { server == .active && canEdit }
     var needsStartup: Bool { server == .inactive && startOnLaunch == true && httpSettingsInvalid != true }
+    // The helper omits a disabled preference, but also omits it when the file is unreadable.
+    var startupDisabled: Bool {
+        server != .unavailable && httpSettingsInvalid != true && startOnLaunch != true
+    }
 
     static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
 
@@ -61,7 +65,13 @@ struct SessionStatus: Decodable, Equatable {
     }
 }
 
-enum HelperError: Error { case portInUse, invalidToken, decisionNotSubmitted }
+enum HelperError: Error { case invalidToken, decisionNotSubmitted }
+
+enum StartError: String, Error, CaseIterable {
+    case portInUse = "http_port_in_use"
+    case httpUnavailable = "http_unavailable"
+    case profileUnavailable = "profile_unavailable"
+}
 
 /// The menu holds the owner process open across sign-in and HTTP starts.
 @MainActor
@@ -147,7 +157,9 @@ final class Helper {
         if starting {
             server = process
         } else if process.terminationStatus != 0 {
-            if http && result == Data("teams-mcp: http_port_in_use\n".utf8) { throw HelperError.portInUse }
+            if http, let error = StartError.allCases.first(where: {
+                result == Data("teams-mcp: \($0.rawValue)\n".utf8)
+            }) { throw error }
             throw CocoaError(.executableLoad)
         }
         return result
@@ -167,15 +179,16 @@ final class MenuModel: ObservableObject {
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
-    enum Startup { case waiting, failed, unexpectedExit, cancelFailed }
+    enum Startup { case waiting, timedOut, failed, unexpectedExit, cancelFailed }
 
     @Published private(set) var startup: Startup?
-    @Published private(set) var portInUse: UInt16?
+    @Published private(set) var attemptedPort: UInt16?
+    @Published private(set) var startError: StartError?
     @Published private(set) var urlChanged = false
     @Published private(set) var cancellingStart = false
     @Published var confirmingReset = false
     private var wasRunning = false
-    private var awaitingLaunchStatus = false
+    private var probingLaunchStatus = false
     private let request: ([String], Data?) async throws -> Data
 
     init(request: @escaping ([String], Data?) async throws -> Data) {
@@ -190,12 +203,29 @@ final class MenuModel: ObservableObject {
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
 
-    func restoreOnLaunch() async {
+    func restoreOnLaunch(now: () -> ContinuousClock.Instant = { .now },
+                         sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        guard !probingLaunchStatus, !stopping else { return }
+        probingLaunchStatus = true
+        defer { probingLaunchStatus = false }
+        // A previous helper may still hold the profile while its browser closes.
+        let deadline = now() + .seconds(10)
         await refresh()
-        // Retry only the local probe. A later panel refresh must never start HTTP.
-        if current.server == .unavailable { await refresh() }
-        awaitingLaunchStatus = current.server == .unavailable
-        guard current.needsStartup, !stopping else { return }
+        while current.server == .unavailable && probingLaunchStatus {
+            let remaining = now().duration(to: deadline)
+            guard remaining > .zero else { break }
+            do { try await sleep(min(.seconds(1), remaining)) }
+            catch { return }
+            guard probingLaunchStatus, now() < deadline else { break }
+            await refresh()
+        }
+        guard probingLaunchStatus, !Task.isCancelled else { return }
+        // The last probe itself can finish late. Only the owner may continue after the deadline.
+        if now() >= deadline {
+            if current.server == .unavailable || current.needsStartup { startup = .timedOut }
+            return
+        }
+        guard current.needsStartup else { return }
         startup = .waiting
         if current.canEdit {
             await startIfRequested()
@@ -207,10 +237,12 @@ final class MenuModel: ObservableObject {
     // Cancellation must win even if an earlier sign-in completes during this request.
     func cancelStart() async {
         guard startup != nil, !cancellingStart, !stopping, busy != .http else { return }
+        probingLaunchStatus = false
         cancellingStart = true
         startup = nil
         failedAction = nil
-        portInUse = nil
+        attemptedPort = nil
+        startError = nil
         defer { cancellingStart = false }
         do {
             _ = try await request(["menu-stop"], nil)
@@ -258,13 +290,8 @@ final class MenuModel: ObservableObject {
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping else { return }
         if snapshot.server != .unavailable {
-            if awaitingLaunchStatus {
-                // A late status can restore controls, but only an owner action may continue startup.
-                awaitingLaunchStatus = false
-                if snapshot.needsStartup { startup = snapshot.canEdit ? .failed : .waiting }
-            }
-            if startup == .cancelFailed {
-                if snapshot.startOnLaunch != true { startup = nil }
+            if startup == .cancelFailed || startup == .timedOut {
+                if snapshot.startupDisabled { startup = nil }
             } else if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
                 startup = .unexpectedExit
             }
@@ -306,6 +333,8 @@ final class MenuModel: ObservableObject {
             guard current.canEdit, current.server == .inactive, current.httpSettingsInvalid != true,
                   let port, port > 0 else { return }
             arguments += ["--port", String(port)]
+            attemptedPort = port
+            startError = nil
             startup = nil
         case .resetHTTP:
             guard confirmingReset, current.httpSettingsInvalid == true,
@@ -326,8 +355,9 @@ final class MenuModel: ObservableObject {
         case .token, .permissions, .review, .decision:
             return
         }
+        // An owner action during the launch delay supersedes the pending probe.
+        probingLaunchStatus = false
         failedAction = nil
-        if action == .http { portInUse = nil }
         busy = action
         defer { busy = nil }
         let succeeded: Bool
@@ -341,8 +371,8 @@ final class MenuModel: ObservableObject {
                 _ = try await request(arguments, nil)
             }
             succeeded = true
-        } catch HelperError.portInUse {
-            portInUse = port
+        } catch let error as StartError {
+            startError = error
             succeeded = false
         } catch {
             succeeded = false
@@ -357,6 +387,7 @@ final class MenuModel: ObservableObject {
         switch action {
         case .http:
             if succeeded {
+                attemptedPort = nil
                 urlChanged = previousPort != port
             } else {
                 startup = .failed
@@ -364,10 +395,10 @@ final class MenuModel: ObservableObject {
         case .stop, .remove, .resetHTTP:
             if succeeded {
                 startup = nil
-                portInUse = nil
+                attemptedPort = nil
+                startError = nil
                 urlChanged = false
-            } else if action == .stop, current.server != .active,
-                      current.server == .unavailable || current.startOnLaunch == true {
+            } else if action == .stop, current.server != .active, !current.startupDisabled {
                 // The helper closes the listener before saving the startup choice.
                 startup = .cancelFailed
             }
@@ -478,6 +509,7 @@ final class MenuModel: ObservableObject {
 
     func quitHelper() async throws {
         guard !stopping else { throw CocoaError(.fileReadUnknown) }
+        probingLaunchStatus = false
         stopping = true
         defer { stopping = false }
         _ = try await request(["menu-quit"], nil)
