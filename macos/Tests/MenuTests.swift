@@ -1653,9 +1653,15 @@ extension MenuTests {
     @MainActor static func testUnreadableLaunchSettings(saved: String, verified: String) async {
         let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
         let disabled = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
-        for atLaunch in [true, false] {
+        enum Outage { case atLaunch, duringDelay, afterVerification }
+        for outage in [Outage.atLaunch, .duringDelay, .afterVerification] {
             for enabled in [true, false] {
-                var state = atLaunch ? unreadable : saved
+                let recovered = enabled ? verified : disabled
+                var state = switch outage {
+                case .atLaunch: unreadable
+                case .duringDelay: #"{"server":"unavailable"}"#
+                case .afterVerification: saved
+                }
                 let model = MenuModel { args, _ in
                     switch args.first {
                     case "menu-status": return Data(state.utf8)
@@ -1666,9 +1672,14 @@ extension MenuTests {
                     }
                     return Data()
                 }
-                await model.restoreOnLaunch()
+                await model.restoreOnLaunch(sleep: { _ in
+                    precondition(outage == .duringDelay)
+                    state = unreadable
+                    await model.prepareForDisplay()
+                    state = recovered
+                })
                 precondition(model.current.httpSettingsInvalid == true)
-                state = enabled ? verified : disabled
+                state = recovered
                 await model.prepareForDisplay()
                 let panel = Panel(model: model, setup: ClientSetup(model: model),
                                   permissions: PermissionPage(), review: MessageReviewPage()) {}

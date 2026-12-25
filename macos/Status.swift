@@ -293,6 +293,7 @@ final class MenuModel: ObservableObject {
             if snapshot.server == .inactive, snapshot.httpSettingsInvalid == true,
                startup == .waiting || (probingLaunchStatus && startup == nil) {
                 // A failed settings read interrupts automatic startup, even during verification.
+                probingLaunchStatus = false
                 startup = .settingsUnavailable
             } else if startup == .cancelFailed || startup == .timedOut || startup == .settingsUnavailable {
                 if snapshot.startupDisabled { startup = nil }
