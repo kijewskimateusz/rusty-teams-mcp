@@ -9,19 +9,20 @@ osobnego włączenia po scaleniu i potwierdzeniu wyników w Actions.
 [Kryteria odbioru](#kryteria-odbioru) · [Specyfikacja](#specyfikacja) ·
 [Plan wdrożenia](#plan-wdrożenia)
 
-**Cel.** Autor widzi w PR, co blokuje scalenie, jak to poprawić i które
-zgłoszenia powinny się zamknąć. Po poprawieniu opisu od razu dostaje
-nową ocenę bez czekania na kolejny przebieg testów kodu.
+**Cel.** Autor widzi w PR, co blokuje scalenie i jak to poprawić.
+Po edycji opisu od razu dostaje nową ocenę bez czekania na kolejny
+przebieg testów kodu.
 
 W [#25](https://github.com/kijewskimateusz/rusty-teams-mcp/pull/25) testy
 skryptu sprawdzającego opis przeszły, choć [sam workflow nie wystartował](https://github.com/kijewskimateusz/rusty-teams-mcp/actions/runs/51550792662).
-Zapis `Refs: #12` pozostawił ukończone zgłoszenie otwarte. Dla porównania
+Po scaleniu #25 zgłoszenie #12 pozostało otwarte. Dla porównania
 [#26](https://github.com/kijewskimateusz/rusty-teams-mcp/pull/26)
-zamknął #23 przez `Closes #23`.
+zamknął #23.
 
 Uzgodnienia zawężają pierwotne kryteria #27. [ADR 0071](docs/decisions/0071-pr-checks.md)
 określa wymagane wyniki i ochronę gałęzi. Autor i recenzenci sprawdzają
-tytuł, [akceptację funkcji i powiązania](docs/decisions/0073-local-issue-guidance.md).
+tytuł i akceptację funkcji. [ADR 0078](docs/decisions/0078-commit-issue-references.md)
+opisuje odwołania do zgłoszeń w commitach.
 Audyt zależności na tym etapie ma charakter informacyjny.
 
 ## Kryteria odbioru
@@ -33,7 +34,7 @@ Audyt zależności na tym etapie ma charakter informacyjny.
 | PR3 | Zmień wyłącznie opis, a następnie tytuł PR. Popraw opis dwukrotnie w krótkim odstępie. | Obowiązuje wynik dla ostatniego opisu. Tytuł nie wpływa na ocenę. Identyfikatory przebiegów testów kodu i audytu pozostają te same. |
 | PR4 | Zmień `macos/Panel.swift`. Sprawdź brak obrazu, samą nazwę pliku, obraz z danymi demo oraz zaznaczoną opcję bez uzasadnienia i z nim. Powtórz zmianę wyłącznie w `macos/Tests/`. | Dla kodu aplikacji przechodzi obraz w `Screenshot` lub zaznaczona opcja z uzasadnieniem. Same testy nie wymagają tej sekcji. |
 | PR5 | Dodaj plik do zakazanego katalogu. Osobno zmień `vendor/` bez wyjaśnienia. | Każdy przypadek daje wskazówkę, co poprawić. Awaria odczytu listy plików daje błąd techniczny. |
-| PR6 | Przygotuj PR kończący jedno zadanie, realizujący część drugiego i przywołujący trzecie. Sprawdź też PR bez zgłoszenia. | Recenzent rozpoznaje intencję w `Summary`. Po scaleniu do `main` zamyka się tylko ukończone zadanie. Brak odwołania nie powoduje błędu CI. |
+| PR6 | Przygotuj commit dotyczący #123 i drugi bez powiązanego zgłoszenia. Pomiń numer w opisie PR-a. | Tylko pierwszy commit zawiera `Resolves #123`. CI nie wymaga numeru zgłoszenia w opisie PR-a. |
 | PR7 | Zasymuluj kolejkę, błąd, anulowanie, pominięcie i brak wyniku obowiązkowego zadania. Podmień jedno zadanie na inne przy tej samej liczbie sukcesów. | Tylko sukces wszystkich wymaganych zadań dla tej samej rewizji daje zielone `Required CI`. Pozostałe zestawy mogą dokończyć pracę. |
 | PR8 | W testowej kopii wprowadź osobno błąd formatowania, błąd Clippy, ostrzeżenie Clippy i błąd w dodatkowym workflow wykrywany przez actionlint. | Błędy blokują scalenie. Samo ostrzeżenie pozostaje widoczne i nie blokuje. |
 | PR9 | Zasymuluj czysty audyt, znane podatności oraz niedostępną bazę. | Trzy rozróżnialne komunikaty. Żaden wynik audytu nie zmienia `Required CI`. |
@@ -78,7 +79,6 @@ Poniższy przykład ilustruje format na syntetycznych danych.
 ## Summary
 
 Show the number of pending approvals in the menu bar.
-Closes #123
 
 ## AI model
 
@@ -101,7 +101,7 @@ None
 ```
 
 - `Summary`, `AI model`, `Tests` i `Review` muszą zawierać treść.
-  `None` oznacza pracę bez AI. Bez zgłoszenia autor opisuje problem
+  `None` oznacza pracę bez AI. Autor opisuje problem i zmianę
   w podsumowaniu. Nie ma osobnej sekcji `Problem`, progu 80 znaków
   ani obowiązkowej sekcji `Issues`.
 - `Review` zawiera co najmniej dwie odrębne pozycje. Uwagi i sposób
@@ -127,18 +127,8 @@ zakresem dla tytułów PR i commitów. Obowiązują [zasady recenzji](docs/agent
 i ograniczenie liczby otwartych PR-ów. Walidator nie ocenia tych deklaracji
 ani niezależności recenzentów.
 
-| Intencja w `Summary` | Przykład | Oczekiwany skutek scalenia do `main` |
-|---|---|---|
-| Ukończenie zadania | `Closes #123` | GitHub zamyka zgłoszenie. |
-| Część zadania | `Part of #124` | Zgłoszenie pozostaje otwarte. |
-| Kontekst | `Refs #125` | Stan zgłoszenia pozostaje bez zmian. |
-
-Przed scaleniem porównaj zakres pracy z treścią zgłoszenia i panelem
-Development. Sprawdź też komunikaty commitów oraz ostateczny komunikat
-scalenia. [GitHub może zamknąć zgłoszenie przez słowo kluczowe w commicie](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
-albo ręczne powiązanie. Dla pracy częściowej wystarczy zwykła wzmianka.
-Po scaleniu sprawdź rzeczywisty stan zgłoszeń. CI nie pobiera ich etykiet,
-nie porównuje list i nie zmienia stanu zgłoszeń.
+Jeśli commit dotyczy zgłoszenia, wpisz w jego stopce `Resolves #123`
+z właściwym numerem. Nie trzeba powtarzać numeru w opisie PR-a.
 
 ### Wyniki kodu i audytu
 

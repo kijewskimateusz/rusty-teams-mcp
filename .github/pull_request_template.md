@@ -2,8 +2,7 @@
 
 ## Summary
 
-<!-- Explain the problem and what changes. Use Closes #123 for finished work,
-     Part of #124 for partial work and Refs #125 for context. Explain any vendor/ changes. -->
+<!-- Explain the problem, the change and any vendor/ changes. -->
 
 ## AI model
 

@@ -24,6 +24,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 ## Pull requests
 
 - One topic per pull request. No unrelated refactors, no formatting of files you did not change.
+- If a commit relates to a GitHub issue, end its message with `Resolves #123` using the actual issue number.
 - Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commits and PR titles. Use `type: message` or `type(scope): message`. Choose `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci` or `build`. Use lowercase for an optional scope. Omit emoji.
 - GitHub uses PR titles in generated release notes. Write from the user's perspective, for example `fix(chat): keep replies in the selected thread`. See the [release guide](RELEASE-PLAN.md).
 - Keep at most five PRs open, including drafts. Rebase on `main` when it changes. Address review feedback or explain why you left the code as is.
@@ -39,7 +40,7 @@ People manage comments, labels, draft status and closure.
 
 | Section | What to include |
 |---|---|
-| `## Summary` | Describe the problem and change. Use `Closes #123` for completed work going to `main`, `Part of #124` for partial work and `Refs #125` for context. Without an issue, describe the problem here. Explain any change to `vendor/`. |
+| `## Summary` | Describe the problem and change. Explain any change to `vendor/`. |
 | `## AI model` | Name the tool and model, or write `None`. |
 | `## Tests` | Report what ran and what you skipped. Include native results with the tested SHA, app and macOS versions, or say you did not run native tests. |
 | `## Review` | Use two or more separate top-level bullets, one per independent review of the same committed diff. Identify each reviewer. Nest findings and their resolution under each review. |
@@ -49,7 +50,7 @@ Keep `openspec/`, `.specify/` and `.kiro/` out of the diff. Before leaving
 draft, run `python3 .github/scripts/pr_gate.py --dry-run <PR number>`.
 It uses the same description and path checks as CI. Resolve any errors.
 
-Reviewers check titles, issue acceptance, intended closures, review independence
+Reviewers check titles, issue acceptance, review independence
 and the actual evidence, including visible changes outside Swift. Follow the
 [review checklist](docs/agents/issue-tracker.md#review). CI does not read
 issue labels or enforce links, commit messages or PR titles.

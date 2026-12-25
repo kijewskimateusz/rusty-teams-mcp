@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
-superseded-by:
+superseded-by: 0077-commit-and-pr-references.md
 ---
 
 # ADR 0073 — Guide issue linking in the pull request workflow
+
+[ADR 0077](0077-commit-and-pr-references.md) replaces the reference format.
+Feature acceptance and issue linking remain outside CI.
 
 ## Context
 

@@ -35,24 +35,17 @@ owner adds read access for B, the client can immediately read B and can
 still send only to A.” See the [menu guide](../../crates/teams-mcp/README.md#menu-permissions)
 and [permissions tests](../../crates/teams-mcp/src/browser_session/menu.rs).
 
+## Commit references
+
+If a commit relates to a GitHub issue, end its message with `Resolves #123`
+using the actual issue number. Commits without an issue need no reference.
+The PR description need not repeat the number.
+
 ## Review
 
 Follow [the PR checklist](../../AGENTS.md#before-the-pr-leaves-draft) and
-the [PR template](../../.github/pull_request_template.md). Explain the problem and change
-in `## Summary`, including when there is no issue. Check references against
-the actual scope. A feature must have a maintainer-accepted issue, even
-when the title omits `feat`.
-
-| Intent in Summary | What to check |
-|---|---|
-| `Closes #123` | The PR targets `main` and completes that issue in this fork. |
-| `Part of #124` | Work remains. Use a plain mention and keep the issue open. |
-| `Refs #125` | The issue provides context and should stay open. |
-
-Before merging, compare the intended closures with the Development panel,
-commit messages and final merge message. Remove unintended closing links
-or keywords. Check the actual issue states after merging. See
-[GitHub's linking rules](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+the [PR template](../../.github/pull_request_template.md).
+A feature needs a maintainer-accepted issue even when the title omits `feat`.
 CI does not read issues or validate labels, links, titles or commit messages.
 
 For PR readiness, commit the change, run `git fetch origin` and give two
