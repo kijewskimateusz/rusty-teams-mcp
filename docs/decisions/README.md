@@ -64,10 +64,10 @@ from GitHub Actions to a local Mac.
 | [0040](0040-chat-list-resync-follows-live-updates.md) | The chat list resync follows live updates |
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
 | [0043](0043-standalone-teams-mcp.md) | Stdio startup superseded by [0082](0082-http-only.md) — Run Teams MCP on demand over stdio |
-| [0044](0044-mcp-browser-session.md) | Proposed for this fork — Use the signed-in Teams Web tab for MCP requests |
+| [0044](0044-mcp-browser-session.md) | Client-bound browser lifetime superseded by [0082](0082-http-only.md) — Use the signed-in Teams Web tab for MCP requests |
 | [0045](0045-isolated-browser-control.md) | Separate client profiles superseded by [0082](0082-http-only.md) — Keep browser control private to the MCP process |
 | [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
-| [0047](0047-mcp-activity-and-events.md) | Proposed for this fork — Read Activity on demand and share a temporary listener |
+| [0047](0047-mcp-activity-and-events.md) | EOF handling superseded by [0082](0082-http-only.md) — Read Activity on demand and share a temporary listener |
 | [0048](0048-mcp-reviewed-writes.md) | Review Teams writes outside MCP and reconcile interrupted delivery — [0081](0081-message-approval-scope.md) narrows the dispatch comparison for ordinary sends. Other writes keep their checks. |
 | [0049](0049-server-workspace-and-packaging.md) | Stdio and demo superseded by [0082](0082-http-only.md) — Build and distribute the standalone server |
 | [0050](0050-mcp-search-and-event-diagnostics.md) | Proposed for this fork — Bound search checks per page and explain gaps per wait |
@@ -78,7 +78,7 @@ from GitHub Actions to a local Mac.
 | [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
 | [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
 | [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
-| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and launch verification by [0083](0083-server-startup.md) — Manage a local profile from the macOS menu bar |
+| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md), optional menu by [0082](0082-http-only.md) and launch verification by [0083](0083-server-startup.md) — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Single-client limit superseded by [0082](0082-http-only.md) — Use one Teams session per installation |
 | [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and stdio attachment by [0082](0082-http-only.md) — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Transport choice superseded by [0082](0082-http-only.md) and manual startup by [0083](0083-server-startup.md) — Offer Streamable HTTP on loopback |
@@ -87,7 +87,7 @@ from GitHub Actions to a local Mac.
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
-| [0067](0067-portable-ci.md) | Superseded by [0071](0071-pr-checks.md) — Require portable checks on Ubuntu and run native tests locally |
+| [0067](0067-portable-ci.md) | Required checks superseded by [0071](0071-pr-checks.md) and stdio tests by [0084](0084-offline-transport-checks.md) — Require portable checks on Ubuntu and run native tests locally |
 | [0068](0068-local-release.md) | Proposed for this fork — Publish from a local Apple Silicon Mac with one command |
 | [0069](0069-release-dmg.md) | Offline MCP startup check superseded by [0084](0084-offline-transport-checks.md) — Distribute the app and bundled server in one disk image |
 | [0070](0070-nightly-installation.md) | Proposed for this fork — Install nightly builds separately from numbered releases |

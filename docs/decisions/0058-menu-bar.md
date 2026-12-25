@@ -7,7 +7,9 @@ superseded-by: 0076-menu-bar-readiness.md
 # ADR 0058 — Manage a local profile from the macOS menu bar
 
 [ADR 0076](0076-menu-bar-readiness.md) supersedes the restriction on reading
-local status with the panel closed. [ADR 0083](0083-server-startup.md)
+local status with the panel closed. [ADR 0082](0082-http-only.md)
+requires the menu app to stay running, even with the panel closed.
+[ADR 0083](0083-server-startup.md)
 allows automatic verification at launch when the owner has enabled
 startup. Interactive sign-in still requires an owner action.
 
