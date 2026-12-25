@@ -50,7 +50,7 @@ final class ClientSetup: ObservableObject {
             if status.server != .unavailable && attemptedPort == nil {
                 interruptedPortEdit = nil
             } else if previous.server == .inactive, previous.canEdit,
-                      portText != String(previous.httpPort ?? Installation.port) {
+                      portText != String(attemptedPort ?? previous.httpPort ?? Installation.port) {
                 interruptedPortEdit = portText
             }
             isExpanded = false

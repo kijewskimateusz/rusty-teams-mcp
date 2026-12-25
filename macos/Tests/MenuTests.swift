@@ -1419,10 +1419,12 @@ enum MenuTests {
 
 extension MenuTests {
     @MainActor static func testPortRetryAfterStatusFailure(saved: String, verified: String, running: String) async {
-        let cases: [(UInt16, String)] = [
-            (41135, "unavailable"), (expectedPort, "unavailable"), (41135, saved), (expectedPort, saved)
+        let cases: [(UInt16, UInt16, String)] = [
+            (41135, 41135, "unavailable"), (expectedPort, expectedPort, "unavailable"),
+            (41135, 41135, saved), (expectedPort, expectedPort, saved),
+            (41135, 41134, "unavailable"), (41135, 41134, saved), (41135, 41136, saved)
         ]
-        for (editedPort, interruption) in cases {
+        for (busyPort, editedPort, interruption) in cases {
             var state = verified
             var attempted: [String] = []
             let model = MenuModel { arguments, _ in
@@ -1442,9 +1444,10 @@ extension MenuTests {
             let open = panel()
             let setup = open.setup
             setup.isExpanded = true
-            setup.portText = String(editedPort)
+            setup.portText = String(busyPort)
             await model.performAction(.http, port: setup.port)
-            precondition(model.portInUse == editedPort)
+            precondition(model.portInUse == busyPort)
+            setup.portText = String(editedPort)
             state = interruption
             await model.refresh()
             let interrupted = model.current
@@ -1455,9 +1458,9 @@ extension MenuTests {
             await model.refresh()
             open.statusChanged(from: interrupted, to: model.current)
             reopened.statusChanged(from: interrupted, to: model.current)
-            precondition(reopened.setup.port == editedPort)
+            precondition(reopened.setup.port == busyPort)
             await model.performAction(.http, port: setup.port)
-            precondition(attempted == [String(editedPort), String(editedPort)] && model.current.isReady)
+            precondition(attempted == [String(busyPort), String(editedPort)] && model.current.isReady)
         }
     }
 
