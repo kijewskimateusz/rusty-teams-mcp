@@ -4,7 +4,7 @@ date: 2026-12-25
 superseded-by:
 ---
 
-# ADR 0081 — Bind message approval to the conversation and authored content
+# ADR 0082 — Bind message approval to the conversation and authored content
 
 ## Context
 
@@ -22,8 +22,9 @@ the [content and destination check](0075-wait-for-operation.md) to the
 chosen chat or channel, the message address for a reply and the content
 supplied by the assistant. Preserve the subject, text, explicit mentions
 and embedded images. Verify the same account, organization, grants and
-destination at dispatch. A change to the conversation's membership alone
-does not invalidate the request.
+destination at dispatch. A change to group chat or channel membership
+alone does not invalidate the request. A one-to-one chat must still have
+the reviewed recipients.
 
 Show the original message as context in the preview. For a chat reply
 or a reply to another reply in a channel, build the

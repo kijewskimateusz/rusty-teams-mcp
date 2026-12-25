@@ -1,9 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
+superseded-by: 0081-pending-review-guidance.md
 ---
 
 # ADR 0074 — Distinguish sending policy from the outcome of a message
+
+[ADR 0081](0081-pending-review-guidance.md) extends the pending review
+instructions to every write. The sending policy still covers only chat
+messages, channel posts and replies.
 
 ## Context
 

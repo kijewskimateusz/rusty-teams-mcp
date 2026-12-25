@@ -22,6 +22,10 @@ case "$1" in
             history::a_denial_blocks_previously_cached_data_and_access_changes_erase_it \
             changes::review_is_exactly_once_and_never_stores_bodies_or_keys \
             changes::rejection_and_revocation_never_send \
+            changes::review::owner_can_choose_a_later_request_while_teams_is_busy \
+            changes::review::declining_the_middle_request_leaves_both_neighbors_pending_and_sends_nothing \
+            changes::review::tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection \
+            changes::review::changed_direct_chat_recipients_never_send \
             changes::review::send_to_a_group_after_a_membership_change_but_keep_explicit_mentions_valid \
             changes::review::channel_post_keeps_its_address_when_membership_changes \
             changes::review::reply_quotes_current_original_and_requires_the_same_message \

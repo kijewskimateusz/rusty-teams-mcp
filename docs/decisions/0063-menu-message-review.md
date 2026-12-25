@@ -1,15 +1,20 @@
 ---
 status: superseded
 date: 2026-12-17
-superseded-by: 0075-wait-for-operation.md
+superseded-by:
+  - 0075-wait-for-operation.md
+  - 0076-menu-bar-readiness.md
+  - 0080-choose-a-proposal.md
 ---
 
 # ADR 0063 — Review outgoing messages in the macOS menu
 
 [ADR 0075](0075-wait-for-operation.md) keeps private menu review and
 shortens the deadline for message proposals. [ADR 0076](0076-menu-bar-readiness.md)
-supersedes the scope and timing of the pending count. The owner still
-opens each preview explicitly. See the
+supersedes the scope and timing of the pending count.
+[ADR 0080](0080-choose-a-proposal.md) replaces the oldest-send view
+with a queue of all pending writes. The owner can choose the next
+proposal as soon as the server acknowledges a decision. See the
 [menu permissions guide](../../crates/teams-mcp/README.md#menu-permissions)
 for current sending scopes and review settings.
 

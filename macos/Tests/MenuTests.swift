@@ -375,6 +375,56 @@ enum MenuTests {
         precondition(page.rows.map(\.id) == ["proposal-1", "post"] && page.preview?.operationId == "proposal-1")
     }
 
+    @MainActor static func testArrivalWhileOpeningPreviewAndAfterExpiry() async throws {
+        var items = try [groupPreview(), sampleMessage]
+        var status = queued
+        var pendingStatus: CheckedContinuation<Data, Never>?
+        var pendingPreview: CheckedContinuation<Data, Never>?
+        let model = MenuModel { args, input in
+            switch args {
+            case ["menu-status"]:
+                if status.isEmpty { return await withCheckedContinuation { pendingStatus = $0 } }
+                return status
+            case ["menu-review"]: return try summaries(items)
+            case ["menu-preview"]:
+                if try JSONDecoder().decode(String.self, from: input!) == "group" { return items[0] }
+                return await withCheckedContinuation { pendingPreview = $0 }
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
+        await page.load(model)
+        let previous = model.current
+        status = Data()
+        let poll = Task { await model.refresh() }
+        await waitFor { pendingStatus != nil }
+        let selection = Task { await page.select("proposal-1", model: model) }
+        await waitFor { model.busy == .review }
+        items.append(try channelPreview())
+        pendingStatus?.resume(returning: Data(#"{"server":"active","state":"ready","verified":true,"pending_messages":3}"#.utf8))
+        await poll.value
+        await waitFor { pendingPreview != nil }
+        panel.statusChanged(from: previous, to: model.current)
+        pendingPreview?.resume(returning: sampleMessage)
+        await selection.value
+        await waitFor { page.rows.count == 3 }
+        precondition(page.rows.map(\.id) == ["group", "proposal-1", "post"] && page.preview?.operationId == "proposal-1")
+
+        items = []
+        await page.refresh(model)
+        precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
+        let empty = model.current
+        items = try [channelPreview()]
+        status = onePendingRequest
+        await model.refresh()
+        panel.statusChanged(from: empty, to: model.current)
+        await waitFor { page.rows.map(\.id) == ["post"] }
+        precondition(page.preview == nil && page.outcome == MessageReviewPage.unavailable)
+    }
+
     @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
         var items = try [groupPreview(), sampleMessage, channelPreview()]
         var decisions: [String] = []
@@ -485,6 +535,81 @@ enum MenuTests {
         precondition(page.open && page.outcome == "Decision not submitted. Review the request again.")
     }
 
+    // Exercise the real CLI and private pipes. Only the server end of the socket is synthetic.
+    @MainActor static func testReviewHelper(_ helper: Helper, home: URL) async throws {
+        let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let path = home.appendingPathComponent("p-work.sock").path
+        defer { Darwin.close(listener); unlink(path) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let length = MemoryLayout<sockaddr_un>.size
+        address.sun_len = UInt8(length)
+        withUnsafeMutableBytes(of: &address.sun_path) { bytes in
+            precondition(path.utf8.count < bytes.count)
+            bytes.copyBytes(from: path.utf8)
+        }
+        withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                precondition(bind(listener, $0, socklen_t(length)) == 0)
+            }
+        }
+        precondition(listen(listener, 1) == 0)
+        let owner = Task.detached {
+            func exchange(_ command: Any, _ reply: Any?) throws {
+                var descriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+                precondition(poll(&descriptor, 1, 5000) == 1, "Missing owner command")
+                let socket = accept(listener, nil, nil)
+                precondition(socket >= 0)
+                _ = fcntl(socket, F_SETNOSIGPIPE, 1)
+                let stream = FileHandle(fileDescriptor: socket, closeOnDealloc: true)
+                defer { try? stream.close() }
+                var data = Data()
+                while data.last != 10 {
+                    let chunk = stream.availableData
+                    guard !chunk.isEmpty, data.count < 4096 else {
+                        preconditionFailure("Invalid owner command")
+                    }
+                    data.append(chunk)
+                }
+                let request = try JSONSerialization.jsonObject(with: data) as! NSArray
+                precondition(request.count == 2 && (request[1] as! NSObject).isEqual(command))
+                if let reply {
+                    try stream.write(contentsOf: JSONSerialization.data(withJSONObject: reply) + Data([10]))
+                }
+            }
+            let ready: [String:Any] = ["state":"ready", "verified":true]
+            for dropReply in [false, true] {
+                try exchange("status", ready.merging(["pending_messages":1]) { _, new in new })
+                try exchange("review_queue", ["Ok":try JSONSerialization.jsonObject(with: summaries([sampleMessage]))])
+                try exchange(["preview":"proposal-1"], ["Ok":try JSONSerialization.jsonObject(with: sampleMessage)])
+                let decision: [String:Any] = ["operation_id":"proposal-1", "proof":"synthetic-proof", "approve":true]
+                try exchange(["record_decision":decision], dropReply ? nil : ["Ok":["state":"queued", "operation_id":"proposal-1"]])
+                try exchange("status", dropReply ? nil : ready)
+            }
+        }
+        let model = MenuModel(request: helper.run)
+        let page = MessageReviewPage()
+        let setup = ClientSetup(executable: helper.executable, status: model.current)
+        let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
+        for dropReply in [false, true] {
+            await model.refresh()
+            await page.load(model)
+            precondition(page.preview?.operationId == "proposal-1")
+            let previous = model.current
+            await page.decide(page.preview!, approve: true, model: model)
+            panel.statusChanged(from: previous, to: model.current)
+            precondition(page.preview == nil && page.rows.isEmpty)
+            if dropReply {
+                precondition(model.current == .unavailable && panel.pendingReviewCount == nil)
+                precondition(!page.open && model.decisionUnconfirmed)
+            } else {
+                precondition(page.open && page.outcome.isEmpty && panel.pendingReviewCount == 0)
+                page.close()
+            }
+        }
+        try await owner.value
+    }
+
     @MainActor static func testCountDuringDecision(interrupted: Bool) async {
         var delivery: CheckedContinuation<Data, Never>?
         var status = onePendingRequest
@@ -526,12 +651,14 @@ enum MenuTests {
         delivery?.resume(returning: Data(reply.utf8))
         await approval.value
         precondition(model.current.pendingMessages == 2)
+        precondition(panel.pendingReviewCount == 2)
         precondition(page.open && page.preview == nil)
         precondition(page.outcome == (interrupted ? MessageReviewPage.unconfirmed : ""))
         precondition(page.rows.count == (interrupted ? 0 : 2))
         page.close()
+        precondition(model.decisionUnconfirmed == interrupted)
         await page.load(model)
-        precondition(page.preview != nil)
+        precondition(page.preview != nil && !model.decisionUnconfirmed)
         await refresh(Data())
         precondition(!page.open && page.preview == nil)
     }
@@ -593,7 +720,7 @@ enum MenuTests {
     }
 
     static func testPreviewContext() throws {
-        func preview(_ request: [String: String], _ dest: [String: Any], activity: [String: String]? = nil) throws -> MessagePreview {
+        func preview(_ request: [String: Any], _ dest: [String: Any], activity: [String: String]? = nil) throws -> MessagePreview {
             var data: [String: Any] = [
                 "operation_id":"context", "proof":"test", "expires":"2026-12-17T08:31:00Z",
                 "recipient":["kind":"person","name":"Alex"],
@@ -616,6 +743,23 @@ enum MenuTests {
         precondition(notification.activity?.excerpt == "Ready?" && notification.activity?.time == original.createdAt)
         let file = try preview(["tool":"upload_file","name":"test.txt"], ["file":["name":"test 1.txt"]])
         precondition(file.fileName == "test 1.txt" && file.request.name == "test.txt")
+        var destination: [String: Any] = ["subject":"Plans", "excerpt":"Hello @Alex"]
+        var edit: [String: Any] = ["tool":"edit_message", "text":"Hello @Alex!"]
+        destination["preserved_mentions"] = [["user_id":"user-b", "name":"Alex"]]
+        let kept = try preview(edit, destination)
+        precondition(kept.target.destination.originalMessage == "Plans\nHello @Alex")
+        precondition(kept.subjectChange == "Keep subject" && kept.mentionSummary == "Keep mentions @Alex")
+        destination["preserved_mentions"] = nil
+        edit["mentions"] = []
+        edit["subject"] = ""
+        let removed = try preview(edit, destination)
+        precondition(removed.subjectChange == "Remove subject" && removed.mentionSummary == "Remove all mentions")
+        edit["mentions"] = [["user_id":"user-c", "name":"Jordan"]]
+        edit["subject"] = "Agenda"
+        edit["text"] = "Hello @Jordan!"
+        let replaced = try preview(edit, destination)
+        precondition(replaced.mentionSummary == "Mentions @Jordan")
+        precondition(String(replaced.message.characters) == "Agenda\nHello @Jordan!")
     }
 
     @MainActor static func testReview() async throws {
@@ -857,6 +1001,7 @@ enum MenuTests {
         try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()
         try await testExpiryWhileOpeningPreview()
+        try await testArrivalWhileOpeningPreviewAndAfterExpiry()
         try await testReviewDuringRefresh()
         await testCountDuringDecision(interrupted: false)
         await testCountDuringDecision(interrupted: true)
@@ -972,7 +1117,8 @@ enum MenuTests {
             precondition(item.action == nil)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--helper" {
-            let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            // Keep the canonical path short enough for sockaddr_un.
+            let home = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: home) }
             let result = setenv("TEAMS_MCP_HOME", home.path, 1)
             precondition(result == 0)
@@ -1000,6 +1146,7 @@ enum MenuTests {
             panel.confirmingRemoval = true
             await panel.performAction(.remove)
             precondition(panel.failedAction == nil)
+            try await testReviewHelper(helper, home: home)
             var token = String(repeating: "a", count: 64)
             var currentPort: UInt16?
             var running = false

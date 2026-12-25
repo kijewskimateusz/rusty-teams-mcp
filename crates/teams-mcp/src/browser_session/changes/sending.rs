@@ -32,8 +32,12 @@ async fn message_tools_explain_submission_and_follow_up_in_the_mcp_contract() {
             assert_eq!(input["minimum"], 1);
             assert_eq!(input["maximum"], 30);
             assert!(description.contains("confirmation_timeout"));
+            assert!(description.contains("review_before"));
+            assert!(description.contains("created_at"));
+            assert!(description.contains("wait_timeout"));
         } else {
             assert!(description.contains("approval_required"));
+            assert_eq!(description.matches("pending_review").count(), 1);
             assert!(description.contains("get_operation"));
         }
     }
@@ -343,23 +347,29 @@ async fn http_pending_reaction_guides_both_clients_until_a_decision() {
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[React], false).await;
-    let (a, b, http) = http_clients(&server).await;
-    let tools = a.list_all_tools().await.unwrap();
+    let (first_client, second_client, http) = http_clients(&server).await;
+    let tools = first_client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|t| t.name == "add_reaction").unwrap();
+    let guidance = tool.description.as_deref().unwrap();
+    assert_eq!(guidance.matches("pending_review").count(), 1);
+    assert!(guidance.contains("get_operation"));
     assert_eq!(
         json!(tool.output_schema)["properties"]["next_action"]["const"],
         "wait_for_owner_approval"
     );
     let args = json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"http-review"});
-    let pending = call(&a, "add_reaction", args.clone()).await;
+    let pending = call(&first_client, "add_reaction", args.clone()).await;
     assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
     assert_eq!(pending["next_action"], "wait_for_owner_approval");
-    assert_eq!(call(&a, "add_reaction", args).await, pending);
+    assert_eq!(call(&first_client, "add_reaction", args).await, pending);
     let status = json!({"operation_id":pending["operation_id"]});
-    assert_eq!(call(&b, "get_operation", status.clone()).await, pending);
+    assert_eq!(
+        call(&second_client, "get_operation", status.clone()).await,
+        pending
+    );
     let preview = server.review().unwrap().unwrap();
     decide(&server, &preview, false).await.unwrap();
-    let rejected = call(&a, "get_operation", status).await;
+    let rejected = call(&first_client, "get_operation", status).await;
     assert_eq!(rejected["state"], "rejected");
     assert!(rejected.get("review_location").is_none());
     assert!(fake.sent().is_empty());

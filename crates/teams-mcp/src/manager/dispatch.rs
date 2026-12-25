@@ -161,12 +161,12 @@ impl Manager {
             return Err(CallError::lost(Failure::WriteNotStarted));
         }
         self.local.lock().unwrap().check(&generation)?;
-        {
+        let automatic = {
             let settings = access.lock().unwrap();
             scope
                 .authorize(&settings)
-                .map_err(|code| submission_error(code, &scope, &settings))?;
-        }
+                .map_err(|code| submission_error(code, &scope, &settings))?
+        };
         let mut stage = Stage::Verification;
         let mut reason = None;
         let mut check_submission = |local: &Local| {
@@ -195,7 +195,11 @@ impl Manager {
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = reader.inspect(&action).await?;
-            let review_names = reader.review_names(&prepared.snapshot).await?;
+            let review_names = if automatic {
+                Vec::new()
+            } else {
+                reader.review_names(&prepared.snapshot).await?
+            };
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &scope)?;
             let draft = prepared.draft_proof();
