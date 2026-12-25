@@ -1650,6 +1650,36 @@ extension MenuTests {
         }
     }
 
+    @MainActor static func testUnreadableLaunchSettings(saved: String, verified: String) async {
+        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+        let disabled = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        for atLaunch in [true, false] {
+            for enabled in [true, false] {
+                var state = atLaunch ? unreadable : saved
+                let model = MenuModel { args, _ in
+                    switch args.first {
+                    case "menu-status": return Data(state.utf8)
+                    case "menu-setup": break
+                    case "menu-verify": state = unreadable
+                    case "menu-stop": state = disabled
+                    default: preconditionFailure("Settings recovery must not start HTTP")
+                    }
+                    return Data()
+                }
+                await model.restoreOnLaunch()
+                precondition(model.current.httpSettingsInvalid == true)
+                state = enabled ? verified : disabled
+                await model.prepareForDisplay()
+                let panel = Panel(model: model, setup: ClientSetup(model: model),
+                                  permissions: PermissionPage(), review: MessageReviewPage()) {}
+                precondition(panel.showsCancelStart == enabled, "Missing startup choice after settings recovery")
+                precondition(panel.startButton?.title == (enabled ? "Retry" : "Start Server"))
+                if enabled { await model.cancelStart() }
+                precondition(!panel.showsCancelStart && model.current.startOnLaunch != true)
+            }
+        }
+    }
+
     @MainActor static func testStartupStatusFailures(saved: String, verified: String, running: String) async {
         // A transient probe failure can occur before or just after verification.
         for unavailableAt in [[1], [2], [2, 3], Array(1...7)] {
@@ -1855,6 +1885,7 @@ extension MenuTests {
         await testStartAfterFailedStop(running: running, verified: verified)
         await testOwnerTakesOverLaunch(verified: verified)
         await testManualStartAfterTimeout(saved: saved, verified: verified, running: running)
+        await testUnreadableLaunchSettings(saved: saved, verified: verified)
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
         await testReopenDuringStart(verified: verified)
         await testStartFailureMessages(verified: verified)

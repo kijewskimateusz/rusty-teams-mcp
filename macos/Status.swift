@@ -179,7 +179,7 @@ final class MenuModel: ObservableObject {
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
-    enum Startup { case waiting, timedOut, failed, unexpectedExit, cancelFailed }
+    enum Startup { case waiting, timedOut, settingsUnavailable, failed, unexpectedExit, cancelFailed }
 
     @Published private(set) var startup: Startup?
     @Published private(set) var attemptedPort: UInt16?
@@ -290,7 +290,11 @@ final class MenuModel: ObservableObject {
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping else { return }
         if snapshot.server != .unavailable {
-            if startup == .cancelFailed || startup == .timedOut {
+            if snapshot.server == .inactive, snapshot.httpSettingsInvalid == true,
+               startup == .waiting || (probingLaunchStatus && startup == nil) {
+                // A failed settings read interrupts automatic startup, even during verification.
+                startup = .settingsUnavailable
+            } else if startup == .cancelFailed || startup == .timedOut || startup == .settingsUnavailable {
                 if snapshot.startupDisabled { startup = nil }
             } else if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
                 startup = .unexpectedExit

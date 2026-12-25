@@ -74,8 +74,10 @@ If the server exits while the menu app stays open, show the failure
 until the owner acts. Neither failure triggers a change of port or a
 background retry. **Retry** still requires a verified session.
 
-Invalid HTTP settings block startup. Offer **Reset HTTP Settings…** in
-the verified menu. After owner confirmation, reset only the
+Invalid HTTP settings block startup. If settings become readable again
+and startup is enabled, offer **Retry** and **Cancel Start**. Reading
+the settings again never starts HTTP. Offer **Reset HTTP Settings…** in
+the verified menu while settings are invalid. After owner confirmation, reset only the
 [HTTP settings](../../GLOSSARY.md#identity-and-access).
 Restore the installation's default port, issue a new token and turn
 automatic startup off. Preserve the Teams sign-in, grants and operation

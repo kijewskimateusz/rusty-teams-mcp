@@ -125,14 +125,15 @@ struct Panel: View {
         }
         switch model.startup {
         case .waiting: return ("Waiting for Teams", .blue, "Starts after Teams verifies your account.")
-        case .timedOut:
+        case .timedOut, .settingsUnavailable:
+            let reason = model.startup == .timedOut ? "Automatic startup timed out." : "HTTP settings were unavailable at startup."
             let hint = switch status.action {
             case .verify where status.canEdit: "Choose Retry to start the server."
             case .verify: "Choose Check Session, then Retry."
             case .login: "Sign in, then choose Retry."
             default: "Check the Teams status above."
             }
-            return ("Stopped", .orange, "Automatic startup timed out. " + hint)
+            return ("Stopped", .orange, reason + " " + hint)
         case .cancelFailed: return ("Stopped", .orange, "Couldn’t save your startup choice. Choose Cancel Start to try again.")
         case .unexpectedExit: return ("Stopped unexpectedly", .orange, "Check your Teams session, then retry.")
         case .failed:
@@ -161,7 +162,7 @@ struct Panel: View {
         guard current.server == .inactive, current.httpSettingsInvalid != true,
               model.startup != .waiting, model.busy != .http else { return nil }
         let enabled = current.canEdit && model.busy == nil && !model.cancellingStart && setup.port != nil
-        let retry = model.startup == .failed || model.startup == .unexpectedExit || model.startup == .timedOut
+        let retry = model.startup != nil && model.startup != .cancelFailed
         return (retry ? "Retry" : "Start Server", enabled)
     }
 

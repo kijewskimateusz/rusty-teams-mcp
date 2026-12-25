@@ -106,7 +106,9 @@ tracks the occupied-port case separately.
 ### Invalid HTTP settings
 
 Block startup and explain the error. Never silently replace unreadable or
-invalid settings with defaults. Offer **Reset HTTP Settings…** in the
+invalid settings with defaults. If a later read restores a saved request
+to start, offer **Retry** and **Cancel Start** without starting HTTP.
+While settings remain invalid, offer **Reset HTTP Settings…** in the
 verified menu. Explain the effect before confirmation. Cancelling leaves
 the file untouched. A confirmed reset leaves the server stopped, turns
 startup off, creates a new token and restores port `40615` or `40616` for
