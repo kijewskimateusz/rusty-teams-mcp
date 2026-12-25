@@ -645,7 +645,7 @@ async fn picker_directory_is_private_even_with_chat_access_off() {
         directory,
         cursor: None,
     };
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let listener = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let chats: Value = crate::control::owner_request(
         &manager.profile,

@@ -76,8 +76,10 @@ nie publikuje. Każda nowa publikacja buduje paczkę z wybranego commita.
    `codesign` podpisuje aplikację ad hoc, a `hdiutil` tworzy DMG.
    Obraz zawiera też skrót do Applications. [Weryfikacja](scripts/package-teams-mcp.py)
    montuje obraz tylko do odczytu, sprawdza podpis i kopiuje aplikację.
-   Obejmuje architekturę arm64, biblioteki, podpis, wersję, profil, port
-   serwera, `status`, `initialize`, `tools/list` i zakończenie po EOF.
+   Obejmuje architekturę arm64, biblioteki, podpis, wersję i profil
+   danej instalacji. Weryfikuje odczyt stanu, odmowę startu HTTP i odczytu
+   tokenu przed weryfikacją konta oraz zamknięcie procesu pomocniczego.
+   Testy Rust osobno sprawdzają `initialize` i `tools/list` przez HTTP.
    Task wypisuje ścieżkę i SHA-256 obrazu.
 3. `task publish` tworzy [opis zmian](scripts/release_notes.py) od ostatniego
    opublikowanego `vX.Y.Z` serwera w historii wybranego commita, w tym 0.x.
@@ -117,9 +119,10 @@ Te testy nie wymagają konta ani połączenia z GitHubem.
 Wykonaj polecenie sprawdzające SHA-256 z opisu wydania w katalogu pobranego
 pliku. Po wyniku `OK` zamknij klientów MCP i aplikację danego wariantu.
 Zachowaj kopię poprzedniej aplikacji. Otwórz DMG i przeciągnij aplikację
-do Applications. Przy przejściu z osobnego CLI ustaw ścieżkę do
-`Contents/MacOS/teams-mcp` w aplikacji zgodnie z [instrukcją](README.md#install).
-Przy aktualizacji pomiń `logout --confirm`, który usuwa sesję i uprawnienia.
+do Applications. Jeżeli klient uruchamiał serwer poleceniem, wyłącz ten wpis
+i ustaw [URL i nagłówek autoryzacji](README.md#streamable-http).
+Przy przejściu z poprzedniej wersji HTTP zachowaj adres i token.
+Wybierz **Start Server** po weryfikacji. Zachowaj istniejące połączenie z Teams.
 
 Jeżeli format profilu pozostał zgodny, możesz przywrócić poprzednią
 aplikację. Przed nieodwracalną migracją opisz sposób wykonania kopii

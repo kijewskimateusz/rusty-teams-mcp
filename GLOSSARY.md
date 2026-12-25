@@ -11,12 +11,14 @@ same terms apply in the macOS menu and the MCP tools.
 - **MCP client** — An application that calls the server's tools. A client can request a write but cannot grant itself access or approve a write through MCP.
 - **Teams session** — The isolated Teams Web sign-in for one account and organization. All connected **MCP clients** share it.
 - **Profile** — The installation's private local data for the **Teams session**, including browser data, settings, grants and the **operation journal**. Stopping the server keeps the profile, while logging out clears it.
-- **MCP session** — A client's protocol session with the server. Multiple HTTP sessions can share one **Teams session** and the same permissions.
+- **MCP session** — A protocol session between an **MCP client** and the server. Several independent MCP sessions can share one **Teams session** and the same **grants**.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
 - **Sending scope** — The readable chats and channels where clients may publish. Forwarding, posting files and creating or updating scheduled messages each need an additional grant at the destination.
 - **Sending policy** — The **owner**'s current rule for a new chat message, channel post or reply in a readable **conversation**. Sending is blocked, requires individual **approval** or can proceed without it under the **global review exception**.
 - **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
+- **Server startup preference** — The **owner**'s saved choice to start the server after Teams verification on each app launch or to leave it stopped. The preference can be on while the server is still waiting for a **verified session**.
+- **HTTP settings** — The local port, client token and **server startup preference** for one installation. The **owner** can reset them while keeping the **Teams session**, **grants** and **operation journal**.
 - **Readiness** — Teams MCP is ready when the MCP server is running and the **Teams session** is verified. The **owner** can have a **verified session** while the server is stopped.
 
 ### Conversations and activity
@@ -37,7 +39,7 @@ same terms apply in the macOS menu and the MCP tools.
 - **Operation** — One requested change in Teams, tracked under a single operation ID from request through outcome. An operation can involve several steps.
 - **Proposal** — The action, destination and content presented to the **owner** for one decision, including any recipients the action explicitly names. A single **approval** covers all the steps shown together for that **operation**.
 - **Preview** — The details of one **proposal** that the **owner** inspects before approving or declining it. A summary in the **review queue** helps the owner choose which preview to open.
-- **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview leaves the **proposal** pending until a decision or expiry.
+- **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview or ending the requesting client's **MCP session** leaves the **proposal** and its **review deadline** unchanged.
 - **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
 - **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.

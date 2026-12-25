@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::Access;
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, WeakShared};
-use mcp::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -69,6 +69,10 @@ impl Phase {
 pub(crate) struct SessionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_on_launch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http_settings_invalid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_messages: Option<std::num::NonZeroUsize>,
     pub state: Phase,
@@ -339,6 +343,8 @@ impl Manager {
         let local = self.local.lock().unwrap();
         SessionStatus {
             http_port: None,
+            start_on_launch: false,
+            http_settings_invalid: false,
             owner_only: false,
             verified: local.verified_owner().is_ok(),
             pending_messages: std::num::NonZeroUsize::new(local.queue.pending_messages()),
@@ -789,6 +795,8 @@ impl Manager {
             }
             OwnerCommand::Status
             | OwnerCommand::Verify
+            | OwnerCommand::ResetHttp
+            | OwnerCommand::Quit
             | OwnerCommand::Stop
             | OwnerCommand::Permissions(_)
             | OwnerCommand::MenuDirectory(_)
@@ -837,13 +845,19 @@ impl Manager {
             .map_err(|_| Failure::LoginInProgress)?;
         let mut local = self.local.lock().unwrap();
         local.verified_owner()?;
-        if regenerate && let Some(control) = http {
-            // Rotate and invalidate old clients' work under the same lock.
-            let token = control.regenerate(&self.profile)?;
-            local.invalidate();
+        if let Some(control) = http {
+            // Only return a credential that matches the running listener.
+            let token = control.token(&self.profile, regenerate)?;
+            if regenerate {
+                local.invalidate();
+            }
             return Ok(token);
         }
         crate::http::http_token(&self.profile, regenerate)
+    }
+
+    pub(crate) fn disconnect_clients(&self) {
+        self.local.lock().unwrap().invalidate();
     }
 
     pub async fn shutdown(&self) -> Result<()> {

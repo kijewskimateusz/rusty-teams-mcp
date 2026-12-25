@@ -35,31 +35,19 @@ const WAIT_GUIDANCE: &str = concat!(
 pub struct LiveTools {
     _session: tokio_util::sync::DropGuard,
     manager: Arc<Manager>,
-    eof: CancellationToken,
+    disconnected: CancellationToken,
     router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl LiveTools {
-    pub(crate) fn new(manager: Arc<Manager>, eof: CancellationToken) -> Self {
+    pub(crate) fn new(manager: Arc<Manager>, disconnected: CancellationToken) -> Self {
         Self {
             manager,
-            _session: eof.clone().drop_guard(),
-            eof,
+            _session: disconnected.clone().drop_guard(),
+            disconnected,
             router: Self::tool_router(),
         }
-    }
-
-    pub async fn run(
-        manager: Arc<Manager>,
-        input: impl tokio::io::AsyncRead + Send + Unpin + 'static,
-        output: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
-    ) -> std::result::Result<(), mcp::StdioError> {
-        let eof = CancellationToken::new();
-        // Owner shutdown can drop the transport future while stdin is still open.
-        let _disconnect = eof.clone().drop_guard();
-        let tools = Self::new(manager, eof.clone());
-        mcp::serve_io_handler(tools, input, output, eof).await
     }
 
     fn failure(&self, error: impl Into<CallError>) -> CallToolResult {
@@ -95,7 +83,7 @@ impl LiveTools {
     ) -> CallToolResult {
         tokio::select! {
             biased;
-            _ = self.eof.cancelled() => self.failure(Failure::RequestCancelled),
+            _ = self.disconnected.cancelled() => self.failure(Failure::RequestCancelled),
             _ = cancel.cancelled() => self.failure(Failure::RequestCancelled),
             result = request => match result {
                 Ok(data) => CallToolResult::structured(data),
@@ -933,7 +921,7 @@ pub(crate) fn advertised(settings: &crate::profile::Settings) -> Vec<String> {
 }
 
 fn visible(settings: &crate::profile::Settings, name: &str) -> bool {
-    use mcp::Access;
+    use crate::Access;
     let (chats, channels, activity) = settings.permissions();
     let has = |p| {
         settings
@@ -1004,10 +992,11 @@ impl ServerHandler for LiveTools {
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         let mut changes = self.manager.tool_changes();
-        let disconnected = self.eof.clone();
+        let disconnected = self.disconnected.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _ = disconnected.cancelled() => {}
+                _ = crate::http::session_closed(&context) => disconnected.cancel(),
                 _ = async {
                     while changes.changed().await.is_ok() {
                         if context.peer.notify_tool_list_changed().await.is_err() {

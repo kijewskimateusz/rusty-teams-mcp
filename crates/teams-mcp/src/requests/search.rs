@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
+use crate::Access;
 use chatsvc::ChatListing;
 use chatsvc::substrate_search::{
     MessageFilter, QueryRequest, QueryScope, SearchIdentity, SearchSession, SubstrateSearch,
 };
 use chrono::{DateTime, Utc};
-use mcp::Access;
 use serde_json::{Value, json};
 use store::MessageRecord;
 

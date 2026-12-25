@@ -22,7 +22,7 @@ enum Action: String {
     case review = "menu-review"
     case decision = "menu-decision"
     case token = "menu-token"
-    case start = "menu-server"
+    case resetHTTP = "menu-reset-http"
 }
 
 struct SessionStatus: Decodable, Equatable {
@@ -31,6 +31,8 @@ struct SessionStatus: Decodable, Equatable {
     let lastVerifiedAt: Date?
     var lastError: String?
     var httpPort: UInt16?
+    var startOnLaunch: Bool?
+    var httpSettingsInvalid: Bool?
     var pendingMessages: Int?
     var verified: Bool?
     var ownerOnly: Bool?
@@ -60,13 +62,13 @@ struct SessionStatus: Decodable, Equatable {
 
 enum HelperError: Error { case portInUse, invalidToken, decisionNotSubmitted }
 
-/// A helper runs only for a local snapshot or an explicit owner action.
+/// The menu holds the owner process open across sign-in and HTTP starts.
 @MainActor
 final class Helper {
     let executable: URL
     private var running: (process: Process, task: Task<Data, Error>)?
     private var probe: Process?
-    // The stdin pipe keeps a waiting stdio server or a menu HTTP server alive.
+    // Closing this pipe releases the browser and the profile lock on app exit.
     private var server: Process?
 
     init(executable: URL) {
@@ -75,9 +77,12 @@ final class Helper {
 
     func run(_ arguments: [String], input: Data?) async throws -> Data {
         let command = arguments.first
-        // A standalone verification or login may own the lock. Let our helper
-        // release it before the stop command checks for the active server.
-        if command == "menu-stop", let running {
+        // Wait for the owner socket before cancelling a start. Verification
+        // itself can continue while the pending start is being cancelled.
+        if command == "menu-stop", let running, running.process.arguments?.first == "menu-setup" {
+            _ = try? await running.task.value
+        }
+        if command == "menu-quit", let running {
             cancelHelper()
             _ = try? await running.task.value
         }
@@ -128,7 +133,7 @@ final class Helper {
         }
         // A local status check can run while an owner action waits on Teams.
         if command == "menu-status" { probe = process }
-        else { running = (process, task) }
+        else if command != "menu-stop" { running = (process, task) }
         defer {
             if probe === process { probe = nil }
             if running?.process === process { running = nil }
@@ -161,7 +166,14 @@ final class MenuModel: ObservableObject {
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
     @Published private(set) var stopping = false
+    enum Startup { case waiting, failed, unexpectedExit }
+
+    @Published private(set) var startup: Startup?
     @Published private(set) var portInUse: UInt16?
+    @Published private(set) var urlChanged = false
+    @Published private(set) var cancellingStart = false
+    @Published var confirmingReset = false
+    private var wasRunning = false
     private let request: ([String], Data?) async throws -> Data
 
     init(request: @escaping ([String], Data?) async throws -> Data) {
@@ -176,8 +188,36 @@ final class MenuModel: ObservableObject {
 
     var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
 
+    func restoreOnLaunch() async {
+        await refresh()
+        guard current.server == .inactive, current.startOnLaunch == true,
+              current.httpSettingsInvalid != true, !stopping else { return }
+        startup = .waiting
+        if current.canEdit {
+            await startIfRequested()
+        } else if current.action == .verify {
+            await performAction(.verify)
+        }
+    }
+
+    // Cancellation must win even if an earlier sign-in completes during this request.
+    func cancelStart() async {
+        guard startup != nil, !cancellingStart, !stopping, busy != .http else { return }
+        cancellingStart = true
+        startup = nil
+        portInUse = nil
+        defer { cancellingStart = false }
+        do {
+            _ = try await request(["menu-stop"], nil)
+        } catch {
+            startup = .failed
+            failedAction = .stop
+        }
+        await refresh()
+    }
+
     func prepareForDisplay() async {
-        if busy == nil { failedAction = nil }
+        if busy == nil && failedAction != .http && failedAction != .stop { failedAction = nil }
         await refresh()
     }
 
@@ -212,21 +252,49 @@ final class MenuModel: ObservableObject {
         // A failed probe must not leave a previously green status on screen.
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping, snapshot != current else { return }
-        failedAction = nil
+        if snapshot.server != .unavailable {
+            if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
+                startup = .unexpectedExit
+            }
+            wasRunning = snapshot.server == .active
+            if wasRunning { startup = nil }
+        }
+        if startup == nil { failedAction = nil }
         current = snapshot
         if !current.canEdit { confirmingRemoval = false }
+        if !current.canEdit || current.httpSettingsInvalid != true { confirmingReset = false }
+    }
+
+    private func startIfRequested() async {
+        await refreshTask?.value
+        guard startup == .waiting, current.canEdit else { return }
+        guard current.startOnLaunch == true, current.httpSettingsInvalid != true else {
+            startup = nil
+            return
+        }
+        await runAction(.http, port: current.httpPort)
     }
 
     func performAction(_ action: Action, port: UInt16? = nil) async {
         await refreshTask?.value
-        guard busy == nil, !stopping else { return }
+        await runAction(action, port: port)
+    }
+
+    private func runAction(_ action: Action, port: UInt16?) async {
+        guard busy == nil, !stopping, !cancellingStart else { return }
+        let previousPort = current.httpPort ?? Installation.port
         var arguments = [action.rawValue]
         switch action {
         case .http:
-            guard current.canEdit, current.server == .inactive, let port, port > 0 else { return }
+            guard current.canEdit, current.server == .inactive, current.httpSettingsInvalid != true,
+                  let port, port > 0 else { return }
             arguments += ["--port", String(port)]
-        case .start:
-            guard current.canEdit, current.server == .inactive else { return }
+            startup = nil
+        case .resetHTTP:
+            guard confirmingReset, current.httpSettingsInvalid == true,
+                  current.canEdit, current.server == .inactive else { return }
+            confirmingReset = false
+            arguments.append("--confirm")
         case .stop:
             guard current.server == .active else { return }
         case .login, .verify:
@@ -242,7 +310,7 @@ final class MenuModel: ObservableObject {
             return
         }
         failedAction = nil
-        portInUse = nil
+        if action == .http { portInUse = nil }
         busy = action
         defer { busy = nil }
         let succeeded: Bool
@@ -265,6 +333,25 @@ final class MenuModel: ObservableObject {
         guard !stopping else { return }
         await loadStatus()
         failedAction = succeeded ? nil : action
+        switch action {
+        case .http:
+            if succeeded {
+                urlChanged = previousPort != port
+            } else {
+                startup = .failed
+            }
+        case .stop, .remove, .resetHTTP:
+            if succeeded {
+                startup = nil
+                portInUse = nil
+                urlChanged = false
+            }
+        case .login, .verify:
+            guard succeeded, startup == .waiting else { return }
+            busy = nil
+            await startIfRequested()
+        default: break
+        }
     }
 
     func permissions(_ changes: MenuPermissions.Changes) async throws -> MenuPermissions {
@@ -347,8 +434,7 @@ final class MenuModel: ObservableObject {
 
     func token(regenerate: Bool) async throws -> String {
         await refreshTask?.value
-        guard busy == nil, !stopping, current.canEdit,
-              current.server == .inactive || current.httpPort != nil else {
+        guard busy == nil, !stopping, current.canEdit, current.httpSettingsInvalid != true else {
             throw HelperError.invalidToken
         }
         busy = .token
@@ -364,10 +450,10 @@ final class MenuModel: ObservableObject {
         return token
     }
 
-    func stopServer() async throws {
+    func quitHelper() async throws {
         guard !stopping else { throw CocoaError(.fileReadUnknown) }
         stopping = true
         defer { stopping = false }
-        _ = try await request(["menu-stop"], nil)
+        _ = try await request(["menu-quit"], nil)
     }
 }

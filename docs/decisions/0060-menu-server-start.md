@@ -7,7 +7,7 @@ superseded-by: 0076-menu-bar-readiness.md
 # ADR 0060 — Start one stdio session from the menu
 
 [ADR 0076](0076-menu-bar-readiness.md) supersedes the panel's refresh policy.
-The stdio startup and attachment rules below still apply.
+[ADR 0082](0082-http-only.md) supersedes the stdio startup and attachment rules.
 
 ## Context
 

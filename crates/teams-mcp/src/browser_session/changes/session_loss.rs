@@ -36,7 +36,7 @@ async fn verification_outage_has_the_same_effect_for_every_entry_point() {
         let fake = Fake::default();
         let manager = fake.writable(&dir).await;
         let item = pending(&manager).await;
-        let owner = tokio::spawn(crate::control::serve(manager.clone(), None));
+        let owner = tokio::spawn(crate::control::serve(manager.clone()));
         let client = connect(&manager).await;
         let before = fake.calls();
         fail(&fake, "/me?", 503);
@@ -257,7 +257,7 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     fake.service(|s| s.messages.insert("m2".into(), raw("m2", "Second")));
-    let owner = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
     let client = connect(&manager).await;
     grant(&manager, Some(CHAT), &[Send], true).await;
     let receipt = manager.submit(write("original", "First")).await.unwrap();

@@ -1,9 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-17
+superseded-by: 0083-server-startup.md
 ---
 
 # ADR 0061 — Offer Streamable HTTP on loopback
+
+[ADR 0082](0082-http-only.md) makes HTTP the only MCP transport.
+[ADR 0083](0083-server-startup.md) replaces the manual start rule.
+The loopback and authentication rules below still apply.
 
 ## Context
 

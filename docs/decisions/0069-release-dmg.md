@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-23
-superseded-by:
+superseded-by: 0084-offline-transport-checks.md
 ---
 
 # ADR 0069 — Distribute the app and bundled server in one disk image
+
+[ADR 0084](0084-offline-transport-checks.md) replaces the offline MCP
+startup check. The single DMG and the other packaging checks still apply.
 
 ## Context
 

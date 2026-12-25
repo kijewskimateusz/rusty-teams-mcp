@@ -23,7 +23,7 @@ struct Panel: View {
         .frame(width: 336)
         .disabled(model.stopping)
         .onChange(of: model.current, statusChanged)
-        .onDisappear { setup.reset() }
+        .onDisappear { setup.reset(); model.confirmingReset = false }
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
@@ -58,12 +58,12 @@ struct Panel: View {
             header
             decisionWarning
             sessionCard
-            if model.current.canEdit || model.current.server == .active { serverCard }
+            serverCard
             if model.current.isReady {
                 approvalsButton
             }
             if model.current.canEdit { permissionsButton }
-            if model.current.state != .loginRequired || model.current.ownerOnly == true || model.current.server == .active || model.current.httpPort != nil {
+            if model.current.state != .loginRequired || model.current.ownerOnly == true || model.current.server == .active || model.current.httpPort != nil || model.current.httpSettingsInvalid == true {
                 if model.confirmingRemoval {
                     detail("Delete this Mac’s browser data, settings, grants, journal and HTTP token? Your Teams account and messages stay intact.")
                     HStack {
@@ -108,66 +108,106 @@ struct Panel: View {
         .frame(height: 21)
     }
 
-    private var serverCard: some View {
-        let status: (String, Color, String) = switch model.current.server {
-        case .active where model.busy == .stop: ("Stopping…", .blue, "Closing client connections.")
-        case .active where model.failedAction == .stop: ("Active", .orange, "Couldn’t stop the server. Try again.")
-        case .active where setup.isExpanded:
-            ("Active", .green, "Stop to change the transport or port.")
-        case .active:
-            ("Active", .green, model.current.httpPort.map { "http://127.0.0.1:\($0)/mcp" } ?? "Running locally over stdio.")
-        case .inactive where model.busy == .start || model.busy == .http:
-            ("Starting…", .blue, "Starting the local MCP server.")
-        case .inactive where setup.http && model.failedAction == .http && model.portInUse == setup.port && setup.port != nil:
-            ("Inactive", .orange, "Port in use. Choose another port.")
-        case .inactive where model.failedAction == (setup.http ? .http : .start) && model.portInUse == nil:
-            ("Inactive", .orange, "Couldn’t start the server. Try again.")
-        case .inactive: ("Inactive", .secondary, setup.http ?
-            "Streamable HTTP on this Mac." : "Use stdio or select HTTP in Client Setup.")
-        case .unavailable: ("Unavailable", .orange, "Couldn’t read the local server status.")
+    private var serverStatus: (String, Color, String) {
+        let status = model.current
+        if status.server == .unavailable { return ("Unavailable", .secondary, "Can’t read local status.") }
+        if model.cancellingStart { return ("Cancelling…", .blue, "Saving your choice.") }
+        if model.busy == .http { return ("Starting…", .blue, "Connecting on this Mac.") }
+        if model.busy == .stop { return ("Stopping…", .blue, "Closing client connections.") }
+        if status.server == .active {
+            if model.failedAction == .stop { return ("Running", .orange, "Couldn’t stop the server. Try again.") }
+            let url = status.httpPort.map { "http://127.0.0.1:\($0)/mcp" } ?? "Streamable HTTP on this Mac."
+            return ("Running", .green, setup.isExpanded ? "Stop the server to change its port." : url)
         }
+        if status.httpSettingsInvalid == true {
+            let hint = status.canEdit ? "Reset them to reconnect clients." : "Verify Teams to reset them."
+            return ("Couldn’t start", .orange, "Can’t read HTTP settings. " + hint)
+        }
+        switch model.startup {
+        case .waiting: return ("Waiting for Teams", .blue, "Starts after Teams verifies your account.")
+        case .unexpectedExit: return ("Stopped unexpectedly", .orange, "Check your Teams session, then retry.")
+        case .failed:
+            if let port = model.portInUse {
+                return ("Couldn’t start", .orange, "Port \(port) is in use. Free it or change the port in Client Setup.")
+            }
+            return ("Couldn’t start", .orange, "Check the port and your Teams session, then retry.")
+        case nil:
+            return ("Stopped", .secondary, status.canEdit ? "Streamable HTTP on this Mac." : "Verify Teams to start the server.")
+        }
+    }
+
+    private var serverCard: some View {
+        let status = serverStatus
+        let current = model.current
+        let invalid = current.httpSettingsInvalid == true
         return card {
             row("MCP Server", status.0, status.1)
             detail(status.2)
-            HStack {
-                Button {
-                    setup.isExpanded.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: setup.isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 10)
-                            .accessibilityHidden(true)
-                        Text("Client Setup").font(.system(size: 12, weight: .medium))
+            if current.startOnLaunch == true && model.startup != .waiting {
+                detail("Starts after Teams verification on the next launch.")
+            }
+            if model.urlChanged && current.server == .active {
+                detail("Port changed. Update the URL in each MCP client. Your token is unchanged.")
+            }
+            if model.failedAction == .stop && current.server != .active {
+                detail("Couldn’t save your startup choice. Try again.")
+            }
+            if invalid && current.canEdit && current.server == .inactive {
+                resetSettings
+            } else {
+                HStack {
+                    if current.canEdit && !invalid {
+                        Button { setup.isExpanded.toggle() } label: {
+                            Label("Client Setup", systemImage: setup.isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tint)
+                        .accessibilityValue(setup.isExpanded ? "Expanded" : "Collapsed")
+                    }
+                    Spacer()
+                    if current.server == .active {
+                        Button("Stop Server") { Task { await model.performAction(.stop) } }
+                            .disabled(model.busy != nil)
+                            .help("Disconnect all clients and leave the server off on the next launch")
+                    } else if current.server == .inactive {
+                        if model.startup != nil {
+                            Button("Cancel Start") { Task { await model.cancelStart() } }
+                                .disabled(model.cancellingStart || (model.busy != nil && model.busy != .verify && model.busy != .login))
+                        }
+                        if model.startup != .waiting && model.busy != .http {
+                            Button(model.startup == nil ? "Start Server" : "Retry") {
+                                Task { await model.performAction(.http, port: setup.port) }
+                            }
+                            .disabled(!current.canEdit || model.busy != nil || model.cancellingStart || setup.port == nil)
+                            .help("Start now and after Teams verification on future launches")
+                        }
                     }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.tint)
-                .disabled(!model.current.canEdit)
-                .accessibilityValue(setup.isExpanded ? "Expanded" : "Collapsed")
-                .help("Show connection settings for your MCP client")
-                Spacer()
-                if model.current.server == .inactive {
-                    Button(setup.http ? "Start HTTP" : "Start Server") {
-                        Task { await model.performAction(setup.http ? .http : .start, port: setup.port) }
-                    }
-                    .help(setup.http ? "Start Streamable HTTP on this Mac" : "Start a local server for one stdio client")
-                    .controlSize(.small)
-                    .disabled(model.busy != nil || (setup.http && setup.port == nil))
-                } else if model.current.server == .active {
-                    Button("Stop Server") {
-                        Task { await model.performAction(.stop) }
-                    }
-                    .help("Disconnect clients to change the transport or port")
-                    .controlSize(.small)
-                    .disabled(model.busy != nil)
+                .controlSize(.small)
+                .frame(minHeight: 20)
+                if setup.isExpanded && current.canEdit && !invalid {
+                    Divider()
+                    ClientSetupView(model: model, setup: setup)
                 }
             }
-            .frame(minHeight: 20)
-            .padding(.top, 2)
-            if setup.isExpanded && model.current.canEdit {
-                Divider()
-                ClientSetupView(model: model, setup: setup)
+        }
+    }
+
+    @ViewBuilder private var resetSettings: some View {
+        if model.confirmingReset {
+            detail("Restore port \(String(Installation.port)), replace the token and turn off automatic startup? Your sign-in, permissions and operation history stay intact. Update your clients afterwards.")
+            HStack {
+                Button("Cancel") { model.confirmingReset = false }
+                Button("Reset HTTP Settings", role: .destructive) {
+                    Task { await model.performAction(.resetHTTP) }
+                }
+            }.controlSize(.small).disabled(model.busy != nil)
+        } else {
+            Button("Reset HTTP Settings…") { model.confirmingReset = true }
+                .controlSize(.small).disabled(model.busy != nil)
+            if model.failedAction == .resetHTTP {
+                detail("Couldn’t reset HTTP settings. Check the local profile and try again.")
             }
         }
     }

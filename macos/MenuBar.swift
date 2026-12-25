@@ -23,6 +23,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.item = item
         guard let button = item.button else { return }
         monitor = MenuStatusMonitor(model: model, button: button, workspace: NSWorkspace.shared.notificationCenter)
+        Task { await model.restoreOnLaunch() }
         button.target = self
         button.action = #selector(toggle)
 
@@ -41,7 +42,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 await model.prepareForDisplay()
                 guard !Task.isCancelled else { return }
                 // Size the first frame from the complete local snapshot.
-                let setup = ClientSetup(executable: helper.executable, status: model.current)
+                let setup = ClientSetup(status: model.current, attemptedPort: model.portInUse)
                 let panel = Panel(model: model, setup: setup, permissions: PermissionPage(),
                                   review: MessageReviewPage()) { [weak self] in
                     self?.quit()
@@ -71,11 +72,11 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard !model.stopping else { return }
         Task {
             do {
-                try await model.stopServer()
+                try await model.quitHelper()
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Couldn’t confirm server shutdown"
-                alert.informativeText = "The server may still be running. You can disconnect it from your MCP client."
+                alert.informativeText = "Check the server status before closing the menu."
                 alert.addButton(withTitle: "Go Back")
                 alert.addButton(withTitle: "Quit Menu Only")
                 guard alert.runModal() == .alertSecondButtonReturn else { return }

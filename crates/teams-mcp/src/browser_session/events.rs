@@ -332,69 +332,36 @@ async fn account_change_during_an_unrelated_read_cancels_the_listener() {
 }
 
 #[tokio::test]
-async fn protocol_cancellation_and_eof_close_the_final_listener() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-
-    async fn send(stream: &mut BufReader<DuplexStream>, body: Value) {
-        stream
-            .get_mut()
-            .write_all(format!("{body}\n").as_bytes())
-            .await
-            .unwrap();
-    }
-
+async fn http_waits_end_on_cancellation_or_session_close_without_blocking_reads() {
+    use changes::client::{call, http_clients, start_call};
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.signed_in(&dir).await;
-    let (client, server) = tokio::io::duplex(128 * 1024);
-    let mut pipe = BufReader::new(client);
-    let (input, output) = tokio::io::split(server);
-    let owner = manager.clone();
-    let task = tokio::spawn(async move {
-        crate::tools::LiveTools::run(owner.clone(), input, output)
-            .await
-            .unwrap();
-        owner.shutdown().await.unwrap();
-    });
-    send(&mut pipe,json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}}})).await;
-    let mut reply = String::new();
-    tokio::time::timeout(Duration::from_secs(3), pipe.read_line(&mut reply))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        serde_json::from_str::<Value>(&reply).unwrap()["result"]["capabilities"]["tools"]
-            .is_object()
-    );
-    send(
-        &mut pipe,
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-    )
-    .await;
-    let call = |id: u64| {
-        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-        "params":{"name":"wait_for_event","arguments":{"timeout_seconds":120}}})
-    };
+    let (mut one, mut two, task) = http_clients(&manager).await;
+    let wait = || json!({"timeout_seconds":120});
     fake.push(json!([status("connected")]));
-    send(&mut pipe, call(2)).await;
+    let request = start_call(&one, "wait_for_event", wait()).await;
     fake.until(|s| s.takes >= 2).await;
-    send(
-        &mut pipe,
-        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
-    )
-    .await;
-    fake.until(|s| s.stops == 1).await;
-    fake.push(json!([status("connected")]));
-    send(&mut pipe, call(3)).await;
-    fake.until(|s| s.starts == 2).await;
-    drop(pipe);
-    tokio::time::timeout(Duration::from_secs(3), task)
+    let read = || call(&two, "read_messages", json!({"conversation_id":CHAT}));
+    let messages = tokio::time::timeout(Duration::from_secs(3), read())
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(fake.0.lock().unwrap().stops, 2);
-    assert_eq!(manager.status()["listening"], false);
+    assert_eq!(messages["messages"].as_array().unwrap().len(), 2);
+    request.cancel(None).await.unwrap();
+    fake.until(|s| s.stops == 1).await;
+
+    fake.push(json!([status("connected")]));
+    let _request = start_call(&one, "wait_for_event", wait()).await;
+    fake.until(|s| s.starts == 2).await;
+    one.close().await.unwrap();
+    fake.until(|s| s.stops == 2).await;
+    assert_eq!(
+        call(&two, "session_status", json!({})).await["listening"],
+        false
+    );
+    two.close().await.unwrap();
+    task.abort();
+    manager.shutdown().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

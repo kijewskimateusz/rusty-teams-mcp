@@ -1,9 +1,8 @@
 //! Pre-verification checks at the helper boundary. Verified HTTP and token
 //! rotation use the synthetic browser in browser_session::menu.
-#[allow(dead_code)]
 mod common;
 
-use common::{Server, cli};
+use common::{Helper, cli};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -21,16 +20,17 @@ fn seed_credentials(root: &Path, port: u16) -> String {
 async fn unverified_profiles_cannot_reveal_or_change_the_http_configuration() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("profile");
-    Server::start(&root).await.close().await;
+    Helper::start(&root).await.close().await;
     let path = root.join("p-work.http.json");
     let stored = seed_credentials(&root, 40615);
-    let server = Server::start(&root).await;
+    let server = Helper::start(&root).await;
     for args in [
         vec!["menu-token"],
         vec!["menu-token", "--regenerate"],
         vec!["menu-http", "--port", "41234"],
         vec!["menu-http", "--port", "0"],
-        vec!["menu-server"],
+        vec!["menu-reset-http", "--confirm"],
+        vec!["menu-reset-http"],
     ] {
         let result = cli(&root).args(args).output().await.unwrap();
         assert!(!result.status.success() && result.stdout.is_empty());
@@ -71,7 +71,7 @@ async fn default_installation_never_uses_the_other_channels_profile_or_server() 
     };
     let own = data.join(own);
     let other = data.join(other);
-    let server = Server::start(&other).await;
+    let mut server = Helper::start(&other).await;
     let original = seed_credentials(&other, 41234);
     let installed = |args: &[&str]| {
         let mut command = cli(home.path());
@@ -110,9 +110,40 @@ async fn default_installation_never_uses_the_other_channels_profile_or_server() 
         fs::read_to_string(other.join("p-work.http.json")).unwrap(),
         original
     );
-    assert_eq!(
-        server.call("session_status", json!({}), false).await["state"],
-        "login_required"
-    );
+    assert!(server.child.try_wait().unwrap().is_none());
     server.close().await;
+}
+
+#[tokio::test]
+async fn cancel_start_persists_without_sign_in_or_a_running_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+    Helper::start(&root).await.close().await;
+    let path = root.join("p-work.http.json");
+    for running in [false, true] {
+        let legacy = seed_credentials(&root, 41236);
+        let status = cli(&root).arg("menu-status").output().await.unwrap();
+        let snapshot: Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_ne!(snapshot["start_on_launch"], true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        let mut saved: Value = serde_json::from_str(&legacy).unwrap();
+        saved["start_on_launch"] = json!(true);
+        fs::write(&path, saved.to_string()).unwrap();
+        let helper = if running {
+            Some(Helper::start(&root).await)
+        } else {
+            None
+        };
+        let result = cli(&root).arg("menu-stop").output().await.unwrap();
+        assert!(result.status.success());
+        if let Some(helper) = helper {
+            helper.close().await;
+        }
+        saved["start_on_launch"] = json!(false);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            saved
+        );
+        assert!(!root.join("p-work.browser").exists());
+    }
 }

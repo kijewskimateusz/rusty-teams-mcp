@@ -63,13 +63,13 @@ from GitHub Actions to a local Mac.
 | [0038](0038-in-app-video-clips-use-libmpv.md) | In-app video clips use libmpv, loaded at runtime |
 | [0040](0040-chat-list-resync-follows-live-updates.md) | The chat list resync follows live updates |
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
-| [0043](0043-standalone-teams-mcp.md) | Proposed for this fork — Run Teams MCP on demand over stdio |
+| [0043](0043-standalone-teams-mcp.md) | Stdio startup superseded by [0082](0082-http-only.md) — Run Teams MCP on demand over stdio |
 | [0044](0044-mcp-browser-session.md) | Proposed for this fork — Use the signed-in Teams Web tab for MCP requests |
 | [0045](0045-isolated-browser-control.md) | Proposed for this fork — Keep browser control private to the MCP process |
 | [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
 | [0047](0047-mcp-activity-and-events.md) | Proposed for this fork — Read Activity on demand and share a temporary listener |
 | [0048](0048-mcp-reviewed-writes.md) | Review Teams writes outside MCP and reconcile interrupted delivery — [0081](0081-message-approval-scope.md) narrows the dispatch comparison for ordinary sends. Other writes keep their checks. |
-| [0049](0049-server-workspace-and-packaging.md) | Proposed for this fork — Build and distribute the standalone server |
+| [0049](0049-server-workspace-and-packaging.md) | Stdio and demo superseded by [0082](0082-http-only.md) — Build and distribute the standalone server |
 | [0050](0050-mcp-search-and-event-diagnostics.md) | Proposed for this fork — Bound search checks per page and explain gaps per wait |
 | [0051](0051-mcp-saved-pins-and-follow.md) | Proposed for this fork — Separate private saved items from shared pins |
 | [0052](0052-mcp-message-transfers.md) | Proposed for this fork — Bind forwards and file transfers to reviewed destinations |
@@ -80,8 +80,8 @@ from GitHub Actions to a local Mac.
 | [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
 | [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Proposed for this fork — Use one Teams session per installation |
-| [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) — Start one stdio session from the menu |
-| [0061](0061-streamable-http.md) | Proposed for this fork — Offer Streamable HTTP on loopback |
+| [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and stdio attachment by [0082](0082-http-only.md) — Start one stdio session from the menu |
+| [0061](0061-streamable-http.md) | Transport choice superseded by [0082](0082-http-only.md) and manual startup by [0083](0083-server-startup.md) — Offer Streamable HTTP on loopback |
 | [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
 | [0063](0063-menu-message-review.md) | Review deadline superseded by [0075](0075-wait-for-operation.md) and pending count by [0076](0076-menu-bar-readiness.md) — [0079](0079-choose-a-proposal.md) keeps private menu review and lets the owner choose any request and continue on acknowledgement. |
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
@@ -89,7 +89,7 @@ from GitHub Actions to a local Mac.
 | [0066](0066-project-skills.md) | Proposed for this fork — Keep agent skills and project rules separate |
 | [0067](0067-portable-ci.md) | Superseded by [0071](0071-pr-checks.md) — Require portable checks on Ubuntu and run native tests locally |
 | [0068](0068-local-release.md) | Proposed for this fork — Publish from a local Apple Silicon Mac with one command |
-| [0069](0069-release-dmg.md) | Proposed for this fork — Distribute the app and bundled server in one disk image |
+| [0069](0069-release-dmg.md) | Offline MCP startup check superseded by [0084](0084-offline-transport-checks.md) — Distribute the app and bundled server in one disk image |
 | [0070](0070-nightly-installation.md) | Proposed for this fork — Install nightly builds separately from numbered releases |
 | [0071](0071-pr-checks.md) | Proposed for this fork — Require separate results for code and pull request validation |
 | [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
@@ -102,5 +102,8 @@ from GitHub Actions to a local Mac.
 | [0079](0079-choose-a-proposal.md) | Proposed for this fork — Let the owner choose which Teams change to review |
 | [0080](0080-pending-review-guidance.md) | Proposed for this fork — Tell assistants where to review any pending Teams change |
 | [0081](0081-message-approval-scope.md) | Proposed for this fork — Bind message approval to the conversation and authored content |
+| [0082](0082-http-only.md) | Proposed for this fork — Use local Streamable HTTP for every MCP client |
+| [0083](0083-server-startup.md) | Proposed for this fork — Remember the owner's choice to start the server |
+| [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

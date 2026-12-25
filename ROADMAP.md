@@ -2,19 +2,20 @@
 
 The [standalone fork](MCP-PLAN.md) supports only
 [macOS on Apple Silicon](docs/decisions/0067-portable-ci.md).
-It uses interactive Teams Web sign-in, stdio or local Streamable HTTP and on-demand
+It uses interactive Teams Web sign-in, local Streamable HTTP and on-demand
 requests to Microsoft. The [server guide](crates/teams-mcp/README.md) describes
 access limits and the behavior of each tool.
 
 ## First release
 
 - Each installation uses [one Teams session](docs/decisions/0059-single-session.md)
-  over one stdio connection or [local Streamable HTTP](docs/decisions/0061-streamable-http.md)
-  with a configurable port and Bearer token. The offline demo is independent.
+  over [local Streamable HTTP](docs/decisions/0082-http-only.md)
+  with a configurable port and Bearer token. [Multiple clients](ISSUE-19.md)
+  can read while another client waits for an approval or event.
 - The [macOS menu](crates/teams-mcp/README.md#menu-bar) handles sign-in,
   verification, client setup, permissions, approvals and local removal.
-  Stopping the server preserves the profile. A configured stdio client can
-  start the server with the menu closed.
+  The app [remembers whether to start the server](docs/decisions/0083-server-startup.md)
+  after verifying Teams on each launch. Stopping preserves the profile.
 - The [menu bar icon](docs/decisions/0076-menu-bar-readiness.md) shows
   filled bubbles when the server is running with a verified Teams session.
   A dot flags [pending reviews](MCP-PLAN.md#gotowość-i-zatwierdzenia-na-pasku-menu)

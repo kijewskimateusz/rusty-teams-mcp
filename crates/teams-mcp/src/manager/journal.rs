@@ -524,8 +524,8 @@ mod tests {
                 user_id: "user".into(),
                 tenant_id: "tenant".into(),
             }),
-            chats: mcp::Access::All,
-            send_chats: mcp::Access::Selected(["48:notes".into()].into()),
+            chats: crate::Access::All,
+            send_chats: crate::Access::Selected(["48:notes".into()].into()),
             ..Default::default()
         };
         let mut queue = Queue::default();
@@ -576,7 +576,7 @@ mod tests {
         }
         assert!(queue.decide(&manual.operation_id, &proof, true).is_err());
         let mut revoked = settings.clone();
-        revoked.send_chats = mcp::Access::None;
+        revoked.send_chats = crate::Access::None;
         queue.restrict(&revoked);
         queue.restrict(&settings);
         queue.open(&profile).unwrap();

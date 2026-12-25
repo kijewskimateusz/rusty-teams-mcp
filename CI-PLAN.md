@@ -42,8 +42,8 @@ na Ubuntu, z dostępem tylko do odczytu.
 | Wynik w GitHub Actions | Co musi się wykonać |
 |---|---|
 | Rust tests | Przenośne testy całego workspace, łącznie z testami spoza bibliotek w pozostałych pakietach. |
-| Security & permissions | Rzeczywiste ścieżki odczytu i wysyłania w serwerze z symulowanymi odpowiedziami Teams. |
-| Integration tests | Osobny proces serwera w testach `stdio`, `http`, `permissions`, `on_demand` i `browser_session`. |
+| Security & permissions | Rzeczywiste ścieżki odczytu i wysyłania w serwerze z symulowanymi odpowiedziami Teams. Inicjalizacja MCP, lista narzędzi, równoległe sesje HTTP i rozłączenie klienta. |
+| Integration tests | Osobny proces pomocniczy menu w testach `http`, `permissions` i `browser_session`. |
 | Formatting & dependencies | `cargo fmt -p <pakiet> --check` dla całego workspace i kontrola zależności przez `cargo tree`. |
 | Clippy | `cargo clippy --locked --offline --workspace --all-targets --all-features`. Ostrzeżenia nie blokują scalenia. |
 | actionlint | Sprawdzenie workflow w `.github/workflows/`. |
@@ -187,14 +187,15 @@ blokady z drugiej instalacji.
 - Rozszerzyć [pakowanie](scripts/package-teams-mcp.py) i
   [kontrole plików](scripts/release_checks.py) o DMG. Umieścić instrukcję
   i licencję w zasobach aplikacji przed podpisaniem ad hoc. Do obrazu dodać
-  skrót do Applications. Zachować działające CLI w `Contents/MacOS/teams-mcp`.
+  skrót do Applications. Sprawdzić program pomocniczy w `Contents/MacOS/teams-mcp`.
 - Z gotowego obrazu skopiować aplikację do pustego katalogu. Sprawdzić
   podpis, architekturę arm64 i biblioteki obu programów, zgodność wbudowanego
-  serwera z kompilacją, wersję, `status` bez zakładania sesji, `initialize`,
-  `tools/list` i EOF w demo i bez logowania. Zwolnić obraz także po błędzie.
+  serwera z kompilacją, wersję, odczyt stanu bez zakładania sesji,
+  odmowę uruchomienia HTTP i odczytu tokenu przed weryfikacją oraz
+  zamknięcie procesu pomocniczego. Zwolnić obraz także po błędzie.
 
 **Odbiór CI4 i W1.** Uruchomić `task test` oraz sprawdzić
-oba warianty DMG na Apple Silicon. Potwierdzić czysty stdout MCP i brak
+oba warianty DMG na Apple Silicon. Potwierdzić izolację instalacji i brak
 zmian w prywatnym profilu. Wykrycie uszkodzonej aplikacji ma przerwać wydanie.
 Podpis Developer ID i notaryzacja pozostają poza zakresem.
 

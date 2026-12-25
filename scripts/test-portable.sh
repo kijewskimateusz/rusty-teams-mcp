@@ -20,6 +20,8 @@ case "$1" in
         for test in revocation_blocks_an_in_flight_page_even_if_the_same_grant_is_restored \
             history::server_search_filters_before_paging_and_distinguishes_failure_from_zero_hits \
             history::a_denial_blocks_previously_cached_data_and_access_changes_erase_it \
+            events::http_waits_end_on_cancellation_or_session_close_without_blocking_reads \
+            menu::closing_one_http_session_keeps_the_review_and_other_reader_alive \
             changes::review_is_exactly_once_and_never_stores_bodies_or_keys \
             changes::rejection_and_revocation_never_send \
             changes::review::owner_can_choose_a_later_request_while_teams_is_busy \

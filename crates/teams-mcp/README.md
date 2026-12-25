@@ -1,19 +1,10 @@
 # teams-mcp
 
-The standalone server reads Teams data on demand and supports
-[owner-reviewed writes](#review-a-write) for a work or school account. All access
-starts disabled. You can try the [offline demo](#run-the-demo) without signing in.
-
-The server requires **macOS on Apple Silicon** (`aarch64-apple-darwin`).
-Open the DMG and drag the app into Applications. For the commands below,
-put `/Applications/Teams MCP.app/Contents/MacOS` on your PATH or use the
-full path to the bundled `teams-mcp` executable.
-The browser profile is separate from the desktop app and from your normal browser.
-
-For stdio, the MCP client runs `teams-mcp stdio`. It waits silently for one JSON-RPC message per
-line on stdin, reserves stdout for the protocol and sends diagnostics to stderr.
-The input limit is 24 MiB per line. Closing stdin stops the server and its
-browser. No desktop app, background service or HTTP listener is required.
+Teams MCP reads Teams data on demand and supports [owner-reviewed writes](#review-a-write)
+for a work or school account. All access starts disabled. The menu bar app
+runs a local Streamable HTTP server on **macOS on Apple Silicon**.
+Open the DMG and drag the app into Applications. The browser profile is
+separate from the desktop app and from your normal browser.
 
 ## Connect a work or school account
 
@@ -22,7 +13,7 @@ The server uses Teams Web in a dedicated browser profile. It needs no separate
 Entra application registration. The organization can still restrict sign-in,
 session lifetime or individual operations.
 
-Each installation supports one Teams account and one active transport.
+Each installation supports one Teams account and multiple MCP sessions.
 Different Macs keep their own sign-in and grants. On one Mac, all connected
 clients of one installation share the same session and grants.
 
@@ -35,30 +26,14 @@ Use the menu and executable from the same app. Updating nightly keeps its own da
    account and organization before granting access. All grants start off.
 2. Open [Permissions](#menu-permissions). To try read-only access to your
    own notes, choose **Chats → Read → Selected** and check `48:notes`.
-3. Configure [Streamable HTTP](#streamable-http) or select **Client Setup →
-   stdio → Copy JSON**. Set the command to the absolute path of the matching
-   executable. For a menu-owned session, click **Start Server** before connecting.
-
-   ```json
-   {
-     "mcpServers": {
-       "teams": {
-         "command": "/absolute/path/to/teams-mcp",
-         "args": ["stdio"]
-       }
-     }
-   }
-   ```
-
-A client can launch the same command with the menu closed. Startup and
-discovery are local. Use `session_status` to check the connection and `get_me`
-to verify the account online. A client cannot sign in or change permissions.
+3. Choose **Start Server** and keep the menu app running. Connect each
+   client over [Streamable HTTP](#streamable-http). Use `session_status`
+   to check the connection and `get_me` to verify the account online.
+   A client cannot sign in, change permissions or approve writes.
 
 ## Streamable HTTP
 
-Open **MCP Server → Client Setup → Streamable HTTP**. If a server is
-active, choose **Stop Server** and **Check Session** to change the transport or port. Enter a port
-from 1 through 65535, choose **Start HTTP** and keep the menu app running.
+Open **MCP Server → Client Setup** on the same Mac as the client.
 Use **Copy URL** to fill the server URL and **Copy Token** to fill the
 Bearer token field. The eye button reveals the token on demand.
 For clients with custom headers, use `Authorization: Bearer <token>`.
@@ -68,18 +43,36 @@ a chat prompt.
 The default endpoint is `http://127.0.0.1:40615/mcp` for numbered releases
 and `http://127.0.0.1:40616/mcp` for nightly. A failed bind preserves
 the previous port and token in the private file `p-work.http.json` (mode 0600).
-All connected HTTP clients share one profile.
-Closing one client leaves the others connected. **Regenerate…** replaces
-the token, disconnects clients and expires unsent work. Reconnect each client
-with the new token. Keep the token out of prompts and logs.
+Each request to `/mcp` requires one Bearer header. Requests are limited to
+24 MiB. The server listens only on `127.0.0.1`. The local `GET /healthz`
+returns only `ok`.
+
+**Multiple clients.** Each MCP session can wait independently for an event
+or approval. Work on the single Teams tab can run in sequence. Closing
+a client ends its waits. A proposal remains in the shared queue until the
+owner decides or its original deadline passes. Closing the last client
+leaves the server running. Reconnect and use `get_operation` with the
+original ID to check a delivery. Never automatically resend an unknown result.
+
+**Changing the port.** Choose **Stop Server**, edit the port in **Client
+Setup** (1–65535) and start the server. If the port is occupied, free it
+or change it and choose **Retry**. Only a successful start saves the new
+port. Update the URL in each client. The token stays the same.
+
+**Changing the token.** Confirm **Regenerate…** to replace the token,
+disconnect clients and expire unsent work. Reconnect with the new token.
+If HTTP settings are damaged, stop the server, verify Teams and confirm
+**Reset HTTP Settings…**. This restores the default port, issues a new
+token and turns startup off. Your sign-in, permissions and operation
+journal stay in place. Start the server and update each client.
 
 ## Upgrading permissions
 
-Stop earlier versions and upgrade the menu and executable together. Keep
-`teams-mcp stdio` in your client configuration. Replace scripts that run
-administrative commands with actions in the menu. The private menu helper
-is internal to the app. Previous commands cannot change access or approve
-a write. The separate `stdio --demo` session remains read-only.
+Quit the old app and close clients that launch the old command. Replace
+command entries with HTTP connections. The command and its offline demo
+have been removed. Existing HTTP users keep their port and token. Choose
+**Start Server** once after upgrading from a version without a startup
+preference. Use the menu for owner actions. Its helper is private to the app.
 
 Shared reviewed and direct sending, including the older `direct_send` flag,
 carry over to the previously readable chats and channels. Individual rules
@@ -96,8 +89,7 @@ browser data, settings, grants and operation journal stay in place. If you
 never used `work`, the server starts signed out. Files for other names stay
 on disk. The server never scans, combines, migrates or deletes them.
 
-Remove `--profile` and its value from client arguments.
-Old commands fail before taking any action. Only reconnect clients that should
+Replace the old command and its profile arguments with the local HTTP URL and Bearer header. Only reconnect clients that should
 have access to this account and its existing grants. To switch accounts, first
 finish any pending writes, then [log out locally](#change-access-or-log-out)
 and sign in again. Local logout deletes the current session and its journal.
@@ -111,8 +103,7 @@ the readiness and pending requests of its own installation.
 - **Filled bubbles** mean the server is running with a verified Teams
   session. An outline means readiness is unconfirmed. The tooltip and
   VoiceOver tell you if the server is stopped or the session needs attention.
-  Open the panel for Teams session details. The **MCP Server** card appears
-  when the server is running or the session is verified.
+  Open the panel for Teams session details and the **MCP Server** card.
 - **A dot at the top right** means a write needs your [approval](#review-a-write).
   Check **Write Approvals**, hover over the icon or use VoiceOver for the
   number of pending requests across all clients. If you see a dot next to
@@ -133,15 +124,17 @@ verified session with limited features still allows edits. If verification
 is lost, check the session or sign in again. For an account mismatch,
 remove the connection first.
 
-**Client Setup** controls transport, port and credentials. Use the private
-browser selected on first sign-in. **Start Server** waits for one stdio
-client. **Start HTTP** accepts several clients. **Stop Server** disconnects
-clients and closes the managed browser while retaining the profile. Quitting
-the menu stops its server. The menu has no chat view or background sync.
+**Start Server** enables startup on future app launches after verification.
+If verification is delayed, **Waiting for Teams** stays visible. Sign in or
+check the session when online, or choose **Cancel Start** to stay stopped.
+A failed start or unexpected exit requires **Retry** or **Cancel Start**.
+Opening the panel and checking local status never start the server.
 
-**Copy JSON** uses the executable in the current app. If you have other
-servers configured, add just the `teams` or `teams-nightly` entry to your
-existing `mcpServers` object. Copy the path again if you move the app.
+**Stop Server** disconnects clients and turns startup off while keeping
+Teams signed in. **Quit** closes the server and browser and keeps your
+startup choice. Both discard unsent proposals. A loss of verification
+also expires unsent work and blocks access to Teams data. Once the same
+account and organization are verified again, connected clients can resume.
 
 The last verification time belongs to the saved account and organization.
 A failed check clears the saved timestamp. While running, the server can
@@ -471,7 +464,7 @@ version, the observer uses available change times, the message ID for new
 messages or the receipt time for updates. Fetch current content and its
 server version on demand. A generic message update can
 include a reaction change when Teams omits the distinguishing metadata.
-The last completion, cancellation or EOF closes the listener. Check
+The listener closes when the last wait completes, is cancelled or loses its MCP session. Check
 `session_status.listening` and `session_status.activity_access` locally.
 
 The event cursor is a position in the current observation period. The server
@@ -679,7 +672,7 @@ or a Teams write.
 | `unknown` | Delivery may have happened. Never resend automatically. `get_operation` checks for the exact saved client ID and author in a recent Chat Service page where supported. Other uncertain writes may remain unknown. |
 
 Proposals live in memory with a combined 48 MiB budget and a limit of 16.
-Unsent proposals expire on server shutdown, token rotation or session loss.
+Unsent proposals expire on server shutdown, token rotation or loss of Teams verification.
 The server keeps acknowledged writes and marks interrupted deliveries `unknown`.
 The local SQLite ledger stores target and receipt IDs, times, states
 and hashes of keys and parameters. It excludes text, file contents, images
@@ -790,10 +783,9 @@ running as your OS user share the local trust boundary.
 
 ### Session and troubleshooting
 
-- Each stdio client starts its own process. A second server or stdio client gets
-  `profile_in_use`. Disconnect the first client and wait for its process to
-  exit. If your client reconnects automatically, disable its connection first.
-  You can then choose **Stop Server** without signing out.
+- If you see `profile_in_use`, check for another copy of the app or an
+  older client still running the command. Close that process and reconnect
+  all clients to the same URL.
 - Chrome is the default. Select an installed browser at first login
   from Chrome, Chromium, Edge or Brave. The server remembers
   your choice. There is no automatic switch to another browser, account or
@@ -805,11 +797,11 @@ running as your OS user share the local trust boundary.
 - The default directory is `~/Library/Application Support/RustyTeamsMcp`
   or `~/Library/Application Support/RustyTeamsMcpNightly` for nightly.
   If your installation overrides `TEAMS_MCP_HOME`, use the same private,
-  absolute data directory for the client and menu. Finder does not
+  absolute data directory for the app and its helper. Finder does not
   inherit shell settings. Only the owner may access this directory. The browser
   can store session and Teams Web data. Local settings include account,
   organization and allowed chat and channel IDs.
-- Startup, tool discovery and `session_status` stay local. The server fetches
+- MCP initialization, tool discovery and `session_status` stay local. The server fetches
   pages on demand with no scheduled synchronization or persistent message
   database. The Teams Web page can still generate its own network traffic.
   The MCP client receives tool results and may retain them.
@@ -831,8 +823,8 @@ running as your OS user share the local trust boundary.
 
 ## Teams Web verification
 
-On 2026-12-16, an authorized test in Chrome on macOS verified the server
-over stdio. The signed-in account permitted reading chats, channels and
+On 2026-12-16, an authorized test in Chrome on macOS verified an earlier build
+using the former command transport. The signed-in account permitted reading chats, channels and
 scoped Activity. Writes were restricted to a temporary grant for self notes.
 
 - The client paged through a chat and opened a message, a channel thread
@@ -852,7 +844,7 @@ scoped Activity. Writes were restricted to a temporary grant for self notes.
 
 A second read-only check on the same platform used a limit of two. Remote
 search took 3.21 seconds, hybrid search 2.24 seconds and the next remote page
-2.40 seconds over stdio. These are individual observations. Both short waits
+2.40 seconds with that client. These are individual observations. Both short waits
 timed out with `service_loss_before_ready`. Only the second wait, which reused
 the cursor after the previous listener closed, also had `cursor_unavailable`.
 The profile was removed after logout.
@@ -884,53 +876,15 @@ The checks excluded writes to other people and channels, read-state changes
 and interactive review of individual writes. Browser behavior depends on the
 selected browser and tenant policies.
 
-## Run the demo
-
-Each process uses a fresh in-memory store with synthetic conversations. It
-starts no browser and makes no requests to Microsoft.
-
-```sh
-teams-mcp stdio --demo
-```
-
-For clients that support `mcpServers`, replace the command with the absolute
-path to the executable. The client starts the process itself.
-
-```json
-{
-  "mcpServers": {
-    "teams-demo": {
-      "command": "/absolute/path/to/teams-mcp",
-      "args": ["stdio", "--demo"]
-    }
-  }
-}
-```
-
-### Try the six read-only demo tools
-
-| Tool | Example arguments | Expected result |
-|---|---|---|
-| `list_chats` | `{}` | A private chat with Ada Example and the Planning group |
-| `list_channels` | `{}` | The General channel in Platform |
-| `read_messages` | `{"conversation_id":"19:channel@thread.tacv2","thread_root_id":"t1"}` | The Release planning post and its reply |
-| `recent_messages` | `{"limit":2}` | The newest two messages and a cursor for the next page |
-| `search_messages` | `{"query":"budget"}` | Two hits in the allowed conversations |
-| `get_image` | `{"conversation_id":"19:alpha@thread.v2","message_id":"m5","image_id":"0-1a2b3c4d"}` | An embedded PNG and its metadata |
-
-Use the chat or channel ID alone with `read_messages` for conversation history.
-Use the returned `next_cursor` as `cursor` on the next `recent_messages` call.
-Write tools are unavailable even when called directly by name.
-
 ## Test locally
 
-From a checkout, use `cargo build --locked` for a debug binary or
-`cargo install --locked --path crates/teams-mcp` to install the executable.
+From a checkout, use `cargo build --locked` for a debug helper or
+`task package` for the menu app with its bundled helper.
 See [CI and local verification](../../CI-PLAN.md) for the release criteria
 and the [release guide](../../RELEASE-PLAN.md) for packaging.
 
 The [offline suite](../../Taskfile.yml) uses synthetic data and
-temporary profiles. It tests stdio over pipes and HTTP on loopback, checks the
+temporary profiles. It tests HTTP clients on loopback, checks the
 owner channel and simulates Teams at the browser transport boundary. It also
 checks that the server dependency tree stays independent of the desktop,
 Axum and calendar integrations. Run it from a checkout with Task 3.48+,
@@ -947,7 +901,7 @@ To run just the approval, delivery and recovery cases, use the following tests.
 ```sh
 cargo test --offline --locked -p teams-mcp --lib browser_session::changes::
 cargo test --offline --locked -p teams-mcp --lib manager::journal::
-cargo test --offline --locked -p teams-mcp --test on_demand
+cargo test --offline --locked -p teams-mcp --lib browser_session::on_demand::
 ```
 
 ### Optional Teams Web read check

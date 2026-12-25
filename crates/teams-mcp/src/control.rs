@@ -15,8 +15,6 @@ use crate::manager::{Manager, Phase, SessionStatus};
 use crate::profile::{DirectoryKey, OwnerCommand, Profile, WriteDecision};
 use crate::requests::Read;
 
-pub(crate) mod menu;
-
 mod platform {
     use super::*;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -29,17 +27,8 @@ mod platform {
         short_dir: Option<PathBuf>,
     }
 
-    pub enum Endpoint {
-        Owner,
-        Stdio,
-    }
-
-    fn address(profile: &Profile, endpoint: Endpoint) -> Result<(PathBuf, Option<PathBuf>)> {
-        let (extension, short_name) = match endpoint {
-            Endpoint::Owner => ("sock", "owner.sock"),
-            Endpoint::Stdio => ("stdio", "stdio.sock"),
-        };
-        let path = profile.file(extension);
+    fn address(profile: &Profile) -> Result<(PathBuf, Option<PathBuf>)> {
+        let path = profile.file("sock");
         // sockaddr_un has room for only 103 path bytes plus a NUL on macOS.
         if path.as_os_str().len() <= 103 {
             return Ok((path, None));
@@ -57,7 +46,7 @@ mod platform {
             lock.dev(),
             lock.ino()
         ));
-        Ok((dir.join(short_name), Some(dir)))
+        Ok((dir.join("owner.sock"), Some(dir)))
     }
 
     fn same_user(stream: &UnixStream) -> Result<()> {
@@ -69,8 +58,8 @@ mod platform {
     }
 
     impl Listener {
-        pub fn bind(profile: &Profile, endpoint: Endpoint) -> Result<Self> {
-            let (path, short_dir) = address(profile, endpoint)?;
+        pub fn bind(profile: &Profile) -> Result<Self> {
+            let (path, short_dir) = address(profile)?;
             if let Some(dir) = &short_dir {
                 crate::profile::private_dir(dir)?;
             }
@@ -106,9 +95,9 @@ mod platform {
         }
     }
 
-    pub async fn try_connect(profile: &Profile, endpoint: Endpoint) -> Result<Option<UnixStream>> {
+    pub async fn try_connect(profile: &Profile) -> Result<Option<UnixStream>> {
         use std::io::ErrorKind;
-        let (path, short_dir) = address(profile, endpoint)?;
+        let (path, short_dir) = address(profile)?;
         if let Some(dir) = short_dir
             && !crate::profile::existing_private_dir(&dir)?
         {
@@ -136,9 +125,7 @@ mod platform {
     }
 
     pub async fn connect(profile: &Profile) -> Result<UnixStream> {
-        try_connect(profile, Endpoint::Owner)
-            .await?
-            .ok_or(Failure::OwnerUnavailable)
+        try_connect(profile).await?.ok_or(Failure::OwnerUnavailable)
     }
 }
 
@@ -186,14 +173,16 @@ async fn request(
 
 enum Event {
     Stop(StopReply),
-    Start(tokio::net::UnixStream, Option<std::num::NonZeroU16>),
+    Start(tokio::net::UnixStream, std::num::NonZeroU16),
+    Disable(tokio::net::UnixStream),
+    Reset(tokio::net::UnixStream),
+    Token(tokio::net::UnixStream, bool),
 }
 
 async fn handle(
     mut stream: tokio::net::UnixStream,
     manager: Arc<Manager>,
-    http: Option<http::Control>,
-    owner_only: bool,
+    port: Option<u16>,
 ) -> Option<Event> {
     let (key, command): (DirectoryKey, OwnerCommand) =
         timeout(Duration::from_secs(3), receive(&mut stream))
@@ -209,20 +198,27 @@ async fn handle(
     }
     if matches!(command, OwnerCommand::Status) {
         let mut status = manager.session_status();
-        status.owner_only = owner_only;
-        status.http_port = if owner_only {
-            http::saved_port(&manager.profile)
-        } else {
-            http.as_ref().map(|control| control.port.get())
-        };
+        status.owner_only = port.is_none();
+        let saved = http::snapshot(&manager.profile);
+        status.http_port = port.or(saved.http_port);
+        status.start_on_launch = saved.start_on_launch;
+        status.http_settings_invalid = saved.http_settings_invalid;
         let _ = send(&mut stream, &status).await;
         return None;
     }
-    let logout = (http.is_some() || owner_only) && matches!(command, OwnerCommand::Logout);
-    if logout || matches!(command, OwnerCommand::Stop) {
-        return Some(Event::Stop(StopReply { stream, logout }));
+    match command {
+        OwnerCommand::Quit | OwnerCommand::Logout => {
+            return Some(Event::Stop(StopReply {
+                stream,
+                logout: matches!(command, OwnerCommand::Logout),
+            }));
+        }
+        OwnerCommand::Stop => return Some(Event::Disable(stream)),
+        OwnerCommand::ResetHttp => return Some(Event::Reset(stream)),
+        OwnerCommand::HttpToken { regenerate } => return Some(Event::Token(stream, regenerate)),
+        _ => {}
     }
-    let _ = respond(stream, manager, command, http).await;
+    let _ = respond(stream, manager, command).await;
     None
 }
 
@@ -230,7 +226,6 @@ async fn respond(
     mut stream: tokio::net::UnixStream,
     manager: Arc<Manager>,
     command: OwnerCommand,
-    http: Option<http::Control>,
 ) -> Result<()> {
     match command {
         OwnerCommand::Permissions(change) => {
@@ -238,10 +233,6 @@ async fn respond(
         }
         OwnerCommand::MenuDirectory(query) => {
             return send(&mut stream, &manager.menu_directory(query).await).await;
-        }
-        OwnerCommand::HttpToken { regenerate } => {
-            let result = manager.owner_token(http.as_ref(), regenerate);
-            return send(&mut stream, &result).await;
         }
         OwnerCommand::Verify => {
             let result = tokio::select! {
@@ -290,8 +281,8 @@ pub(crate) enum ServerStatus {
     Active(SessionStatus),
     Inactive {
         state: Phase,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        http_port: Option<u16>,
+        #[serde(flatten)]
+        http: http::Snapshot,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_verified_at: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,12 +292,12 @@ pub(crate) enum ServerStatus {
 }
 
 pub(crate) async fn probe(profile: &Profile) -> Result<ServerStatus> {
-    let Some(mut stream) = platform::try_connect(profile, platform::Endpoint::Owner).await? else {
+    let Some(mut stream) = platform::try_connect(profile).await? else {
         profile.ensure_idle()?;
         let settings = profile.read_settings()?;
         return Ok(ServerStatus::Inactive {
             state: Phase::initial(&settings),
-            http_port: http::saved_port(profile),
+            http: http::snapshot(profile),
             last_verified_at: profile.last_verification(&settings),
             last_error: None,
         });
@@ -319,7 +310,7 @@ pub async fn status() -> Result<impl Serialize> {
     let Some(profile) = Profile::existing()? else {
         return Ok(ServerStatus::Inactive {
             state: Phase::LoginRequired,
-            http_port: None,
+            http: http::Snapshot::default(),
             last_verified_at: None,
             last_error: None,
         });
@@ -336,62 +327,78 @@ pub async fn stop() -> Result<()> {
     let Some(profile) = Profile::existing()? else {
         return Ok(());
     };
+    // Cancel a pending start even when no helper is running after an exit.
+    if let Some(_lock) = profile.try_lock()? {
+        if profile.logout_pending()? {
+            return Err(Failure::LogoutPending);
+        }
+        return http::disable_startup(&profile);
+    }
+    forward(&profile, OwnerCommand::Stop).await
+}
+
+pub async fn quit() -> Result<()> {
+    let Some(profile) = Profile::existing()? else {
+        return Ok(());
+    };
     timeout(Duration::from_secs(15), async {
-        let Some(mut stream) = platform::try_connect(&profile, platform::Endpoint::Owner).await?
-        else {
+        let Some(mut stream) = platform::try_connect(&profile).await? else {
             return profile.ensure_idle();
         };
-        request(&mut stream, &profile, &OwnerCommand::Stop).await?;
+        request(&mut stream, &profile, &OwnerCommand::Quit).await?;
         receive::<Result<()>>(&mut stream).await?
     })
     .await
     .map_err(|_| Failure::OwnerUnavailable)?
 }
 
-pub async fn serve(manager: Arc<Manager>, http: Option<http::Control>) -> Result<StopReply> {
-    serve_inner(manager, http, false)
-        .await?
-        .ok_or(Failure::OwnerUnavailable)
-}
-
-// A menu sign-in keeps the verified browser and profile lock alive with no MCP
-// listener. Starting a transport reuses that session, including session-only MFA.
-pub(crate) async fn serve_inner(
-    manager: Arc<Manager>,
-    mut http: Option<http::Control>,
-    mut owner_only: bool,
-) -> Result<Option<StopReply>> {
+// Only this loop changes the listener and credentials. A slow verification
+// runs in a separate task, so the owner can still cancel a pending start.
+pub(crate) async fn serve(manager: Arc<Manager>) -> Result<StopReply> {
     use futures_util::future::BoxFuture;
-    let mut listener = platform::Listener::bind(&manager.profile, platform::Endpoint::Owner)?;
+    let mut listener = platform::Listener::bind(&manager.profile)?;
     let mut tasks = JoinSet::new();
+    let mut control: Option<http::Control> = None;
     let mut transport: BoxFuture<'static, Result<()>> = Box::pin(std::future::pending());
-    if owner_only {
-        eprintln!("ready");
-    }
+    eprintln!("ready");
     loop {
         tokio::select! {
-            result = &mut transport => return result.map(|_| None),
+            result = &mut transport => return Err(result.err().unwrap_or(Failure::HttpUnavailable)),
             client = listener.accept(), if tasks.len() < 8 => {
-                tasks.spawn(handle(client?, manager.clone(), http.clone(), owner_only));
+                let port = control.as_ref().map(|http| http.port.get());
+                tasks.spawn(handle(client?, manager.clone(), port));
             }
             task = tasks.join_next(), if !tasks.is_empty() => {
                 let Some(Ok(Some(event))) = task else { continue };
                 match event {
-                    Event::Stop(reply) => return Ok(Some(reply)),
+                    Event::Stop(reply) => return Ok(reply),
+                    Event::Token(mut stream, regenerate) => {
+                        let result = manager.owner_token(control.as_ref(), regenerate);
+                        let _ = send(&mut stream, &result).await;
+                    }
+                    Event::Reset(mut stream) => {
+                        let result = manager.with_verified_owner(|| {
+                            if control.is_some() { return Err(Failure::ProfileInUse); }
+                            http::reset(&manager.profile)
+                        });
+                        let _ = send(&mut stream, &result).await;
+                    }
+                    Event::Disable(mut stream) => {
+                        if control.take().is_some() {
+                            transport = Box::pin(std::future::pending());
+                            manager.disconnect_clients();
+                        }
+                        let result = http::disable_startup(&manager.profile);
+                        let _ = send(&mut stream, &result).await;
+                    }
                     Event::Start(mut stream, port) => {
                         let result = manager.with_verified_owner(|| {
-                            if !owner_only {
+                            if control.is_some() {
                                 return Err(Failure::ProfileInUse);
                             }
-                            transport = if let Some(port) = port {
-                                let server = http::Server::bind(&manager.profile, Some(port))?;
-                                http = Some(server.control.clone());
-                                Box::pin(server.serve(manager.clone()))
-                            } else {
-                                let listener = platform::Listener::bind(&manager.profile, platform::Endpoint::Stdio)?;
-                                Box::pin(menu::serve(manager.clone(), listener))
-                            };
-                            owner_only = false;
+                            let server = http::Server::bind(&manager.profile, port)?;
+                            control = Some(server.control.clone());
+                            transport = Box::pin(server.serve(manager.clone()));
                             Ok(())
                         });
                         let _ = send(&mut stream, &result).await;

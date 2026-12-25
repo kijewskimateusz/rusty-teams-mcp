@@ -34,12 +34,16 @@ class VersionTests(unittest.TestCase):
         with patch("subprocess.check_output", return_value=f"teams-mcp {wrong}\n"):
             with self.assertRaisesRegex(RuntimeError, "--version"):
                 packager.check_cli("teams-mcp", version)
-        messages = [{"id": 1, "result": {"serverInfo": {"name": "teams-mcp", "version": wrong}}},
-                    {"id": 2, "result": {"tools": []}}]
-        with patch("subprocess.run") as run:
-            run.return_value.stdout = "\n".join(map(json.dumps, messages))
-            with self.assertRaisesRegex(RuntimeError, "identity"):
-                packager.smoke(Path("/synthetic/teams-mcp"), Path("/synthetic"), [], set(), version)
+
+    def test_unverified_helper_must_deny_token_and_start_without_output(self):
+        for status, output, error in [(0, "", ""), (1, "secret", "teams-mcp: login_required\n"),
+                                      (1, "", "teams-mcp: owner_unavailable\n")]:
+            with self.subTest(status=status, error=error), patch("subprocess.run") as run:
+                run.return_value.returncode = status
+                run.return_value.stdout = output
+                run.return_value.stderr = error
+                with self.assertRaisesRegex(RuntimeError, "verification"):
+                    packager.check_denied("teams-mcp", {}, ["menu-token"])
 
 
 class ImageTests(unittest.TestCase):

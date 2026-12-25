@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use mcp::Access;
+use crate::Access;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Failure, Result};
@@ -73,7 +73,9 @@ pub enum OwnerCommand {
     Status,
     Verify,
     Stop,
-    Start { port: Option<std::num::NonZeroU16> },
+    Quit,
+    ResetHttp,
+    Start { port: std::num::NonZeroU16 },
     HttpToken { regenerate: bool },
     Permissions(crate::PermissionChange),
     MenuDirectory(crate::manager::directory::DirectoryRequest),

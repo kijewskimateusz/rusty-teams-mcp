@@ -6,42 +6,26 @@ import SwiftUI
 enum MenuTests {
     #if NIGHTLY
     static let expectedPort: UInt16 = 40616
-    static let clientKey = "teams-nightly"
     #else
     static let expectedPort: UInt16 = 40615
-    static let clientKey = "teams"
     #endif
 
     @MainActor static func testClientSetup() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let path = #"/Applications/Żółć "Test" 50%/Teams MCP.app/Contents/MacOS/teams-mcp"#
-        let binary = URL(fileURLWithPath: path)
-        let setup = ClientSetup(executable: binary)
-        precondition(!setup.isExpanded && setup.command == path && setup.argument == "stdio")
-        setup.isExpanded = true
-        setup.copy(.path, to: board)
-        precondition(board.string(forType: .string) == path && setup.feedback == "Path copied")
-        setup.copy(.json, to: board)
-        let json = Data(board.string(forType: .string)!.utf8)
-        let config = try JSONSerialization.jsonObject(with: json) as! NSDictionary
-        let server: [String: Any] = ["command": binary.path, "args": ["stdio"]]
-        precondition(config.isEqual(to: ["mcpServers": [clientKey: server]]))
-        precondition(setup.feedback == "JSON copied")
-        setup.isExpanded = false
-        precondition(setup.feedback.isEmpty)
-        setup.http = true
+        let setup = ClientSetup()
+        precondition(!setup.isExpanded)
         precondition(setup.url == "http://127.0.0.1:\(expectedPort)/mcp")
         for value in ["", "0", "65536", "1234.5", "+123", "-123", "80 ", "localhost:80"] {
             setup.portText = value
             precondition(setup.url == nil)
         }
         setup.portText = "65535"
-        setup.copy(.url, to: board)
+        setup.copyURL(to: board)
         precondition(board.string(forType: .string) == "http://127.0.0.1:65535/mcp")
         setup.isExpanded = true
         setup.sync(from: .unavailable, to: .unavailable)
-        precondition(!setup.isExpanded && !setup.http && setup.port == expectedPort)
+        precondition(!setup.isExpanded && setup.port == expectedPort)
     }
 
     /// Keep a loopback port busy for the first start, then release it for the next start.
@@ -61,26 +45,29 @@ enum MenuTests {
         return (socket, UInt16(bigEndian: address.sin_port))
     }
 
-    @MainActor static func testHTTP(_ panel: MenuModel, binary: URL) async {
+    @MainActor static func testHTTP(_ panel: MenuModel) async {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let (socket, port) = reservePort()
         let initial = panel.current
-        let editing = ClientSetup(executable: binary, status: initial)
+        let editing = ClientSetup(status: initial)
         editing.isExpanded = true
-        editing.http = true
         editing.portText = String(port)
         await editing.token(.copy, model: panel, to: board)
         let first = board.string(forType: .string)
         await panel.performAction(.http, port: editing.port)
         editing.sync(from: initial, to: panel.current)
-        precondition(panel.failedAction == .http && panel.portInUse == port)
+        await panel.prepareForDisplay()
+        precondition(panel.startup == .failed && panel.portInUse == port)
         precondition(panel.current.httpPort == expectedPort && editing.port == port)
+        precondition(panel.current.startOnLaunch != true)
+        let reopened = ClientSetup(status: panel.current, attemptedPort: panel.portInUse)
+        precondition(reopened.port == port)
         Darwin.close(socket)
         await panel.performAction(.http, port: editing.port)
-        precondition(panel.current.server == .active && panel.current.httpPort == port)
-        let setup = ClientSetup(executable: binary, status: panel.current)
-        precondition(setup.http && setup.port == port)
+        precondition(panel.current.server == .active && panel.current.httpPort == port && panel.urlChanged)
+        let setup = ClientSetup(status: panel.current)
+        precondition(setup.port == port && panel.current.startOnLaunch == true)
         setup.isExpanded = true
         await setup.token(.copy, model: panel, to: board)
         let original = board.string(forType: .string)
@@ -97,7 +84,7 @@ enum MenuTests {
         let replacement = board.string(forType: .string)
         precondition(replacement?.count == 64 && replacement != original)
         await panel.performAction(.stop)
-        precondition(panel.current.server == .inactive && panel.current.httpPort == port)
+        precondition(panel.current.server == .inactive && panel.current.httpPort == port && panel.current.startOnLaunch != true)
         await setup.token(.copy, model: panel, to: board)
         precondition(board.string(forType: .string) == replacement)
     }
@@ -369,7 +356,7 @@ enum MenuTests {
         }
         await model.refresh()
         let page = MessageReviewPage()
-        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let setup = ClientSetup(status: model.current)
         let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
         await page.load(model)
         let previous = model.current
@@ -400,7 +387,7 @@ enum MenuTests {
         }
         await model.refresh()
         let page = MessageReviewPage()
-        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let setup = ClientSetup(status: model.current)
         let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
         await page.load(model)
         items = []
@@ -651,7 +638,7 @@ enum MenuTests {
             }
         }
         func panel() -> Panel {
-            Panel(model: model, setup: ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current),
+            Panel(model: model, setup: ClientSetup(status: model.current),
                   permissions: PermissionPage(), review: MessageReviewPage(), quit: {})
         }
         let offlineHeight = NSHostingView(rootView: panel()).fittingSize.height
@@ -690,7 +677,7 @@ enum MenuTests {
         }
         await model.refresh()
         let page = MessageReviewPage()
-        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let setup = ClientSetup(status: model.current)
         let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
         func refresh(_ data: Data) async {
             let previous = model.current
@@ -771,7 +758,7 @@ enum MenuTests {
         }
         await model.refresh()
         let initial = model.current
-        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: initial)
+        let setup = ClientSetup(status: initial)
         setup.isExpanded = true
         setup.confirming = true
         status = Data(#"{"server":"active","state":"ready","verified":true,"http_port":40615,"pending_messages":1}"#.utf8)
@@ -858,7 +845,7 @@ enum MenuTests {
         }
         await model.refresh()
         let page = MessageReviewPage()
-        let setup = ClientSetup(executable: URL(fileURLWithPath: "/demo"), status: model.current)
+        let setup = ClientSetup(status: model.current)
         let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: page, quit: {})
         await page.load(model)
         let plain = NSHostingView(rootView: panel).fittingSize.height
@@ -1088,7 +1075,6 @@ enum MenuTests {
         let count = calls.count
         await page.apply(.init(saved: true), model: model)
         await model.performAction(.http, port: 40615)
-        await model.performAction(.start)
         await model.performAction(.remove)
         let secret = try? await model.token(regenerate: true)
         precondition(calls.count == count && secret == nil && !model.current.canEdit)
@@ -1101,6 +1087,7 @@ enum MenuTests {
     }
 
     @MainActor static func main() async throws {
+        await testLaunchAndRecovery()
         try testMenuIndicator()
         await testAutomaticStatus()
         await testSessionChecks()
@@ -1147,11 +1134,10 @@ enum MenuTests {
         precondition(calls == ["menu-status"])
         precondition(model.current.server == .active && model.current.action == .verify)
         precondition(model.current.lastVerifiedAt?.timeIntervalSince1970 == 1797424200)
-        await model.performAction(.start)
         await model.performAction(.login)
         await model.performAction(.verify)
-        try await model.stopServer()
-        precondition(calls == ["menu-status", "menu-verify", "menu-status", "menu-stop"])
+        try await model.quitHelper()
+        precondition(calls == ["menu-status", "menu-verify", "menu-status", "menu-quit"])
         reply = unverified
         await model.prepareForDisplay()
         precondition(model.current.lastVerifiedAt == nil)
@@ -1185,7 +1171,7 @@ enum MenuTests {
         precondition(model.current.lastVerifiedAt == nil)
         precondition(model.current.action == .verify && model.failedAction == .verify)
         do {
-            try await model.stopServer()
+            try await model.quitHelper()
             preconditionFailure("An unconfirmed shutdown must reach the menu")
         } catch {
             precondition(!model.stopping)
@@ -1203,7 +1189,6 @@ enum MenuTests {
         precondition(calls.suffix(3) == ["menu-setup", "menu-verify", "menu-status"])
         precondition(model.current.lastVerifiedAt != nil && !model.current.canEdit)
         let before = calls.count
-        await model.performAction(.start)
         await model.performAction(.http, port: 40615)
         await model.performAction(.remove)
         precondition(calls.count == before)
@@ -1214,8 +1199,8 @@ enum MenuTests {
         reply = inactive
         await model.refresh()
         precondition(model.current.server == .inactive && model.current.action == .login)
-        try await model.stopServer()
-        precondition(calls.last == "menu-stop")
+        try await model.quitHelper()
+        precondition(calls.last == "menu-quit")
         for invalid in ["[]", "malformed"] {
             reply = active
             await model.refresh()
@@ -1241,12 +1226,12 @@ enum MenuTests {
             let panel = MenuModel(request: helper.run)
             await panel.prepareForDisplay()
             precondition(panel.current.server == .inactive)
-            await panel.performAction(.start)
+            await panel.performAction(.http, port: expectedPort)
             precondition(panel.current.server == .inactive && !panel.current.canEdit)
             _ = try await helper.run(["menu-setup"], input: nil)
             await panel.refresh()
             precondition(panel.current.ownerOnly == true && !panel.current.canEdit)
-            for args in [["menu-token"], ["menu-server"], ["menu-http", "--port", "40615"],
+            for args in [["menu-token"], ["menu-reset-http", "--confirm"], ["menu-http", "--port", "40615"],
                          ["menu-permissions"], ["menu-remove"]] {
                 do {
                     _ = try await helper.run(args, input: Data("{}".utf8))
@@ -1255,7 +1240,7 @@ enum MenuTests {
             }
             let local = home.appendingPathComponent("p-work.http.json")
             precondition(!FileManager.default.fileExists(atPath: local.path))
-            try await panel.stopServer()
+            try await panel.quitHelper()
             await panel.refresh()
             precondition(panel.current.ownerOnly != true)
             panel.confirmingRemoval = true
@@ -1268,7 +1253,7 @@ enum MenuTests {
             let synthetic = MenuModel { args, _ in
                 switch args.first {
                 case "menu-status":
-                    var snapshot: [String: Any] = ["server": running ? "active" : "inactive", "state":"ready", "verified":true]
+                    var snapshot: [String: Any] = ["server": running ? "active" : "inactive", "state":"ready", "verified":true, "start_on_launch":running]
                     if let currentPort { snapshot["http_port"] = Int(currentPort) }
                     return try JSONSerialization.data(withJSONObject: snapshot)
                 case "menu-http":
@@ -1285,7 +1270,7 @@ enum MenuTests {
                 return Data()
             }
             await synthetic.refresh()
-            await testHTTP(synthetic, binary: helper.executable)
+            await testHTTP(synthetic)
 
             let fixture = Data(#"{"browser":"chrome","chats":{"selected":["48:notes"]},"identity":{"user_id":"example","tenant_id":"org"},"mismatch":false}"#.utf8)
             try fixture.write(to: home.appendingPathComponent("p-work.json"))
@@ -1295,39 +1280,45 @@ enum MenuTests {
                                                     attributes: [.posixPermissions: 0o700])
             try FileManager.default.createSymbolicLink(atPath: browser.appendingPathComponent("SingletonLock").path,
                                                        withDestinationPath: "synthetic-lock")
-            // The menu can verify while stopped. An independent stdio client
-            // can also hold the profile without a verified Teams session.
-            for server in [Server.inactive, .active] {
-                let client = Process()
-                if server == .active {
-                    client.executableURL = helper.executable
-                    client.arguments = ["stdio"]
-                    client.standardInput = Pipe()
-                    client.standardOutput = FileHandle.nullDevice
-                    try client.run()
-                }
-                defer { if client.isRunning { client.terminate() } }
+            // A saved identity alone must not start HTTP.
+            for setupFirst in [false, true] {
+                if setupFirst { _ = try await helper.run(["menu-setup"], input: nil) }
                 await panel.refresh()
-                for _ in 0..<50 where panel.current.server != server {
-                    try await Task.sleep(for: .milliseconds(50))
-                    await panel.refresh()
-                }
-                precondition(panel.current.state == .unverified && panel.current.server == server)
+                precondition(panel.current.state == .unverified && panel.current.server == .inactive)
                 await panel.performAction(.verify)
-                precondition(panel.current.server == server && panel.current.state == .offline)
+                precondition(panel.current.server == .inactive && panel.current.state == .offline)
                 precondition(["browser_in_use", "browser_unavailable"].contains(panel.current.lastError ?? ""))
                 precondition(panel.sessionPresentation.2 == "Teams is temporarily unreachable")
                 precondition(panel.current.action == .verify && !panel.current.canEdit)
-                try await panel.stopServer()
+                try await panel.quitHelper()
                 await panel.refresh()
                 precondition(panel.current.server == .inactive && panel.current.ownerOnly != true)
             }
+            // Use the real helper and a blocked synthetic browser profile to
+            // exercise the launch preference across two menu lifetimes.
+            let saved = try JSONSerialization.data(withJSONObject: [
+                "port": 41134, "token": token, "start_on_launch": true
+            ])
+            try saved.write(to: local)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: local.path)
+            let restored = MenuModel(request: helper.run)
+            await restored.restoreOnLaunch()
+            precondition(restored.startup == .waiting && restored.current.state == .offline)
+            precondition(restored.current.server == .inactive && restored.current.httpPort == 41134)
+            await restored.cancelStart()
+            precondition(restored.startup == nil && restored.current.startOnLaunch != true)
+            try await restored.quitHelper()
+            let next = MenuModel(request: helper.run)
+            await next.restoreOnLaunch()
+            precondition(next.current.ownerOnly != true && next.current.state == .unverified)
+            let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: local)) as! [String: Any]
+            precondition(settings["start_on_launch"] as? Bool == false)
+            precondition(settings["token"] as? String == token && settings["port"] as? Int == 41134)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--demo" {
             let folder = URL(fileURLWithPath: CommandLine.arguments[2])
             _ = NSApplication.shared
             NSApp.setActivationPolicy(.accessory)
-            let binary = URL(fileURLWithPath: "/Applications/Teams MCP.app/Contents/MacOS/teams-mcp")
             var reviewHeights: [String: CGFloat] = [:]
             for (name, data, expanded) in [
                 ("queued", queued, false), ("review", queued, false), ("review-long", queued, false),
@@ -1341,13 +1332,13 @@ enum MenuTests {
                 ("unverified", unverified, false), ("verified", verified, false),
                 ("mismatch", Data(#"{"server":"active","state":"identity_mismatch"}"#.utf8), false),
                 ("active", active, false), ("setup", verified, true), ("setup-active", active, true),
-                ("http", Data(#"{"server":"active","http_port":40615,"state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8), true),
+                ("http", Data(#"{"server":"active","http_port":40615,"start_on_launch":true,"state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8), true),
                 ("http-start", Data(#"{"server":"inactive","http_port":40615,"state":"unverified","last_verified_at":1797424200}"#.utf8), true),
                 ("setup-unavailable", Data(#"{"server":"unavailable"}"#.utf8), true)
             ] {
                 reply = data
                 await model.refresh()
-                let setup = ClientSetup(executable: binary, status: model.current)
+                let setup = ClientSetup(status: model.current)
                 setup.isExpanded = expanded
                 let page = PermissionPage()
                 if name.hasPrefix("permissions") {
@@ -1423,5 +1414,117 @@ enum MenuTests {
         let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])!.write(to: url)
+    }
+}
+
+extension MenuTests {
+    @MainActor static func testLaunchAndRecovery() async {
+        let saved = #"{"server":"inactive","state":"unverified","http_port":41134,"start_on_launch":true}"#
+        let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
+        let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
+        var snapshot = saved
+        var starts = 0
+        var offline = true
+        let model = MenuModel { args, _ in
+            switch args.first {
+            case "menu-setup", "menu-status": break
+            case "menu-verify":
+                if offline {
+                    snapshot = #"{"server":"active","owner_only":true,"state":"offline","start_on_launch":true,"http_port":41134}"#
+                    throw CocoaError(.fileReadUnknown)
+                }
+                snapshot = verified
+            case "menu-http":
+                precondition(args == ["menu-http", "--port", "41134"] && snapshot == verified)
+                starts += 1
+                snapshot = running
+            case "menu-stop": snapshot = #"{"server":"inactive","state":"unverified","http_port":41134}"#
+            default: preconditionFailure("Unexpected command")
+            }
+            return Data(snapshot.utf8)
+        }
+        await model.restoreOnLaunch()
+        precondition(model.startup == .waiting && starts == 0)
+        offline = false
+        await model.performAction(.verify)
+        precondition(model.current.isReady && starts == 1)
+        snapshot = "invalid"
+        await model.refresh()
+        precondition(model.startup == nil)
+        snapshot = saved
+        await model.prepareForDisplay()
+        await model.prepareForDisplay()
+        precondition(model.startup == .unexpectedExit && starts == 1)
+        await model.cancelStart()
+        precondition(model.startup == nil && model.current.startOnLaunch != true)
+        let upgraded = MenuModel { args, _ in
+            precondition(args == ["menu-status"])
+            return Data(snapshot.utf8)
+        }
+        await upgraded.restoreOnLaunch()
+        precondition(upgraded.startup == nil)
+
+        var attempts: [String] = []
+        snapshot = verified
+        let conflict = MenuModel { args, _ in
+            switch args.first {
+            case "menu-status": return Data(snapshot.utf8)
+            case "menu-http":
+                attempts.append(args.last!)
+                if attempts.count == 1 { throw HelperError.portInUse }
+                snapshot = running.replacingOccurrences(of: "41134", with: "41135")
+                return Data()
+            default: preconditionFailure("Unexpected automatic action")
+            }
+        }
+        await conflict.restoreOnLaunch()
+        await conflict.prepareForDisplay()
+        await conflict.refresh()
+        precondition(attempts == ["41134"] && conflict.portInUse == 41134)
+        precondition(conflict.startup == .failed && conflict.current.startOnLaunch == true)
+        await conflict.performAction(.http, port: 41135)
+        precondition(attempts == ["41134", "41135"] && conflict.urlChanged)
+        precondition(conflict.current.isReady && conflict.startup == nil && conflict.portInUse == nil)
+
+        var damaged = true
+        let recovery = MenuModel { args, _ in
+            if args == ["menu-reset-http", "--confirm"] {
+                damaged = false
+                return Data()
+            }
+            precondition(args == ["menu-status"])
+            return Data((damaged
+                ? #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+                : #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#).utf8)
+        }
+        await recovery.restoreOnLaunch()
+        await recovery.performAction(.http, port: expectedPort)
+        recovery.confirmingReset = true
+        recovery.confirmingReset = false
+        await recovery.performAction(.resetHTTP)
+        precondition(damaged && recovery.current.httpSettingsInvalid == true)
+        recovery.confirmingReset = true
+        await recovery.performAction(.resetHTTP)
+        precondition(!damaged && recovery.current.canEdit && recovery.current.server == .inactive)
+        precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
+
+        var check: CheckedContinuation<Void, Never>?
+        var cancelled = false
+        let delayed = MenuModel { args, _ in
+            switch args.first {
+            case "menu-status": return Data((cancelled ? verified : saved).utf8)
+            case "menu-setup": break
+            case "menu-verify": await withCheckedContinuation { check = $0 }
+            case "menu-stop": cancelled = true
+            default: preconditionFailure("A cancelled start ran")
+            }
+            return Data()
+        }
+        let launch = Task { await delayed.restoreOnLaunch() }
+        await waitFor { check != nil }
+        await delayed.cancelStart()
+        check?.resume()
+        await launch.value
+        precondition(cancelled && delayed.startup == nil && delayed.current.canEdit)
     }
 }

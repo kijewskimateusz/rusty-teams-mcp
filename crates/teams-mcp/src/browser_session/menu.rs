@@ -15,19 +15,19 @@ use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
-async fn token(manager: &Manager, regenerate: bool) -> String {
+pub(super) async fn token(manager: &Manager, regenerate: bool) -> String {
     owner_request(&manager.profile, &OwnerCommand::HttpToken { regenerate })
         .await
         .unwrap()
 }
 
-async fn launch(
+pub(super) async fn launch(
     manager: &Arc<Manager>,
 ) -> (
     u16,
-    tokio::task::JoinHandle<Result<Option<crate::control::StopReply>>>,
+    tokio::task::JoinHandle<Result<crate::control::StopReply>>,
 ) {
-    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -37,7 +37,7 @@ async fn launch(
     forward(
         &manager.profile,
         OwnerCommand::Start {
-            port: port.try_into().ok(),
+            port: port.try_into().unwrap(),
         },
     )
     .await
@@ -113,6 +113,12 @@ async fn authenticate_every_method_and_invalidate_open_sessions_on_rotation() {
             "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}
         }}).to_string())
     };
+    let oversized = initialize(&token)
+        .body(vec![b' '; 24 * 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let init = initialize(&token).send().await.unwrap();
     assert_eq!(init.status(), StatusCode::OK);
     let id = init.headers()["mcp-session-id"].clone();
@@ -123,6 +129,10 @@ async fn authenticate_every_method_and_invalidate_open_sessions_on_rotation() {
             .header("mcp-session-id", id.clone())
             .bearer_auth(secret)
     };
+    // Dropping one SSE stream must leave the session open for resumption.
+    let first = events(&token).send().await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    drop(first);
     let mut stream = events(&token).send().await.unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
     let replacement = super::menu::token(&manager, true).await;
@@ -221,7 +231,7 @@ async fn check_immediate_scopes(manager: &Manager, clients: &[&rmcp::Peer<rmcp::
     }
 }
 
-async fn connect(
+pub(super) async fn connect(
     port: u16,
     secret: &str,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
@@ -648,20 +658,25 @@ impl rmcp::ClientHandler for Observer {
 }
 
 #[tokio::test]
-async fn verify_while_stopped_then_attach_stdio_and_receive_one_list_change() {
+async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let fake = Fake::default();
     let original = fake.signed_in(&dir).await;
     original.shutdown().await.unwrap();
     drop(original);
     let manager = fake.manager(&dir);
-    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let profile = &manager.profile;
     assert!(
-        forward(profile, OwnerCommand::Start { port: None })
-            .await
-            .is_err()
+        forward(
+            profile,
+            OwnerCommand::Start {
+                port: 40615.try_into().unwrap()
+            }
+        )
+        .await
+        .is_err()
     );
     assert!(
         owner_request::<String>(profile, &OwnerCommand::HttpToken { regenerate: true })
@@ -676,30 +691,34 @@ async fn verify_while_stopped_then_attach_stdio_and_receive_one_list_change() {
         forward(
             profile,
             OwnerCommand::Start {
-                port: bound.local_addr().unwrap().port().try_into().ok()
+                port: bound.local_addr().unwrap().port().try_into().unwrap()
             }
         )
         .await
         .is_err()
     );
     assert!(secret == token(&manager, false).await);
-    forward(profile, OwnerCommand::Start { port: None })
-        .await
-        .unwrap();
-    // A client redirected from another data directory cannot take the slot.
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let other = Profile::at(dir.path().join("other")).unwrap();
-    let mut redirected = tokio::net::UnixStream::connect(profile.file("stdio"))
-        .await
-        .unwrap();
-    let mut handshake = serde_json::to_vec(&other.key().unwrap()).unwrap();
-    handshake.push(b'\n');
-    redirected.write_all(&handshake).await.unwrap();
-    assert!(timeout(LIMIT, redirected.read_u8()).await.unwrap().is_err());
-    let stream = crate::control::menu::connect(profile).await.unwrap();
+    let port = bound.local_addr().unwrap().port();
+    drop(bound);
+    forward(
+        profile,
+        OwnerCommand::Start {
+            port: port.try_into().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut peer = Observer(tx).serve(stream).await.unwrap();
-    assert!(crate::control::menu::connect(profile).await.is_err());
+    let (other_tx, mut other_rx) = tokio::sync::mpsc::unbounded_channel();
+    let transport = || {
+        StreamableHttpClientTransport::with_client(
+            client(),
+            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+                .auth_header(secret.clone()),
+        )
+    };
+    let mut peer = Observer(tx).serve(transport()).await.unwrap();
+    let mut other = Observer(other_tx).serve(transport()).await.unwrap();
     let chats = Access::Selected([CHAT.to_owned()].into());
     change(
         &manager,
@@ -710,6 +729,7 @@ async fn verify_while_stopped_then_attach_stdio_and_receive_one_list_change() {
     )
     .await;
     timeout(LIMIT, rx.recv()).await.unwrap().unwrap();
+    timeout(LIMIT, other_rx.recv()).await.unwrap().unwrap();
     change(
         &manager,
         PermissionChange {
@@ -742,9 +762,12 @@ async fn verify_while_stopped_then_attach_stdio_and_receive_one_list_change() {
             .await
             .is_err()
     );
-    check_immediate_scopes(&manager, &[&peer]).await;
+    assert!(other_rx.try_recv().is_err());
+    check_immediate_scopes(&manager, &[&peer, &other]).await;
+    other.close().await.unwrap();
     peer.close().await.unwrap();
-    timeout(LIMIT, owner).await.unwrap().unwrap().unwrap();
+    assert!(!owner.is_finished());
+    owner.abort();
     let saved = profile.load().unwrap();
     assert!(!saved.skip_review && saved.identity.is_some());
 }
@@ -792,14 +815,14 @@ async fn limited_features_allow_edits_but_failed_verification_invalidates_an_ope
 async fn failed_http_start_keeps_the_installations_default_port_and_token() {
     let dir = tempfile::tempdir().unwrap();
     let manager = Fake::default().signed_in(&dir).await;
-    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let original = token(&manager, false).await;
     assert!(original.len() == 64 && original.bytes().all(|b| b.is_ascii_hexdigit()));
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = occupied.local_addr().unwrap().port().try_into().unwrap();
     assert_eq!(
-        forward(&manager.profile, OwnerCommand::Start { port: Some(port) }).await,
+        forward(&manager.profile, OwnerCommand::Start { port }).await,
         Err(Failure::HttpPortInUse)
     );
     let default_port = if cfg!(feature = "nightly") {
@@ -808,7 +831,7 @@ async fn failed_http_start_keeps_the_installations_default_port_and_token() {
         40615
     };
     assert_eq!(
-        crate::http::saved_port(&manager.profile),
+        crate::http::snapshot(&manager.profile).http_port,
         Some(default_port)
     );
     assert!(token(&manager, false).await == original);
@@ -822,7 +845,7 @@ async fn credentials_reject_links_and_insecure_files_even_for_a_verified_owner()
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
     let manager = Fake::default().signed_in(&dir).await;
-    let owner = tokio::spawn(crate::control::serve_inner(manager.clone(), None, true));
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let _ = token(&manager, false).await;
     let path = manager.profile.file("http.json");
@@ -848,7 +871,254 @@ async fn credentials_reject_links_and_insecure_files_even_for_a_verified_owner()
                     .is_err()
             );
         }
+        if condition != "public" {
+            assert!(
+                forward(&manager.profile, OwnerCommand::ResetHttp)
+                    .await
+                    .is_err()
+            );
+        }
         assert!(fs::read(&path).unwrap() == original);
+    }
+    owner.abort();
+}
+
+#[tokio::test]
+async fn closing_one_http_session_keeps_the_review_and_other_reader_alive() {
+    use changes::client::{call, start_call};
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().writable(&dir).await;
+    changes::grant(&manager, Some(CHAT), &[crate::Permission::Send], false).await;
+    let (port, owner) = launch(&manager).await;
+    let secret = token(&manager, false).await;
+    let mut one = connect(port, &secret).await;
+    let mut two = connect(port, &secret).await;
+    let proposal = call(
+        &one,
+        "write_message",
+        json!({
+            "conversation_id":CHAT, "text":"Review this", "idempotency_key":"close-one"
+        }),
+    )
+    .await;
+    assert_eq!(proposal["state"], "pending_review");
+    let wait = start_call(
+        &one,
+        "get_operation",
+        json!({
+            "operation_id":proposal["operation_id"], "wait_seconds":30
+        }),
+    )
+    .await;
+    let read = || call(&two, "read_messages", json!({"conversation_id":CHAT}));
+    assert_eq!(
+        timeout(LIMIT, read()).await.unwrap()["messages"][0]["text"],
+        "Before"
+    );
+    one.close().await.unwrap();
+    assert!(
+        timeout(LIMIT, wait.await_response())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(read().await["messages"][0]["text"], "Before");
+    let preview = owner_request::<Option<Value>>(&manager.profile, &OwnerCommand::Review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview["operation_id"], proposal["operation_id"]);
+    assert_eq!(preview["expires"], proposal["review_before"]);
+    two.close().await.unwrap();
+    let mut reopened = connect(port, &secret).await;
+    let receipt = call(
+        &reopened,
+        "get_operation",
+        json!({"operation_id":proposal["operation_id"]}),
+    )
+    .await;
+    assert_eq!(receipt["state"], "pending_review");
+    assert_eq!(receipt["review_before"], proposal["review_before"]);
+    let approval = OwnerCommand::Decision(crate::profile::WriteDecision {
+        operation_id: preview["operation_id"].as_str().unwrap().into(),
+        proof: preview["proof"].as_str().unwrap().into(),
+        approve: true,
+    });
+    let sent = owner_request::<Value>(&manager.profile, &approval)
+        .await
+        .unwrap();
+    assert_eq!(sent["state"], "succeeded");
+    assert!(
+        owner_request::<Value>(&manager.profile, &approval)
+            .await
+            .is_err()
+    );
+    reopened.close().await.unwrap();
+    let status =
+        serde_json::to_value(crate::control::probe(&manager.profile).await.unwrap()).unwrap();
+    assert_eq!(status["server"], "active");
+    assert_eq!(status["start_on_launch"], true);
+    owner.abort();
+}
+
+#[tokio::test]
+async fn server_choice_survives_quit_and_explicit_stop_keeps_teams_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let profile = &manager.profile;
+    let lock = profile.try_lock().unwrap().unwrap();
+    let snapshot =
+        || async { serde_json::to_value(crate::control::probe(profile).await.unwrap()).unwrap() };
+    let (port, owner) = launch(&manager).await;
+    let secret = token(&manager, true).await;
+    assert_eq!(snapshot().await["start_on_launch"], true);
+    let finish = async {
+        let reply = owner.await.unwrap().unwrap();
+        assert!(!reply.logout);
+        let result = manager.shutdown().await;
+        drop(lock);
+        reply.finish(result).await;
+    };
+    let (result, ()) = tokio::join!(forward(profile, OwnerCommand::Quit), finish);
+    result.unwrap();
+    assert_eq!(snapshot().await["start_on_launch"], true);
+    let manager = fake.manager(&dir);
+    let helper = tokio::spawn(crate::control::serve(manager.clone()));
+    tokio::task::yield_now().await;
+    forward(profile, OwnerCommand::Verify).await.unwrap();
+    let occupied = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let start = || {
+        forward(
+            profile,
+            OwnerCommand::Start {
+                port: port.try_into().unwrap(),
+            },
+        )
+    };
+    assert_eq!(start().await, Err(Failure::HttpPortInUse));
+    assert_eq!(snapshot().await["start_on_launch"], true);
+    assert_eq!(snapshot().await["http_port"], port);
+    assert!(token(&manager, false).await == secret);
+    drop(occupied);
+    start().await.unwrap();
+    let mut client = connect(port, &secret).await;
+    timeout(LIMIT, forward(profile, OwnerCommand::Stop))
+        .await
+        .unwrap()
+        .unwrap();
+    let status = snapshot().await;
+    assert_eq!(status["owner_only"], true);
+    assert_ne!(status["start_on_launch"], true);
+    assert_eq!(status["verified"], true);
+    assert_eq!(status["http_port"], port);
+    assert!(token(&manager, false).await == secret);
+    assert!(client.list_all_tools().await.is_err());
+    let _ = client.close().await;
+    helper.abort();
+    let _ = helper.await;
+    assert_ne!(snapshot().await["start_on_launch"], true);
+}
+
+#[tokio::test]
+async fn only_verified_reset_recovers_bad_http_settings_without_removing_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let original = fake.signed_in(&dir).await;
+    let profile = &original.profile;
+    let owner = tokio::spawn(crate::control::serve(original.clone()));
+    tokio::task::yield_now().await;
+    let old = token(&original, false).await;
+    let path = profile.file("http.json");
+    std::fs::write(&path, "broken").unwrap();
+    let account = std::fs::read(profile.file("json")).unwrap();
+    owner.abort();
+    let _ = owner.await;
+    original.shutdown().await.unwrap();
+    let manager = fake.manager(&dir);
+    let helper = tokio::spawn(crate::control::serve(manager.clone()));
+    tokio::task::yield_now().await;
+    let status = serde_json::to_value(crate::control::probe(profile).await.unwrap()).unwrap();
+    assert_eq!(status["http_settings_invalid"], true);
+    assert!(forward(profile, OwnerCommand::ResetHttp).await.is_err());
+    forward(profile, OwnerCommand::Verify).await.unwrap();
+    assert!(
+        forward(
+            profile,
+            OwnerCommand::Start {
+                port: 40615.try_into().unwrap()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+    forward(profile, OwnerCommand::ResetHttp).await.unwrap();
+    let status = serde_json::to_value(crate::control::probe(profile).await.unwrap()).unwrap();
+    assert_ne!(status["http_settings_invalid"], true);
+    assert_ne!(status["start_on_launch"], true);
+    assert_eq!(status["owner_only"], true);
+    assert_eq!(
+        status["http_port"],
+        if cfg!(feature = "nightly") {
+            40616
+        } else {
+            40615
+        }
+    );
+    assert!(token(&manager, false).await != old);
+    assert_eq!(std::fs::read(profile.file("json")).unwrap(), account);
+    helper.abort();
+}
+
+#[tokio::test]
+async fn running_server_never_mints_a_second_token_when_its_settings_disappear() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let (_, owner) = launch(&manager).await;
+    let path = manager.profile.file("http.json");
+    std::fs::remove_file(&path).unwrap();
+    for regenerate in [false, true] {
+        let command = OwnerCommand::HttpToken { regenerate };
+        assert!(
+            owner_request::<String>(&manager.profile, &command)
+                .await
+                .is_err()
+        );
+    }
+    assert!(!path.exists());
+    owner.abort();
+}
+
+#[tokio::test]
+async fn rotation_and_stop_expire_pending_writes_even_when_the_owner_stays_verified() {
+    use changes::client::call;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().writable(&dir).await;
+    changes::grant(&manager, Some(CHAT), &[crate::Permission::Send], false).await;
+    let (port, owner) = launch(&manager).await;
+    for key in ["rotate", "stop"] {
+        let secret = token(&manager, false).await;
+        let mut client = connect(port, &secret).await;
+        let proposal = call(
+            &client,
+            "write_message",
+            json!({
+                "conversation_id":CHAT, "text":"Review", "idempotency_key":key
+            }),
+        )
+        .await;
+        assert_eq!(proposal["state"], "pending_review");
+        if key == "rotate" {
+            assert!(token(&manager, true).await != secret);
+        } else {
+            forward(&manager.profile, OwnerCommand::Stop).await.unwrap();
+        }
+        let _ = client.close().await;
+        assert!(manager.session_status().verified);
+        assert!(manager.review().unwrap().is_none());
+        let id = proposal["operation_id"].as_str().unwrap();
+        assert_eq!(manager.operation(id).await.unwrap()["state"], "expired");
     }
     owner.abort();
 }

@@ -5,32 +5,24 @@ enum Installation {
     #if NIGHTLY
     static let name = "Teams MCP Nightly"
     static let port: UInt16 = 40616
-    static let clientKey = "teams-nightly"
     #else
     static let name = "Teams MCP"
     static let port: UInt16 = 40615
-    static let clientKey = "teams"
     #endif
 }
 
 @MainActor
 final class ClientSetup: ObservableObject {
-    enum CopyItem { case path, json, url }
     enum TokenAction { case reveal, copy, regenerate }
 
-    let command: String
-    let argument = "stdio"
     @Published var isExpanded = false { didSet { reset() } }
-    @Published var http: Bool { didSet { reset() } }
     @Published var portText: String { didSet { reset() } }
     @Published var confirming = false
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
 
-    init(executable: URL, status: SessionStatus = .unavailable) {
-        command = executable.path
-        http = status.httpPort != nil
-        portText = String(status.httpPort ?? Installation.port)
+    init(status: SessionStatus = .unavailable, attemptedPort: UInt16? = nil) {
+        portText = String(attemptedPort ?? status.httpPort ?? Installation.port)
     }
 
     var port: UInt16? {
@@ -50,16 +42,12 @@ final class ClientSetup: ObservableObject {
     func sync(from previous: SessionStatus, to status: SessionStatus) {
         // A queue update must not interrupt a token confirmation or a port edit.
         if status.canEdit && previous.canEdit && status.server == previous.server &&
-            status.httpPort == previous.httpPort { return }
+            status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
-        guard status.canEdit else {
+        guard status.canEdit, status.httpSettingsInvalid != true else {
             isExpanded = false
             portText = String(status.httpPort ?? Installation.port)
-            http = status.httpPort != nil
             return
-        }
-        if status.server == .active {
-            http = status.httpPort != nil
         }
         // Copying a token can create settings with the default port. Keep a
         // typed port through that change and any unsuccessful start.
@@ -69,30 +57,10 @@ final class ClientSetup: ObservableObject {
         }
     }
 
-    func copy(_ item: CopyItem, to pasteboard: NSPasteboard) {
-        let text: String
-        switch item {
-        case .url:
-            guard let url else { return }
-            text = url
-            feedback = "URL copied"
-        case .path:
-            text = command
-            feedback = "Path copied"
-        case .json:
-            let server: [String: Any] = ["command": command, "args": [argument]]
-            guard let data = try? JSONSerialization.data(
-                withJSONObject: ["mcpServers": [Installation.clientKey: server]],
-                options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]
-            ) else {
-                feedback = "Copy failed"
-                return
-            }
-            text = String(decoding: data, as: UTF8.self)
-            feedback = "JSON copied"
-        }
+    func copyURL(to pasteboard: NSPasteboard) {
+        guard let url else { return }
         pasteboard.clearContents()
-        if !pasteboard.setString(text, forType: .string) { feedback = "Copy failed" }
+        feedback = pasteboard.setString(url, forType: .string) ? "URL copied" : "Copy failed"
     }
 
     func token(_ action: TokenAction, model: MenuModel, to board: NSPasteboard = .general) async {
@@ -103,7 +71,7 @@ final class ClientSetup: ObservableObject {
             let token = try await model.token(regenerate: action == .regenerate)
             switch action {
             case .reveal:
-                if isExpanded && http { revealedToken = token }
+                if isExpanded { revealedToken = token }
             case .copy:
                 let item = NSPasteboardItem()
                 item.setString(token, forType: .string)
@@ -125,14 +93,7 @@ struct ClientSetupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Transport", selection: $setup.http) {
-                Text("stdio").tag(false)
-                Text("Streamable HTTP").tag(true)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .disabled(model.current.server != .inactive)
-            if setup.http { httpSettings } else { stdioSettings }
+            httpSettings
             if !setup.feedback.isEmpty {
                 Text(setup.feedback).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -160,7 +121,7 @@ struct ClientSetupView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                     Spacer(minLength: 2)
-                    Button("Copy URL") { setup.copy(.url, to: .general) }
+                    Button("Copy URL") { setup.copyURL(to: .general) }
                 }
             } else {
                 Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
@@ -168,6 +129,7 @@ struct ClientSetupView: View {
             Divider()
             HStack {
                 Text("Bearer token").fontWeight(.medium)
+                if setup.revealedToken == nil { Text("••••••").foregroundStyle(.secondary) }
                 Spacer()
                 Button {
                     Task { await setup.token(.reveal, model: model) }
@@ -210,33 +172,5 @@ struct ClientSetupView: View {
             }
         }
         .disabled(model.current.server == .unavailable)
-    }
-
-    private var stdioSettings: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Choose a local server (stdio) in your MCP client. No URL or bearer token is needed.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Command").fontWeight(.medium)
-                Text(verbatim: setup.command)
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Text("Arguments").fontWeight(.medium)
-                Text(verbatim: setup.argument)
-                    .monospaced()
-                    .textSelection(.enabled)
-            }
-            HStack {
-                Spacer()
-                Button("Copy Path") { setup.copy(.path, to: .general) }
-                    .help("Copy the full path for the Command field")
-                Button("Copy JSON") { setup.copy(.json, to: .general) }
-                    .help("Copy the mcpServers configuration for your client")
-            }
-        }
     }
 }

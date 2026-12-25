@@ -50,11 +50,12 @@ synthetic example. Pick the closest public interface that can reproduce it.
 
 | Behavior | Focused offline check |
 |---|---|
-| Demo reads, write rejection and clean stdout | `cargo test --locked --offline -p teams-mcp --test stdio` |
+| Local tool discovery and validation | `cargo test --locked --offline -p teams-mcp --lib browser_session::on_demand::` |
 | Access changes and stale menu edits | `cargo test --locked --offline -p teams-mcp --test permissions` |
-| HTTP authentication and session rotation | `cargo test --locked --offline -p teams-mcp --test http` |
+| HTTP authentication, concurrent clients and rotation | `cargo test --locked --offline -p teams-mcp --lib browser_session::menu::` |
+| Startup settings and installation isolation | `cargo test --locked --offline -p teams-mcp --test http` |
 | Approval, dispatch and recovery with simulated Teams responses | `cargo test --locked --offline -p teams-mcp --lib browser_session::changes::` |
-| Swift menu and Rust helper together | [Offline suite](../../scripts/test-teams-mcp.sh) |
+| Swift menu and Rust helper together | [Offline suite](../../Taskfile.yml) |
 
 Build fixtures from documented behavior using invented data. If a failure
 only occurs on a live account, ask for synthetic steps and a sanitized error

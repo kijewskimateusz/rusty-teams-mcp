@@ -6,7 +6,7 @@ server. You choose which conversations the assistant can read and which actions
 it can take. By default, it has no access to conversations and cannot send messages.
 
 [Download for macOS](https://github.com/kijewskimateusz/rusty-teams-mcp/releases) ·
-[Installation](#install) · [Offline demo](#try-the-offline-demo) ·
+[Installation](#install) · [T3 Code](#t3-code) ·
 [Server guide](crates/teams-mcp/README.md)
 
 > “Find the thread where we agreed on the release date. Summarize the replies
@@ -41,7 +41,7 @@ are [outside the scope of this project](ROADMAP.md#out-of-scope).
 
 ## Install
 
-You need a local MCP client and a Mac with Apple Silicon. The menu bar app
+You need a local MCP client with Streamable HTTP support and a Mac with Apple Silicon. The menu bar app
 requires **macOS 14 or later**. To sign in, install Chrome (default), Chromium,
 Edge or Brave in `/Applications` or `~/Applications`. Only use Teams MCP where
 your organization permits it.
@@ -64,82 +64,69 @@ actual filename, then extract the ZIP.
 The app is signed ad hoc and lacks Apple notarization. If macOS displays a
 warning, see [Apple's guidance on opening downloaded apps](https://support.apple.com/en-us/102445).
 
-### Bundled server
-
-Use the menu to sign in, manage access and approve writes. To run the bundled
-stdio server from your current terminal, add it to your path and check its version.
-
-```sh
-export PATH="/Applications/Teams MCP.app/Contents/MacOS:$PATH"
-teams-mcp --version
-```
-
-If you previously installed the standalone archive, update each MCP client's
-command to use the executable inside the app. The offline guide and license
-are inside `Contents/Resources`.
-
 ### Nightly builds
 
-**Teams MCP Nightly.app** can run alongside **Teams MCP.app**. Open the
-nightly app and sign in separately. It starts without grants and uses its
-own HTTP token and port `40616`. Later nightlies update this same installation.
-Use **Copy JSON** in each app to configure both `teams` and `teams-nightly`.
+**Teams MCP Nightly.app** can run alongside **Teams MCP.app**. Sign in
+separately. Nightly starts without grants and keeps its own port, token
+and startup choice across updates. Use separate client entries such as
+`teams` and `teams-nightly`.
 
 ## Connect a client
 
-Each installation uses one Teams account and one connection method at a
-time. Use **stdio** for a client that can launch a local command. For clients
-that need a URL, use [Streamable HTTP](#streamable-http) in 0.10.0 or later.
-
-### Local stdio
-
-Configure your client to run the bundled server with the single argument
-`stdio`. If it accepts `mcpServers` JSON, use this configuration. For a
-standalone installation, replace `command` with the absolute path from
-`command -v teams-mcp`.
-
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "/Applications/Teams MCP.app/Contents/MacOS/teams-mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-After signing in with the server stopped, choose **Start Server** in the
-menu and connect one stdio client. **Client Setup** can copy the JSON or
-executable path. With the menu closed, the client starts the server itself.
-Disconnecting stops that server.
-
-### Try the offline demo
-
-Change `args` to `["stdio", "--demo"]` and reconnect. Ask your assistant to
-search Teams for “budget”, or call `search_messages` with `{"query":"budget"}`.
-Expect two matches, one in **Planning** and one in **Platform / General**.
-The [six read-only demo tools](crates/teams-mcp/README.md#try-the-six-read-only-demo-tools)
-use synthetic data without opening a browser or contacting Microsoft.
-Restore `["stdio"]` and reconnect before signing in.
+If you already use HTTP, keep your URL and token. If your client launches
+the old server command, disable that entry and close the sessions using it.
+The command and its offline demo have been removed. Switch to a URL
+connection in each client. Keep your Teams profile, grants and operation
+history. The app leaves your client settings untouched.
 
 ### Streamable HTTP
 
-HTTP supports multiple clients on the same Mac. To change the transport or
-port, choose **Stop Server** and then **Check Session**.
+1. Open Teams MCP and choose **Sign In…** or **Check Session**. Check
+   the account and organization. Click **Start Server** and leave the
+   menu app running.
+2. Open **Client Setup**. Use **Copy URL** and **Copy Token** in your
+   client's connection settings. The default URL is
+   `http://127.0.0.1:40615/mcp` for numbered releases and
+   `http://127.0.0.1:40616/mcp` for Nightly.
+3. Choose Bearer authentication or set `Authorization: Bearer <token>`
+   with the copied value. Keep the token out of URLs, prompts and logs.
+   **Regenerate…** disconnects clients and replaces the token.
 
-1. Choose **MCP Server → Client Setup → Streamable HTTP**, select a port and
-   click **Start HTTP**. Keep the menu app running.
-2. Use **Copy URL** and **Copy Token** in the client's connection settings.
-   The default URL is `http://127.0.0.1:40615/mcp` for numbered releases and
-   `http://127.0.0.1:40616/mcp` for nightly. Select Bearer authentication
-   or set the header `Authorization: Bearer <token>` with the copied value.
+The server is off by default on a fresh install or an upgrade without a
+saved startup choice. After a successful start, opening Teams MCP
+starts the server again once Teams verifies your account. **Quit** keeps
+that choice. **Stop Server** and **Cancel Start** turn it off while
+preserving your sign-in. Manage opening the app at login in macOS.
 
-All clients with the token share the same access. Keep it out of prompts and
-logs. **Regenerate…** disconnects clients and replaces the token.
-See the [HTTP guide](crates/teams-mcp/README.md#streamable-http) for connection details.
+All clients on this Mac share one Teams session, permissions and review
+queue. One client can read while another waits for a decision or event.
+Closing a session leaves its proposals in **Write Approvals** until you
+decide or the original deadline passes. See the [HTTP guide](crates/teams-mcp/README.md#streamable-http)
+for port changes and troubleshooting.
 
 <img src="macos/Tests/menu-demo.png" alt="Client Setup with the local HTTP URL, port and Bearer token controls" width="336">
+
+### T3 Code
+
+Configure one HTTP server in the T3 Code environment running on the same
+Mac as Teams MCP. All threads using it share the permissions you grant.
+
+1. If you previously configured a command, disable it and close the sessions
+   running it. Leave your Teams connection in place.
+2. Start [Streamable HTTP](#streamable-http) in Teams MCP. Keep the app open.
+3. In T3 Code, open [Settings → Tools](https://t3.codes/docs/tools#mcp-servers).
+   Add or edit the `teams` MCP server. Choose a URL connection and paste
+   the address from **Copy URL**.
+4. Add a header named `Authorization`. Mark its value as **Secret**.
+   Type `Bearer`, one space, then paste the value from **Copy Token**.
+   Save the server. Keep the token out of the URL, JSON examples and chats.
+5. Start two new agent sessions in separate threads. Ask each to call
+   `session_status`. Close one thread and repeat the check in the other.
+   Reopen the first thread and check again. To test a read, follow the
+   steps for [your own notes](#sign-in-and-read-your-own-notes).
+
+After a port change, update the URL in T3 Code. After **Regenerate…**,
+replace the secret header value. Start new agent sessions to use the changes.
 
 ## Sign in and read your own notes
 
@@ -200,7 +187,7 @@ even offline. Remote content and your Teams account remain intact.
 
 See [troubleshooting](crates/teams-mcp/README.md#session-and-troubleshooting)
 for connection or delivery problems. If upgrading from named profiles,
-[remove `--profile` and check your account](crates/teams-mcp/README.md#upgrading-from-named-profiles)
+[check which account carries over](crates/teams-mcp/README.md#upgrading-from-named-profiles)
 before reconnecting. The previous `work` session and its permissions carry over.
 
 ## Build and test from source
@@ -213,14 +200,7 @@ git clone https://github.com/kijewskimateusz/rusty-teams-mcp.git
 cd rusty-teams-mcp
 ```
 
-To install the stdio executable separately from the menu app, run
-
-```sh
-cargo install --locked --path crates/teams-mcp
-teams-mcp --version
-```
-
-To test and package the app and CLI from the repository root, install
+To test and package the app from the repository root, install
 rustfmt, [Task](https://taskfile.dev/docs/installation) 3.48+ (`brew install go-task`),
 Node.js 22 and Python 3.11.4+. The offline suite uses cached Cargo dependencies.
 Packaging uses Swift and the macOS SDK from the Command Line Tools.
