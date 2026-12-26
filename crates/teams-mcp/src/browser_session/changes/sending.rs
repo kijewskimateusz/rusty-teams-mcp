@@ -683,7 +683,7 @@ async fn both_clients_can_add_a_reaction_but_removal_waits_for_the_owner() {
     let methods: Vec<_> = fake
         .sent()
         .into_iter()
-        .map(|r| r["method"].clone())
+        .map(|request| request["method"].clone())
         .collect();
     assert_eq!(json!(methods), json!(["PUT", "DELETE", "DELETE"]));
     http.abort();

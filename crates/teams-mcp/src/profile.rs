@@ -90,15 +90,61 @@ pub enum OwnerCommand {
     Logout,
 }
 
-// A generic JSON object keeps only the last occurrence of a key. Reject
-// conflicting fields before interpreting any generation of the owner settings.
-struct SettingsFields;
+// Building a generic JSON object first would silently keep the last grant,
+// scope or review setting with a repeated key. Check before migrating.
+struct ProfileValue;
 
-impl<'de> serde::de::Visitor<'de> for SettingsFields {
+impl<'de> serde::de::DeserializeSeed<'de> for ProfileValue {
+    type Value = serde_json::Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        decoder: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        decoder.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ProfileValue {
     type Value = serde_json::Value;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a profile with unique settings")
+        formatter.write_str("a profile value with unique object keys")
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(
+        self,
+        mut sequence: S,
+    ) -> std::result::Result<Self::Value, S::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(ProfileValue)? {
+            values.push(value);
+        }
+        Ok(serde_json::Value::Array(values))
     }
 
     fn visit_map<M: serde::de::MapAccess<'de>>(
@@ -106,7 +152,8 @@ impl<'de> serde::de::Visitor<'de> for SettingsFields {
         mut map: M,
     ) -> std::result::Result<Self::Value, M::Error> {
         let mut fields = serde_json::Map::new();
-        while let Some((key, value)) = map.next_entry()? {
+        while let Some(key) = map.next_key()? {
+            let value = map.next_value_seed(ProfileValue)?;
             if fields.insert(key, value).is_some() {
                 return Err(serde::de::Error::custom("duplicate profile setting"));
             }
@@ -123,7 +170,7 @@ impl Settings {
         let bad = |_| Failure::ProfileUnavailable;
         let mut decoder = serde_json::Deserializer::from_slice(bytes);
         let mut data =
-            serde::Deserializer::deserialize_map(&mut decoder, SettingsFields).map_err(bad)?;
+            serde::Deserializer::deserialize_map(&mut decoder, ProfileValue).map_err(bad)?;
         decoder.end().map_err(bad)?;
         if data.get("review_exceptions").is_some() {
             return serde_json::from_value(data).map_err(bad);

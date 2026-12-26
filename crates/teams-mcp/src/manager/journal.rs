@@ -534,7 +534,17 @@ mod tests {
     }
 
     fn reserve(queue: &mut Queue, settings: &Settings, key: &str) -> Record {
-        let args = json!({"conversation_id":"48:notes","text":"synthetic","idempotency_key":key});
+        reserve_message(queue, settings, key, None)
+    }
+
+    fn reserve_message(
+        queue: &mut Queue,
+        settings: &Settings,
+        key: &str,
+        reply_to: Option<&str>,
+    ) -> Record {
+        let args = json!({"conversation_id":"48:notes","text":"synthetic","idempotency_key":key,
+            "reply_to_message_id":reply_to});
         let action = Arc::new(Intent::WriteMessage(
             serde_json::from_value(args.clone()).unwrap(),
         ));
@@ -552,34 +562,31 @@ mod tests {
 
     #[test]
     fn changing_review_only_requeues_automatic_jobs_and_never_renews_a_deadline() {
+        use crate::ReviewGroup::{NewChatMessage, Reply};
+
         let (_temp, profile, mut settings, mut queue) = fixture();
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
         queue.decide(&manual.operation_id, &proof, true).unwrap();
-        settings
-            .review_exceptions
-            .insert(crate::policy::ReviewGroup::NewChatMessage);
+        settings.review_exceptions.extend([NewChatMessage, Reply]);
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
+        let reply = reserve_message(&mut queue, &settings, "reply", Some("m1"));
         assert_eq!(auto.state, State::Queued);
+        assert_eq!(reply.state, State::Queued);
         for enabled in [false, true] {
-            // Removing only new messages must restore review even with replies still automatic.
-            settings.review_exceptions.insert(crate::ReviewGroup::Reply);
             if enabled {
-                settings
-                    .review_exceptions
-                    .insert(crate::ReviewGroup::NewChatMessage);
+                settings.review_exceptions.insert(NewChatMessage);
             } else {
-                settings
-                    .review_exceptions
-                    .remove(&crate::ReviewGroup::NewChatMessage);
+                settings.review_exceptions.remove(&NewChatMessage);
             }
             queue.restrict(&settings);
             for (record, state) in [
                 (&manual, State::Queued),
                 (&pending, State::PendingReview),
                 (&auto, State::PendingReview),
+                (&reply, State::Queued),
             ] {
                 let item = queue.get(&settings, &record.operation_id).unwrap();
                 assert_eq!(item.state, state);
@@ -592,7 +599,7 @@ mod tests {
         queue.restrict(&revoked);
         queue.restrict(&settings);
         queue.open(&profile).unwrap();
-        for record in [manual, pending, auto] {
+        for record in [manual, pending, auto, reply] {
             assert_eq!(
                 queue.get(&settings, &record.operation_id).unwrap().state,
                 State::Expired
