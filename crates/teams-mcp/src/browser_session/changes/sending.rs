@@ -587,6 +587,7 @@ async fn pending_writes_explain_where_and_when_to_review_once_submitted() {
         assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
         assert!(!pending.to_string().contains("private body"));
         assert!(pending.get("proof").is_none());
+        let pending = ordinary_status(pending);
         assert_eq!(call(&client, name, args).await, pending);
         let lookup = json!({"operation_id":pending["operation_id"]});
         assert_eq!(
@@ -795,6 +796,7 @@ async fn http_pending_reaction_guides_both_clients_until_a_decision() {
     let pending = call(&first_client, "add_reaction", args.clone()).await;
     assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
     assert_eq!(pending["next_action"], "wait_for_owner_approval");
+    let pending = ordinary_status(pending);
     assert_eq!(call(&first_client, "add_reaction", args).await, pending);
     let status = json!({"operation_id":pending["operation_id"]});
     assert_eq!(

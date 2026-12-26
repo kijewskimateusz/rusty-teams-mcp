@@ -49,6 +49,9 @@ access limits and the behavior of each tool.
   that setting require individual review.
 - Users can [require approval for one message](crates/teams-mcp/README.md#require-approval-for-one-message)
   without changing the default for other messages or clients.
+- An owner can [give the assistant feedback](crates/teams-mcp/README.md#give-feedback-to-the-assistant)
+  when approving or declining a write. The latest receipt is visible for
+  five minutes. A requested revision returns for approval.
 - Revocation ends dependent work before dispatch. Unrelated requests retain
   their deadlines. Expanding access applies to new requests.
 

@@ -23,7 +23,7 @@ struct Panel: View {
         .frame(width: 336)
         .disabled(model.stopping)
         .onChange(of: model.current, statusChanged)
-        .onDisappear { setup.reset(); model.confirmingReset = false }
+        .onDisappear { review.close(); setup.reset(); model.confirmingReset = false }
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {

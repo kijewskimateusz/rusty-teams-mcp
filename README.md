@@ -18,7 +18,7 @@ sign in, manage access and approve writes.
 
 ## What you can do
 
-Your client discovers up to [50 tools](crates/teams-mcp/README.md#live-tools)
+Your client discovers up to [51 tools](crates/teams-mcp/README.md#live-tools)
 depending on the permissions you grant.
 
 | Task | Available actions |
@@ -168,8 +168,10 @@ have separate controls.
 Open [**Write Approvals**](crates/teams-mcp/README.md#review-a-write) to
 review pending changes from all clients. The oldest request opens first.
 Select any row to inspect the action, destination and local deadline.
-After you approve or decline, choose the next row while your assistant
-checks the outcome.
+Choose **Add feedback** to [send a private comment](crates/teams-mcp/README.md#give-feedback-to-the-assistant)
+with either decision. **Enter** in the field approves the original change,
+including a deletion. Choose **Decline** to request a revision instead.
+You can review the next row while your assistant checks the outcome.
 
 <img src="macos/Tests/review-demo.png" alt="Write Approvals with a reply expanded between a group message and a channel post" width="336">
 

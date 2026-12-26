@@ -52,8 +52,8 @@ reply's outcome.
 Use the existing macOS menu, indicator and operation status checks.
 Keep system notifications and a history of completed operations out of
 this change. [#39](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/39)
-covers feedback to the assistant on approvals and declines, including
-requests for follow-up actions.
+covers [feedback to the assistant](ISSUE-39.md) on approvals and
+declines, including requests for follow-up actions.
 [#36](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/36)
 covers automatic execution by action. [#28](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/28)
 covers requiring review for an individual message.

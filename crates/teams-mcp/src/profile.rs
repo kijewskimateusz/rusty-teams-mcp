@@ -65,6 +65,8 @@ pub struct WriteDecision {
     pub operation_id: String,
     pub proof: String,
     pub approve: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +84,7 @@ pub enum OwnerCommand {
     MenuDirectory(crate::manager::directory::DirectoryRequest),
     Login { browser: Option<BrowserChoice> },
     ReviewQueue,
+    ReviewPage,
     Preview(String),
     RecordDecision(WriteDecision),
     // Older menu helpers fetch the oldest proposal and wait for delivery.

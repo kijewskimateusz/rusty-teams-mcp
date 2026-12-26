@@ -317,6 +317,7 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
         .unwrap();
     assert_eq!(manager.status()["state"], "ready");
     let decision = OwnerCommand::Decision(crate::profile::WriteDecision {
+        feedback: None,
         operation_id: item["operation_id"].as_str().unwrap().into(),
         proof: preview["proof"].as_str().unwrap().into(),
         approve: true,

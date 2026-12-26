@@ -39,7 +39,7 @@ impl Manager {
     }
 
     async fn operation(self: &Arc<Self>, id: &str) -> Result<Value> {
-        self.call_operation(id, None)
+        self.call_operation(id, None, None)
             .await
             .map_err(|error| error.code)
     }
