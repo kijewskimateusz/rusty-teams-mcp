@@ -43,10 +43,11 @@ access limits and the behavior of each tool.
   messages and individual actions start off. Publishing requires overlapping
   read, send and any additional action grants.
 - [Write Approvals](crates/teams-mcp/README.md#review-a-write) supports every
-  action. The verified owner may explicitly skip review for all permitted
-  writes. Upgrades preserve grants and the owner's global review setting.
-  [Legacy profiles](crates/teams-mcp/README.md#upgrading-permissions) without
-  that setting require individual review.
+  action. The verified owner can select [review exceptions](ISSUE-36.md)
+  in **Permissions**, such as adding reactions while still reviewing removals.
+  Clients can check the [policy for each action](crates/teams-mcp/README.md#can-i-send-a-message).
+  [Upgrading](crates/teams-mcp/README.md#upgrading-permissions) preserves
+  grants and converts an enabled global exception to the 18 original groups.
 - Revocation ends dependent work before dispatch. Unrelated requests retain
   their deadlines. Expanding access applies to new requests.
 

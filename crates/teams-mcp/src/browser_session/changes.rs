@@ -286,8 +286,7 @@ fn skip(manager: &Manager, enabled: bool) {
     edit(
         manager,
         crate::PermissionChange {
-            skip_review: Some(enabled),
-            confirmed: enabled,
+            review_exceptions: Some(crate::ReviewGroup::from_global(enabled)),
             ..Default::default()
         },
     );
@@ -360,6 +359,71 @@ async fn message(server: &Arc<Manager>, id: &str) -> Value {
         ))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn losing_the_last_destination_clears_only_the_groups_that_lose_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Fake::default().writable(&dir).await;
+    grant(
+        &manager,
+        Some(CHAT),
+        &[Send, Forward, Upload, Schedule, React],
+        false,
+    )
+    .await;
+    grant(&manager, Some(CHANNEL), &[Send, React], false).await;
+    edit(
+        &manager,
+        input(
+            json!({"review_exceptions":["new_chat_message","reply","add_reaction","remove_reaction","forward","upload","schedule","delete"]}),
+        ),
+    );
+    let snapshot = || json!(manager.menu_permissions(Default::default()).unwrap());
+    let revoke = |id: &str| {
+        edit(
+            &manager,
+            input(json!({"revoke":{"permission":"react","conversation_id":id}})),
+        )
+    };
+    revoke(CHAT);
+    edit(&manager, input(json!({"send_chats":"none"})));
+    let menu = snapshot();
+    assert_eq!(
+        menu["review_exceptions"],
+        json!([
+            "reply",
+            "add_reaction",
+            "remove_reaction",
+            "delete",
+            "schedule"
+        ])
+    );
+    assert_eq!(
+        menu["active_review_groups"],
+        json!([
+            "new_channel_post",
+            "reply",
+            "add_reaction",
+            "remove_reaction",
+            "schedule"
+        ])
+    );
+    revoke(CHANNEL);
+    assert_eq!(
+        snapshot()["review_exceptions"],
+        json!(["reply", "delete", "schedule"])
+    );
+    edit(&manager, input(json!({"send_channels":"none"})));
+    assert_eq!(
+        snapshot()["review_exceptions"],
+        json!(["delete", "schedule"])
+    );
+    edit(
+        &manager,
+        input(json!({"revoke":{"permission":"schedule","conversation_id":CHAT}})),
+    );
+    assert_eq!(snapshot()["review_exceptions"], json!([]));
 }
 
 #[tokio::test]
@@ -1364,7 +1428,7 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
             .unwrap();
         let proposal = manager.review().unwrap().unwrap();
         skip(&manager, true);
-        assert!(manager.profile.load().unwrap().skip_review);
+        assert!(!manager.profile.load().unwrap().review_exceptions.is_empty());
         if different_user {
             fake.0.lock().unwrap().changed_user = true;
         } else {
@@ -1375,8 +1439,8 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
             Err(Failure::IdentityMismatch)
         );
         assert_eq!(manager.status()["state"], "identity_mismatch");
-        assert!(!manager.settings().skip_review);
-        assert!(!manager.profile.load().unwrap().skip_review);
+        assert!(manager.settings().review_exceptions.is_empty());
+        assert!(manager.profile.load().unwrap().review_exceptions.is_empty());
         assert!(manager.settings().grants.is_empty());
         assert!(manager.profile.load().unwrap().grants.is_empty());
         assert!(fake.sent().is_empty());
@@ -1384,7 +1448,7 @@ async fn approval_after_switching_account_or_organization_revokes_all_grants() {
 }
 
 #[tokio::test]
-async fn global_confirmation_is_revision_bound_and_grants_no_access() {
+async fn review_exceptions_are_revision_bound_and_grant_no_access() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
@@ -1404,17 +1468,12 @@ async fn global_confirmation_is_revision_bound_and_grants_no_access() {
     );
     assert_eq!(manager.settings().permissions(), (false, false, false));
     let original = manager.menu_permissions(Default::default()).unwrap();
-    let enable = |confirmed| crate::PermissionChange {
+    let enable = || crate::PermissionChange {
         revision: Some(original.revision.clone()),
-        skip_review: Some(true),
-        confirmed,
+        review_exceptions: Some([crate::ReviewGroup::NewChatMessage].into()),
         ..Default::default()
     };
-    assert!(matches!(
-        manager.menu_permissions(enable(false)),
-        Err(Failure::InvalidRequest)
-    ));
-    skip(&manager, true);
+    manager.menu_permissions(enable()).unwrap();
     assert_eq!(
         manager.submit(write("blocked", "hi")).await,
         Err(Failure::AccessDenied)
@@ -1427,7 +1486,7 @@ async fn global_confirmation_is_revision_bound_and_grants_no_access() {
         },
     );
     assert!(matches!(
-        manager.menu_permissions(enable(true)),
+        manager.menu_permissions(enable()),
         Err(Failure::VersionConflict)
     ));
     manager.shutdown().await.unwrap();
@@ -1441,7 +1500,7 @@ async fn global_confirmation_is_revision_bound_and_grants_no_access() {
             ..Default::default()
         },
     );
-    assert!(manager.settings().skip_review);
+    assert!(!manager.settings().review_exceptions.is_empty());
     edit(
         &manager,
         crate::PermissionChange {
@@ -1463,7 +1522,7 @@ async fn global_confirmation_is_revision_bound_and_grants_no_access() {
             ..Default::default()
         },
     );
-    assert!(!manager.settings().skip_review);
+    assert!(manager.settings().review_exceptions.is_empty());
 }
 
 #[tokio::test]

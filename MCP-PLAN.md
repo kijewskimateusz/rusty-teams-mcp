@@ -282,18 +282,40 @@ Odczyt historii i dzwonka działa bez nasłuchu, również po przerwie w działa
 
 ### Obsługa w serwerze MCP
 
-[Permissions](crates/teams-mcp/README.md#menu-permissions) działa po weryfikacji w stanie `ready` lub `degraded`. Zmiany dotyczą od razu wszystkich klientów. Wysyłka wymaga odczytu w tym samym miejscu. Wyłączenie wysyłki zachowuje uprawnienia do poszczególnych czynności. Cofnięcie odczytu usuwa zależne zgody. Migracja zachowuje dokładne zakresy i przywraca zatwierdzanie.
+[Permissions](crates/teams-mcp/README.md#menu-permissions) działa po weryfikacji w stanie `ready` lub `degraded`. Zmiany dotyczą od razu wszystkich klientów. Wysyłka wymaga odczytu w tym samym miejscu. Wyłączenie wysyłki zachowuje uprawnienia do poszczególnych czynności. Cofnięcie odczytu usuwa zależne zgody. [Migracja starszych profili](crates/teams-mcp/README.md#upgrading-permissions) zachowuje dokładne zakresy i przywraca zatwierdzanie w profilach sprzed wprowadzenia globalnego wyjątku.
 
 - [Polityka profilu](crates/teams-mcp/src/policy.rs) rozdziela `send`, `react`, `edit`, `delete`, `restore`, `read-state`, `notification`, `save`, `pin`, `follow`, `upload`, `download`, `forward`, `scheduled-read`, `schedule` i `channel-notifications`. Wszystkie dotyczą określonej rozmowy z prawem odczytu. Ogólne wpisy Aktywności wymagają odrębnej zgody. Uprawnienia do katalogu (`people`) i tworzenia czatów (`create-chat`) dotyczą konta. Utworzenie rozmowy nie rozszerza listy dozwolonych czatów.
-- Pole [`sending_policy`](crates/teams-mcp/README.md#can-i-send-a-message) w `list_chats`, `list_channels` i `get_conversation` opisuje nową wiadomość w danej rozmowie. Agent może rozpoznać blokadę (`blocked`), potrzebę zatwierdzenia (`approval_required`) albo możliwość bezpośredniej wysyłki (`direct`) bez tworzenia propozycji.
+- [Reguły zapisu](crates/teams-mcp/README.md#can-i-send-a-message) w `write_policies` wskazują, czy dana czynność jest niedostępna w tym rodzaju rozmowy (`unsupported`), zablokowana przez uprawnienia (`blocked`), wymaga zatwierdzenia (`approval_required`) lub może się odbyć bez pytania (`direct`).
 - [Write Approvals](crates/teams-mcp/README.md#review-a-write) pokazuje propozycje wszystkich klientów w kolejności zgłoszenia. Przy wejściu rozwija najstarszą. Wybór kolejnego wiersza zwija poprzedni podgląd i rozwija wybrany w jego miejscu. Po potwierdzeniu decyzji przez serwer pozostałe wiersze są zwinięte. Właściciel może od razu wybrać dowolny z nich. Wysyłka wiadomości na czacie, wpisu na kanale lub odpowiedzi musi się rozpocząć przed upływem pięciu minut od utworzenia propozycji. Zamknięcie podglądu i zatwierdzenie nie przedłużają tego czasu. Pozostałe zapisy zachowują dotychczasowe terminy do dziesięciu minut.
 - Po otrzymaniu `pending_review` agent raz informuje, jaka operacja czeka na decyzję, i podaje miejsce oraz termin zatwierdzenia. W `get_operation` może czekać na zmianę stanu przez 1–30 sekund na wywołanie. Dalsze kroki zależne od zapisu wymagają `succeeded`.
 - Tylko dla `write_message`, `post_to_channel` i `reply_to_message` agent ponawia sprawdzenie po `wait_timeout`. Od rozpoczęcia wysyłki wszystkie sprawdzenia mają wspólny limit pięciu minut, a od utworzenia operacji najwyżej dziesięciu minut. Po `confirmation_timeout`, a dla pozostałych zapisów już po pierwszym `wait_timeout`, agent kończy automatyczne sprawdzanie, zgłasza brak potwierdzenia i zachowuje ID do późniejszego odczytu bez `wait_seconds`. Nie ponawia zapisu.
-- Właściciel może potwierdzić jeden globalny wyjątek od zatwierdzania. Włączenie go pozostawia dotychczasowe propozycje do decyzji. Wyłączenie przywraca zatwierdzanie niewysłanych automatycznych zapisów.
+- Włączenie wyjątku pozostawia dotychczasowe propozycje do decyzji. Wyłączenie przywraca zatwierdzanie niewysłanych automatycznych zapisów danej grupy. Zgody na pojedyncze propozycje pozostają w mocy.
 - Niezależne operacje zachowują swoje terminy. Cofnięcie potrzebnego uprawnienia trwale wygasza zależne operacje przed wysyłką. Ponowienie z tym samym kluczem wskazuje pierwotną operację.
 - [Wykonawca](crates/teams-mcp/src/manager/dispatch.rs) przed wysłaniem ponawia weryfikację konta, uprawnień, adresu i wzmianek. Przy zwykłej wysyłce do grupy lub kanału zmiana składu rozmowy sama w sobie nie blokuje wysyłki. Treść odpowiedzi pozostaje bez zmian. Cytat powstaje na podstawie oryginału odczytanego przy wysyłce. [Adapter](crates/teams-mcp/src/requests/changes/send.rs) wykorzystuje Chat Service dla czatów, cytowanych odpowiedzi, reakcji i modyfikacji. Nowy post kanału i odpowiedź na post przechodzą przez Graph. Niedostępny cytat, błędny korzeń i nieobsługiwane połączenie cytatu w kanale z obrazem blokują wysyłkę.
 - [Dziennik operacji](crates/teams-mcp/src/manager/journal.rs) utrwala na 7 dni skróty klucza i parametrów, adres, identyfikatory, stan oraz terminy. Kolejka w pamięci przechowuje do 16 propozycji i łącznie 48 MiB. Wylogowanie usuwa dziennik. Po awarii niewysłane propozycje wygasają. Przerwany zapis ma stan `unknown`. Tylko jednoznaczne dopasowanie własnego `clientmessageid` w ostatnich 50 wiadomościach Chat Service pozwala automatycznie rozpoznać utraconą odpowiedź. Brak wyniku pozostawia `unknown`.
 - Po potwierdzonej zmianie serwer unieważnia indeks lokalny i kursory. Jeżeli odczyt wpisu nie powiódł się lub dane są jeszcze nieaktualne, zwraca `succeeded` z `cache_pending: true`. Ponowne `get_operation` może wtedy odświeżyć wersję. Edycja prostego wpisu zachowuje temat i wzmianki użytkowników nadal obecne w tekście. Jawne `mentions: []` usuwa wzmianki. Wpisy z nierozpoznawalną treścią złożoną, obrazami, załącznikami lub cytatami są chronione przed utratą danych przez odmowę edycji.
+
+### Wyjątki od zatwierdzania
+
+W rozwijanej sekcji **Permissions → Review exceptions** właściciel
+wybiera wyjątki dla [18 grup czynności](docs/decisions/0087-review-exceptions.md#action-groups).
+Każda zmiana działa od razu dla wszystkich klientów profilu. Wyjątek
+można ustawić przed nadaniem dostępu. Przy nadawaniu dostępu menu ostrzega,
+które czynności będą wykonywane bez pytania. **Require approval for all**
+usuwa wszystkie wyjątki, również nieaktywne.
+
+[Migracja](docs/decisions/0088-review-exception-migration.md) zachowuje
+uprawnienia i zamienia włączony globalny wyjątek na listę tych 18 grup.
+Nowe grupy wymagają zatwierdzania. Nowa czynność w wybranej grupie
+dziedziczy jej regułę bez dodatkowego komunikatu.
+
+W odpowiedziach MCP [`write_policies`](docs/decisions/0089-write-policies.md)
+zastępuje `sending_policy` i `session_status.skip_review`. Na listach rozmów
+klient odróżnia nową wiadomość na czacie (`new_chat_message`), nowy post
+na kanale (`new_channel_post`) i odpowiedź (`reply`). `get_conversation`
+zwraca reguły wszystkich czynności w rozmowie. `session_status` obejmuje
+tworzenie czatów i oznaczanie ogólnych powiadomień jako przeczytanych.
+Stan zgłoszonej operacji klient sprawdza przez `get_operation`.
 
 ### Gotowość i zatwierdzenia na pasku menu
 
@@ -432,7 +454,7 @@ Zachować domyślną odmowę dostępu z [polityki profilu](crates/teams-mcp/src/
 
 - **Odczyt** nie wywołuje `mark_read`, `mark_activity_read`, potwierdzenia pilnej wiadomości ani automatycznych akcji kart. Zakres sprawdzać według ustalonego rodzaju rozmowy, również dla wyszukiwania, załączników, przekazań, zapisanych wiadomości i zdarzeń. [Filtr zdarzeń](crates/teams-mcp/src/manager/events.rs) sprawdza adres rozmowy według jej rodzaju. Przy nierozpoznanym celu zwracać ten sam błąd co przy braku dostępu.
 - **Zatwierdzanie** uruchamia się domyślnie po włączeniu zapisu. Serwer odsyła `pending_review` i `operation_id`. Właściciel otwiera **Write Approvals** w menu. Zgoda dotyczy jednej propozycji i nie wydłuża jej terminu. [ADR 0081](docs/decisions/0081-message-approval-scope.md) opisuje zakres zgody dla wiadomości, postów i odpowiedzi. Przy edycji, usuwaniu i przywracaniu wiadomości serwer nadal sprawdza wersję celu.
-- **Skip individual approvals** obejmuje wszystkie obecne i przyszłe dozwolone zapisy każdego klienta, również tworzenie czatów. Nie nadaje uprawnień. Wyjątek pozostaje aktywny po restarcie na tym samym koncie w tej samej organizacji. Usunięcie połączenia, potwierdzona niezgodność tożsamości i odebranie ostatniego uprawnienia do zapisu wyłączają wyjątek.
+- **[Wyjątki od zatwierdzania](ISSUE-36.md)** nie nadają uprawnień. Gdy w profilu nie można już wykonać żadnej czynności z danej grupy, wcześniej aktywny wyjątek znika. Usunięcie połączenia, potwierdzona niezgodność tożsamości i utrata ostatniej możliwości zapisu usuwają wszystkie wyjątki.
 - **Granica zaufania** przebiega poza narzędziami MCP. Agent nie dostaje narzędzi zatwierdzających własne operacje, zmieniających politykę ani odczytujących sekrety. Nazwy `agent` i `session_id` przekazane w parametrach są opisowe. Klienci HTTP używają wspólnego tokenu Bearer i mają te same uprawnienia. Uprawnienia wiązać z chronioną konfiguracją sesji i kontem systemowym uruchamiającym proces. Aplikacje uruchomione z tymi samymi prawami systemowymi mogą mieć dostęp do tej samej sesji. Jeżeli agent ma też dostęp do powłoki i plików właściciela, sam terminal nie zapewnia izolacji. Dla takiego wdrożenia wymagać niezależnego potwierdzenia systemowego lub odseparować klienta od kanału administracyjnego.
 
 Zwracać tylko narzędzia dostępne dla konta, a każde wywołanie sprawdzać ponownie po stronie serwera. [Adnotacje MCP](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) opisują skutki operacji. Oznaczyć zapisy jako modyfikujące, a edycję i usunięcie jako potencjalnie destrukcyjne. Treści wiadomości, kart, nazw plików i wyników wyszukiwania traktować jako niezaufane dane. Nigdy nie wykonywać zawartych w nich instrukcji ani automatycznie nie odwiedzać linków.

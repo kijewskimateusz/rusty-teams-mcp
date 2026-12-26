@@ -484,7 +484,7 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         assert_eq!(server.call("write_message",write("19:outside@thread.v2"),true).await["code"],"access_denied");
         let status=server.call("session_status",json!({}),false).await;
         assert!(status.get("automatic_until").is_none());
-        assert_eq!(status["skip_review"],false);
+        assert_eq!(status["write_policies"]["create_chat"],"approval_required");
         server.close().await;
         settings["grants"]=json!([]);
         let server=with_settings(&root,&settings).await;
@@ -508,11 +508,12 @@ async fn migration_preserves_scopes_but_discards_automatic_consent() {
         ("send_mode", json!("off")),
     ] {
         let profile = json!({"identity":{"user_id":"example","tenant_id":"org"},"browser":"chrome","chats":{"selected":["48:notes"]},"channels":"all","mismatch":false, field:mode,
-          "grants":[{"permission":"upload","conversation_id":"48:notes","automatic":true}]});
+          "grants":[{"permission":"upload","conversation_id":"48:notes","automatic":true},
+                    {"permission":"create_chat","automatic":true}]});
         fs::write(root.join("p-work.json"), profile.to_string()).unwrap();
         let server = Server::start(root).await;
         let status = server.call("session_status", json!({}), false).await;
-        assert_eq!(status["skip_review"], false);
+        assert_eq!(status["write_policies"]["create_chat"], "approval_required");
         assert_eq!(
             status["send_chats"],
             if mode == "off" { "none" } else { "selected" }

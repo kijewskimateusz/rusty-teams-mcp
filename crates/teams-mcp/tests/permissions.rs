@@ -26,6 +26,28 @@ async fn picker(root: &Path, edits: Value) -> Output {
 }
 
 #[tokio::test]
+async fn conflicting_review_settings_cannot_enable_automatic_writes_on_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    Helper::start(&root).await.close().await;
+    for choices in [
+        r#""skip_review":false,"skip_review":true"#,
+        r#""review_exceptions":[],"review_exceptions":["new_chat_message"]"#,
+        r#""skip_review":true,"review_exceptions":[]"#,
+        r#""review_exceptions":["unknown_action"]"#,
+        r#""review_exceptions":true"#,
+    ] {
+        let data = format!(
+            r#"{{"browser":"chrome","identity":{{"user_id":"example","tenant_id":"org"}},"chats":"all","send_chats":"all","send_channels":"none","mismatch":false,{choices}}}"#
+        );
+        fs::write(root.join("p-work.json"), data).unwrap();
+        let output = cli(&root).arg("menu-status").output().await.unwrap();
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["server"], "unavailable", "{choices}");
+    }
+}
+
+#[tokio::test]
 async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() {
     let dir = tempfile::tempdir().unwrap();
     let root = &dir.path().join("data");
@@ -43,6 +65,7 @@ async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() 
             json!({}),
             json!({"revision":"old","chats":"none"}),
             json!({"skip_review":true,"confirmed":true}),
+            json!({"revision":"old","review_exceptions":["reply"]}),
             json!({"minutes":1}),
         ] {
             let denied = picker(root, request).await;

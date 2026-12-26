@@ -1,10 +1,15 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
-superseded-by:
+superseded-by: 0087-review-exceptions.md
 ---
 
 # ADR 0052 — Bind forwards and file transfers to reviewed destinations
+
+[ADR 0087](0087-review-exceptions.md#changes-during-a-request) narrows
+invalidation to work that loses required access. Removing a review
+exception returns affected automatic transfers to review before dispatch.
+Source, destination, recipient and file checks still apply.
 
 ## Context
 

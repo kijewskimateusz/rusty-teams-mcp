@@ -18,7 +18,7 @@ pub use error::Failure;
 
 use manager::Manager;
 pub use manager::permissions::{PermissionChange, PermissionSnapshot, permissions};
-pub use policy::{Access, Permission};
+pub use policy::{Access, Permission, ReviewGroup};
 use profile::Profile;
 pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, validate_access};
 

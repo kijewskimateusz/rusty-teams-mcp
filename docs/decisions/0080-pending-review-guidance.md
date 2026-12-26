@@ -6,6 +6,10 @@ superseded-by:
 
 # ADR 0080 — Tell assistants where to review any pending Teams change
 
+[ADR 0089](0089-write-policies.md) adds guidance for checking each
+action before submission. The review instructions for an existing
+operation still depend on its actual state.
+
 ## Context
 
 A chat message and a reaction can wait in the same review queue.

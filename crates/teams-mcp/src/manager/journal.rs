@@ -294,12 +294,12 @@ impl Queue {
         self.changes.send_replace(());
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
-            if job.record.scope.authorize(settings).is_err() {
+            let Ok(automatic) = job.record.scope.authorize(settings) else {
                 job.record.state = State::Expired;
                 changes.push(job.record.clone());
                 return false;
-            }
-            if job.automatic && !settings.skip_review {
+            };
+            if job.automatic && !automatic {
                 job.automatic = false;
                 job.record.state = State::PendingReview;
                 changes.push(job.record.clone());
@@ -557,12 +557,24 @@ mod tests {
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
         queue.decide(&manual.operation_id, &proof, true).unwrap();
-        settings.skip_review = true;
+        settings
+            .review_exceptions
+            .insert(crate::policy::ReviewGroup::NewChatMessage);
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
         assert_eq!(auto.state, State::Queued);
         for enabled in [false, true] {
-            settings.skip_review = enabled;
+            // Removing only new messages must restore review even with replies still automatic.
+            settings.review_exceptions.insert(crate::ReviewGroup::Reply);
+            if enabled {
+                settings
+                    .review_exceptions
+                    .insert(crate::ReviewGroup::NewChatMessage);
+            } else {
+                settings
+                    .review_exceptions
+                    .remove(&crate::ReviewGroup::NewChatMessage);
+            }
             queue.restrict(&settings);
             for (record, state) in [
                 (&manual, State::Queued),
@@ -635,7 +647,9 @@ mod tests {
     #[test]
     fn deadline_is_checked_on_use_for_automatic_and_manual_writes() {
         let (_temp, _profile, mut settings, mut queue) = fixture();
-        settings.skip_review = true;
+        settings
+            .review_exceptions
+            .insert(crate::policy::ReviewGroup::NewChatMessage);
         let automatic = reserve(&mut queue, &settings, "auto");
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
@@ -643,7 +657,7 @@ mod tests {
             automatic.created_at + Duration::minutes(5)
         );
         let past = Utc::now() - Duration::seconds(1);
-        settings.skip_review = false;
+        settings.review_exceptions.clear();
         queue
             .pending
             .get_mut(&automatic.operation_id)

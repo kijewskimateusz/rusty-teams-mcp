@@ -3,10 +3,11 @@
 use super::{Local, Manager, Phase};
 use crate::Access;
 use crate::error::{Failure, Result};
-use crate::policy::Grant;
+use crate::policy::{Grant, ReviewGroup};
 use crate::profile::{ActivityAccess, OwnerCommand, Profile, Settings, validate_access};
 use crate::requests::Read;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
 use tokio_util::sync::CancellationToken;
 
@@ -22,9 +23,7 @@ pub struct PermissionChange {
     pub saved: Option<bool>,
     pub grant: Option<Grant>,
     pub revoke: Option<Grant>,
-    pub skip_review: Option<bool>,
-    #[serde(default)]
-    pub confirmed: bool,
+    pub review_exceptions: Option<BTreeSet<ReviewGroup>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,7 +37,8 @@ pub struct PermissionSnapshot {
     activity: ActivityAccess,
     saved: bool,
     grants: Vec<Grant>,
-    skip_review: bool,
+    review_exceptions: BTreeSet<ReviewGroup>,
+    active_review_groups: BTreeSet<ReviewGroup>,
 }
 
 pub(super) type RequestAccess = Arc<Mutex<Settings>>;
@@ -97,7 +97,8 @@ impl Local {
             activity: s.activity,
             saved: s.saved,
             grants: s.grants.clone(),
-            skip_review: s.skip_review,
+            review_exceptions: s.review_exceptions.clone(),
+            active_review_groups: s.active_review_groups(),
         }
     }
 
@@ -157,13 +158,13 @@ impl Manager {
             change.saved.is_some(),
             change.grant.is_some(),
             change.revoke.is_some(),
-            change.skip_review.is_some(),
+            change.review_exceptions.is_some(),
         ];
         let count = fields.into_iter().filter(|v| *v).count();
-        if count == 0 && !change.confirmed {
+        if count == 0 {
             return Ok(local.snapshot());
         }
-        if count != 1 || change.confirmed != (change.skip_review == Some(true)) {
+        if count != 1 {
             return Err(Failure::InvalidRequest);
         }
         if change.revision.as_deref() != Some(&local.revision()) {
@@ -198,12 +199,10 @@ impl Manager {
         if let Some(grant) = change.revoke {
             next.grants.retain(|g| g != &grant);
         }
-        if let Some(skip) = change.skip_review {
-            next.skip_review = skip;
+        if let Some(groups) = change.review_exceptions {
+            next.review_exceptions = groups;
         }
-        if local.settings.can_write() && !next.can_write() {
-            next.skip_review = false;
-        }
+        next.reset_revoked_exceptions(&local.settings);
         local.apply_settings(next, &self.profile)?;
         self.announce(&local.settings);
         Ok(local.snapshot())

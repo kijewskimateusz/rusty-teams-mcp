@@ -55,7 +55,7 @@ pub struct Settings {
     pub grants: Vec<crate::policy::Grant>,
     pub send_chats: Access,
     pub send_channels: Access,
-    pub skip_review: bool,
+    pub review_exceptions: std::collections::BTreeSet<crate::policy::ReviewGroup>,
     pub mismatch: bool,
 }
 
@@ -90,13 +90,44 @@ pub enum OwnerCommand {
     Logout,
 }
 
+// A generic JSON object keeps only the last occurrence of a key. Reject
+// conflicting fields before interpreting any generation of the owner settings.
+struct SettingsFields;
+
+impl<'de> serde::de::Visitor<'de> for SettingsFields {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a profile with unique settings")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(
+        self,
+        mut map: M,
+    ) -> std::result::Result<Self::Value, M::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some((key, value)) = map.next_entry()? {
+            if fields.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate profile setting"));
+            }
+        }
+        Ok(serde_json::Value::Object(fields))
+    }
+}
+
 impl Settings {
     // Pre-menu profiles mix exact send grants and a shared sending mode.
     // The presence of the new required fields distinguishes a migrated profile.
     fn decode(bytes: &[u8]) -> Result<Self> {
         use serde_json::{Value, json};
         let bad = |_| Failure::ProfileUnavailable;
-        let mut data: Value = serde_json::from_slice(bytes).map_err(bad)?;
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let mut data =
+            serde::Deserializer::deserialize_map(&mut decoder, SettingsFields).map_err(bad)?;
+        decoder.end().map_err(bad)?;
+        if data.get("review_exceptions").is_some() {
+            return serde_json::from_value(data).map_err(bad);
+        }
         if data.get("skip_review").is_none() {
             let fields = data.as_object_mut().ok_or(Failure::ProfileUnavailable)?;
             if fields.contains_key("send_chats") || fields.contains_key("send_channels") {
@@ -145,8 +176,17 @@ impl Settings {
                 };
                 fields.insert(format!("send_{name}"), access);
             }
-            fields.insert("skip_review".into(), json!(false));
         }
+        let fields = data.as_object_mut().ok_or(Failure::ProfileUnavailable)?;
+        let enabled = match fields.remove("skip_review") {
+            Some(Value::Bool(value)) => value,
+            None => false,
+            _ => return Err(Failure::ProfileUnavailable),
+        };
+        fields.insert(
+            "review_exceptions".into(),
+            json!(crate::policy::ReviewGroup::from_global(enabled)),
+        );
         serde_json::from_value(data).map_err(bad)
     }
 

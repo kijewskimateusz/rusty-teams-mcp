@@ -1,6 +1,7 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
+superseded-by: 0087-review-exceptions.md
 ---
 
 # ADR 0074 — Distinguish sending policy from the outcome of a message
@@ -8,6 +9,14 @@ date: 2026-12-24
 [ADR 0080](0080-pending-review-guidance.md) extends the pending review
 instructions to every write. The sending policy and the explanation of
 a blocked send still apply only to chat messages, channel posts and replies.
+
+[ADR 0087](0087-review-exceptions.md) supersedes the assumption that one
+policy covers both new messages and replies in a conversation.
+[ADR 0089](0089-write-policies.md) replaces `sending_policy` with
+`write_policies` and adds `unsupported` for inapplicable actions. The
+three outcomes for supported sends, current access checks and distinction
+between a new request and an existing operation still apply. The
+explanation of blocked ordinary sends remains specific to those sends.
 
 ## Context
 

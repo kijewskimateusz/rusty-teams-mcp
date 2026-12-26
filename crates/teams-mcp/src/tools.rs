@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{CallError, CallReason, CallResult, Failure};
 use crate::manager::{Manager, WaitForEvent};
 use crate::operations as ops;
-use crate::policy::Permission;
+use crate::policy::{Permission, PolicyView, WritePolicy};
 use crate::requests::{Conversation, Filter, History, Item, List, Read, Search};
 use crate::requests::{
     Download, Notification, NotificationSettings, Notifications, PinList, ReceiptRequest,
@@ -94,7 +94,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Read local session state, access and the time of the last verification. Does not launch a browser or contact Microsoft."
+        description = "Read local session state, access, last verification and write_policies for create_chat and general mark_notification_read. Does not launch a browser or contact Microsoft."
     )]
     async fn session_status(&self) -> CallToolResult {
         CallToolResult::structured(self.manager.status())
@@ -146,7 +146,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "List permitted chats with sending_policy (blocked, approval_required or direct). Repeat filters with next_cursor even on an empty partial page."
+        description = "List permitted chats with write_policies for new_chat_message and reply. Repeat filters with next_cursor even on an empty partial page."
     )]
     async fn list_chats(
         &self,
@@ -170,7 +170,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "List permitted channels with team IDs and sending_policy (blocked, approval_required or direct). Optionally filter by team_id."
+        description = "List permitted channels with team IDs and write_policies for new_channel_post and reply. Optionally filter by team_id."
     )]
     async fn list_channels(
         &self,
@@ -182,7 +182,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Get a chat or channel by exact ID. Check sending_policy (blocked, approval_required or direct) without proposing a message. Request members explicitly with include_members. For a channel, use check_self_only alone to check sole membership without listing people."
+        description = "Get a chat or channel by exact ID. Check write_policies (unsupported, blocked, approval_required or direct) for each action without proposing a write. Request members explicitly with include_members. For a channel, use check_self_only alone to check sole membership without listing people."
     )]
     async fn get_conversation(
         &self,
@@ -885,28 +885,7 @@ impl LiveTools {
 }
 
 fn permission(name: &str) -> Option<Permission> {
-    match name {
-        "forward_messages" => Some(Permission::Forward),
-        "schedule_message" | "update_scheduled" | "cancel_scheduled" => Some(Permission::Schedule),
-        "set_channel_notifications" => Some(Permission::ChannelNotifications),
-        "upload_file" => Some(Permission::Upload),
-        "write_message" => Some(Permission::Send),
-        "post_to_channel" => Some(Permission::Send),
-        "reply_to_message" => Some(Permission::Send),
-        "add_reaction" => Some(Permission::React),
-        "remove_reaction" => Some(Permission::React),
-        "create_chat" => Some(Permission::CreateChat),
-        "edit_message" => Some(Permission::Edit),
-        "delete_message" => Some(Permission::Delete),
-        "restore_message" => Some(Permission::Restore),
-        "save_message" | "unsave_message" => Some(Permission::Save),
-        "pin_message" | "unpin_message" => Some(Permission::Pin),
-        "follow_thread" | "unfollow_thread" => Some(Permission::Follow),
-        "mark_read" => Some(Permission::ReadState),
-        "mark_unread" => Some(Permission::ReadState),
-        "mark_notification_read" => Some(Permission::Notification),
-        _ => None,
-    }
+    crate::policy::Action::from_tool(name, false).map(|action| action.permission())
 }
 
 pub(crate) fn advertised(settings: &crate::profile::Settings) -> Vec<String> {
@@ -978,9 +957,10 @@ impl ServerHandler for LiveTools {
                 concat!(
                     "Use session_status for local Teams Web grants. Tool errors include code and session_lost for that call. ",
                     "Write only when explicitly requested. A write_not_started error means this call registered no operation. ",
-                    "Keep each idempotency_key stable. For permission questions, read sending_policy with get_conversation or the chat or channel list. Never test with a write. ",
+                    "Keep each idempotency_key stable. For permission questions read write_policies in get_conversation, or session_status for chat creation and general alerts. Never test with a write. ",
+                    "Lists show new_chat_message or new_channel_post and reply. Use reply for reply_to_message and write_message with reply_to_message_id. Other actions use their tool names. ",
                     "For an explicit message request, submit once without an extra lookup or chat confirmation. The approval_required policy allows submission for review. The direct policy allows immediate sending. Settings can change, so never promise individual review. ",
-                    "For blocked or sending_not_allowed, explain that this attempt has no approval request. Point to Send under Permissions → Chats or Channels. Never bypass a block. ",
+                    "Unsupported actions do not apply here. Blocked actions lack local access. For sending_not_allowed explain that this attempt created no proposal and point to Send under Permissions → Chats or Channels. Never bypass a block. ",
                     "For any pending_review write, tell the user once which action awaits approval, that it has not taken effect, and give review_location and review_before in local time. ",
                     "Wait with get_operation on that operation_id using wait_seconds of 30. Continue dependent work only after succeeded. Explain rejection, expiry or failure and stop. ",
                     "The owner signs in through the macOS menu. Never request credentials in chat. ",
@@ -1074,11 +1054,15 @@ fn notification_schema() -> Value {
     })
 }
 
-fn sending_policy_schema() -> Value {
+fn write_policies_schema(view: PolicyView) -> Value {
     use rmcp::schemars::JsonSchema;
-    json!(crate::policy::SendingPolicy::json_schema(
-        &mut Default::default()
-    ))
+    let outcome = json!(WritePolicy::json_schema(&mut Default::default()));
+    let keys: Vec<_> = view.actions().map(|action| action.0).collect();
+    let properties: Value = keys
+        .iter()
+        .map(|key| (key.to_string(), outcome.clone()))
+        .collect();
+    json!({"type":"object","required":keys,"properties":properties,"additionalProperties":false})
 }
 
 fn result_schema(name: &str) -> Value {
@@ -1120,12 +1104,12 @@ fn result_schema(name: &str) -> Value {
                 "partial":{"type":"boolean"}}});
     }
     if name == "session_status" {
-        return json!({"type":"object","required":["state","chat_access","channel_access","activity_access","saved_access","listening","write","last_verified_at","last_error","send_chats","send_channels","skip_review","sign_in"],
+        return json!({"type":"object","required":["state","chat_access","channel_access","activity_access","saved_access","listening","write","last_verified_at","last_error","send_chats","send_channels","write_policies","sign_in"],
             "properties":{"state":{"enum":["unverified","login_required","authenticating","ready","degraded","offline","identity_unverified","identity_mismatch"]},
                 "sign_in":{"type":"string"},"last_error":{"type":["string","null"]},
                 "last_verified_at":{"type":["string","null"],"format":"date-time"},
                 "saved_access":{"type":"boolean"},"activity_access":{"enum":["none","scoped","including_general"]},"chat_access":{"enum":["none","selected","all"]},"channel_access":{"enum":["none","selected","all"]},
-                "listening":{"type":"boolean"},"write":{"type":"boolean"},"skip_review":{"type":"boolean"},
+                "listening":{"type":"boolean"},"write":{"type":"boolean"},"write_policies":write_policies_schema(PolicyView::Session),
                 "send_chats":{"enum":["none","selected","all"]},"send_channels":{"enum":["none","selected","all"]},"grants":{"type":"array","items":{"type":"object"}}}});
     }
     let mut schema = json!({
@@ -1156,7 +1140,12 @@ fn result_schema(name: &str) -> Value {
     };
     if !field.is_empty() {
         let items = if matches!(name, "list_chats" | "list_channels") {
-            json!({"type":"object","required":["sending_policy"],"properties":{"sending_policy":sending_policy_schema()}})
+            let view = if name == "list_chats" {
+                PolicyView::Chats
+            } else {
+                PolicyView::Channels
+            };
+            json!({"type":"object","required":["write_policies"],"properties":{"write_policies":write_policies_schema(view)}})
         } else if name == "list_notifications" {
             notification_schema()
         } else if name == "list_scheduled" {
@@ -1248,7 +1237,10 @@ fn result_schema(name: &str) -> Value {
             require("tenant_id", json!({"type":"string"}));
         }
         "get_conversation" => {
-            require("sending_policy", sending_policy_schema());
+            require(
+                "write_policies",
+                write_policies_schema(PolicyView::Conversation),
+            );
             require("id", json!({"type":"string"}));
             require("kind", json!({"type":"string"}));
             schema["properties"]["self_only"] = json!({"type":"boolean","description":"Whether the signed-in user is the sole verified member of this standard or private channel."});

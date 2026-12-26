@@ -173,11 +173,18 @@ checks the outcome.
 
 <img src="macos/Tests/review-demo.png" alt="Write Approvals with a reply expanded between a group message and a channel post" width="336">
 
-Confirm **Skip individual approvals** only if you intend every client to make all
-current and future permitted changes without asking. This includes actions
-such as creating chats. The switch grants no access. Switching to HTTP
-preserves this setting for all clients. Check **Permissions** before
-reconnecting, especially when [upgrading an older profile](crates/teams-mcp/README.md#upgrading-permissions).
+By default, every write needs your approval. In **Permissions → Review
+exceptions**, select the actions that can proceed without asking. For
+example, turn on **Add reactions** and leave **Remove reactions** off.
+Each choice applies immediately to every client wherever you grant access.
+Select **Require approval for all** to clear every exception.
+
+<img src="macos/Tests/permissions-demo.png" alt="Review exceptions with automatic reaction additions and two inactive choices" width="336">
+
+If **Skip individual approvals** was on, [upgrading](crates/teams-mcp/README.md#upgrading-permissions)
+selects all 18 original groups. Check the list before reconnecting clients.
+Integrations that read `sending_policy` or `skip_review` must switch to
+[`write_policies`](crates/teams-mcp/README.md#can-i-send-a-message).
 
 ### Privacy and sign-out
 

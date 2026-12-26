@@ -208,7 +208,9 @@ def run(binary, home, collections=False):
                     and status["activity_access"] == "none"
                     and status["saved_access"] == collections
                     and not status["grants"] and not status["write"]
-                    and not status["skip_review"], "Unexpected settings")
+                    and status["write_policies"] == {
+                        "create_chat": "blocked", "mark_notification_read": "blocked"
+                    }, "Unexpected settings")
             if collections:
                 check_collections(client)
             else:
