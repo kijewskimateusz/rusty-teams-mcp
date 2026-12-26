@@ -61,6 +61,12 @@ failed attempt shows the port you tried. Closing the panel discards any
 further edits you haven't tried. Only a successful start saves the new
 port. Update the URL in each client. The token stays the same.
 
+**Cancel Start** immediately restores the saved port and URL in **Client
+Setup**, even if saving the startup preference fails. If you have no saved
+port, the menu uses the installation default. If settings are unreadable,
+the menu waits until it can read them. **Copy URL** always uses the valid
+port shown in the field, even while the server is stopped.
+
 **Changing the token.** Confirm **Regenerate…** to replace the token,
 disconnect clients and expire unsent work. Reconnect with the new token.
 If HTTP settings are damaged, stop the server, verify Teams and confirm

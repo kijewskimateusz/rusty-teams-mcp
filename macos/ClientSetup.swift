@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum Installation {
@@ -21,13 +22,23 @@ final class ClientSetup: ObservableObject {
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
     private var interruptedPortEdit: String?
+    private var portEditSubscription: AnyCancellable?
+
+    private static func portText(for status: SessionStatus, attemptedPort: UInt16? = nil) -> String {
+        guard status.httpSettingsInvalid != true else { return "" }
+        return String(attemptedPort ?? status.httpPort ?? Installation.port)
+    }
 
     init(status: SessionStatus = .unavailable) {
-        portText = String(status.httpPort ?? Installation.port)
+        portText = Self.portText(for: status)
     }
 
     init(model: MenuModel) {
-        portText = String(model.attemptedPort ?? model.current.httpPort ?? Installation.port)
+        portText = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        portEditSubscription = model.portEditDiscarded.sink { [weak self] status in
+            self?.interruptedPortEdit = nil
+            self?.portText = Self.portText(for: status)
+        }
     }
 
     var port: UInt16? {
@@ -50,33 +61,27 @@ final class ClientSetup: ObservableObject {
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
         let attemptedPort = model?.attemptedPort
-        // A timeout or unexpected exit offers Retry even without a previous port attempt.
-        let pendingStart = model?.startup != nil || attemptedPort != nil
         let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
-        // A confirmed reset discards the edit even if the next status read fails.
-        if previous.httpSettingsInvalid == true && !pendingStart { interruptedPortEdit = nil }
         guard status.canEdit, status.httpSettingsInvalid != true else {
-            // Hide credentials without losing an edit while the helper or Teams recovers.
-            if status.server != .unavailable && !pendingStart {
-                interruptedPortEdit = nil
-            } else if previous.server == .inactive, setupWasAvailable,
-                      portText != String(attemptedPort ?? previous.httpPort ?? Installation.port) {
+            // Settings and Teams verification can recover in separate status updates.
+            if previous.server == .inactive, setupWasAvailable,
+               portText != Self.portText(for: previous, attemptedPort: attemptedPort) {
                 interruptedPortEdit = portText
             }
             isExpanded = false
-            portText = String(status.httpPort ?? Installation.port)
+            portText = Self.portText(for: status)
             return
         }
         defer { interruptedPortEdit = nil }
         if status.server == .inactive && !setupWasAvailable {
             // A reopened panel only knows the last failed attempt from the model.
-            portText = interruptedPortEdit ?? String(attemptedPort ?? status.httpPort ?? Installation.port)
+            portText = interruptedPortEdit ?? Self.portText(for: status, attemptedPort: attemptedPort)
             return
         }
         // Copying a token can create settings with the default port. Keep a
         // typed port through that change and any unsuccessful start.
         if let port = status.httpPort,
-           status.server == .active || portText == String(previous.httpPort ?? Installation.port) {
+           status.server == .active || portText == Self.portText(for: previous) {
             portText = String(port)
         }
     }
