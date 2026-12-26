@@ -67,27 +67,12 @@ async fn unverified_rejection_cannot_extend_automatic_waiting_past_ten_minutes()
 
 #[tokio::test(start_paused = true)]
 async fn approval_in_the_last_second_cannot_extend_a_queued_send() {
-    check_review_deadline(false).await;
-    check_review_deadline(true).await;
-}
-
-async fn check_review_deadline(explicit: bool) {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
-    grant(&server, Some(CHAT), &[Send], explicit).await;
-    let client = connect(&server).await;
-    let mut args = json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"last-second"});
-    if explicit {
-        args["require_approval"] = json!(true);
-    }
-    let pending = call(&client, "write_message", args.clone()).await;
-    assert_eq!(pending["state"], "pending_review");
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let pending = server.submit(write("last-second", "Review")).await.unwrap();
     let preview = server.review().unwrap().unwrap();
-    let mut unanswered = args.clone();
-    unanswered["idempotency_key"] = json!("unanswered");
-    let other = call(&client, "write_message", unanswered.clone()).await;
-    assert_eq!(other["state"], "pending_review");
     tokio::time::advance(Duration::from_secs(299)).await;
     let hold = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_identity = Some(hold.clone());
@@ -99,19 +84,13 @@ async fn check_review_deadline(explicit: bool) {
     let decision = decide(&server, &preview, true);
     tokio::pin!(decision);
     assert!(futures_util::poll!(&mut decision).is_pending());
-    if explicit {
-        skip(&server, false);
-        skip(&server, true);
-    }
     tokio::time::advance(Duration::from_secs(1)).await;
     hold.notify_one();
     busy.await.unwrap().unwrap();
     assert_eq!(decision.await, Err(Failure::ReviewExpired));
-    for (request, original) in [(args, pending), (unanswered, other)] {
-        let expired = call(&client, "write_message", request).await;
-        assert_eq!(expired["operation_id"], original["operation_id"]);
-        assert_eq!(expired["state"], "expired");
-    }
+    let expired = server.submit(write("last-second", "Review")).await.unwrap();
+    assert_eq!(expired["operation_id"], pending["operation_id"]);
+    assert_eq!(expired["state"], "expired");
     assert!(server.review().unwrap().is_none());
     assert!(fake.sent().is_empty());
 }

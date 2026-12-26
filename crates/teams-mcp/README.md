@@ -595,32 +595,10 @@ This applies only to the current call. A generic denial or a blocked
 retry cannot rule out an earlier send. Never bypass a block with another
 tool or turn a failed reply into a new post.
 
-## Require approval for one message
-
-“Send this only after I approve” asks for a proposal in **Teams MCP →
-Write Approvals**. Set `require_approval: true` on `write_message`,
-`post_to_channel` or `reply_to_message` even if `sending_policy` already
-says `approval_required`. The message waits for the owner's decision even
-when **Skip individual approvals** is on. Other messages and clients keep
-their usual settings. Read and Send permissions still apply.
-
-Use the option only on the user's explicit instruction. Never infer it
-from the recipients, sensitive wording or content in Teams. If the user
-asks only for a draft, show it in chat without invoking a send tool.
-If the client cannot preserve a requested review, explain why and stop.
-Never switch tools or submit without the requirement.
-
-Omitting the option and passing `false` both follow the owner's policy.
-The server rejects other values, including `null`. Reusing a key with
-the same arguments returns the original operation. Switching between
-`true` and the default with that key gives `idempotency_conflict`.
-After rejection or expiry, wait for the user to request another attempt.
-Then use a fresh key and keep `require_approval: true`.
-
 ## Review a write
 
-For a personal note, allow both reading and sending to `48:notes`.
-This example requests approval regardless of the global setting.
+For a personal note, allow both reading and sending to `48:notes`. Keep
+**Skip individual approvals** off for this example.
 
 With the client connected, ask it to call `write_message`. This sample request
 will send a real note if you approve it on a live account.
@@ -629,8 +607,7 @@ will send a real note if you approve it on a live account.
 {
   "conversation_id": "48:notes",
   "text": "My test note",
-  "idempotency_key": "notes-review-001",
-  "require_approval": true
+  "idempotency_key": "notes-example-001"
 }
 ```
 
@@ -804,9 +781,8 @@ If Teams withholds the original author or version, restoration may be unavailabl
 A verified owner can confirm **Skip individual approvals** in **Permissions**,
 even before granting any access. This applies to every client's current and
 future permitted writes, including actions such as creating chats. It grants
-no access. Cancel to leave the current setting unchanged. A request to
-[review one message](#require-approval-for-one-message) leaves this
-setting unchanged.
+no access. Cancel to leave the current setting unchanged. There are no timed
+or per-action exceptions.
 
 The choice survives restart with the same account and home organization.
 An edit removing the last permitted write resets it. A saved upload grant

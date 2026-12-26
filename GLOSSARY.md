@@ -17,7 +17,7 @@ same terms apply in the macOS menu and the MCP tools.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
 - **Sending scope** — The readable chats and channels where clients may publish. Forwarding, posting files and creating or updating scheduled messages each need an additional grant at the destination.
-- **Sending policy** — The **owner**'s default rule for a new chat message, channel post or reply in a readable **conversation**. Sending is blocked, requires individual **approval** or can proceed without it under the **global review exception**.
+- **Sending policy** — The **owner**'s current rule for a new chat message, channel post or reply in a readable **conversation**. Sending is blocked, requires individual **approval** or can proceed without it under the **global review exception**.
 - **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
 - **Server startup preference** — The **owner**'s saved choice to start the server after Teams verification on each app launch or to leave it stopped. The preference can be on while the server is still waiting for a **verified session**.
 - **HTTP settings** — The local port, client token and **server startup preference** for one installation. The **owner** can reset them while keeping the **Teams session**, **grants** and **operation journal**.
@@ -44,10 +44,9 @@ same terms apply in the macOS menu and the MCP tools.
 - **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview or ending the requesting client's **MCP session** leaves the **proposal** and its **review deadline** unchanged.
 - **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
-- **Explicit request for review** — The user's instruction to require the **owner**'s **approval** for one chat message, channel post or reply even when the **global review exception** is on. The request leaves the **sending policy** and **grants** unchanged.
 - **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.
 - **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.
-- **Global review exception** — The verified **owner**'s choice to let all clients skip individual approval by default for current and future permitted writes. It grants no access and leaves an **explicit request for review** in force.
+- **Global review exception** — The verified owner's confirmed choice to skip individual approvals across clients for all current and future permitted writes. This choice grants no access.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.
 - **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.

@@ -362,8 +362,7 @@ impl Queue {
             return Err(Failure::QueueFull);
         }
         let scope = action.scope();
-        scope.authorize(settings)?;
-        let automatic = action.can_skip_review(settings);
+        let automatic = scope.authorize(settings)?;
         let now = self.now();
         let mut deadline = now
             + if scope.permission == Permission::Send {
