@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum Installation {
@@ -21,13 +22,25 @@ final class ClientSetup: ObservableObject {
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
     private var interruptedPortEdit: String?
+    private var startCancellation: AnyCancellable?
+
+    private static func portText(for status: SessionStatus, attemptedPort: UInt16? = nil) -> String {
+        guard status.httpSettingsInvalid != true else { return "" }
+        return String(attemptedPort ?? status.httpPort ?? Installation.port)
+    }
 
     init(status: SessionStatus = .unavailable) {
-        portText = String(status.httpPort ?? Installation.port)
+        portText = Self.portText(for: status)
     }
 
     init(model: MenuModel) {
-        portText = String(model.attemptedPort ?? model.current.httpPort ?? Installation.port)
+        portText = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        // Cancelling can leave the status unchanged. Reset before the save can race a new edit.
+        startCancellation = model.$cancellingStart.sink { [weak self, weak model] cancelling in
+            guard cancelling, let model else { return }
+            self?.interruptedPortEdit = nil
+            self?.portText = Self.portText(for: model.current)
+        }
     }
 
     var port: UInt16? {
@@ -64,7 +77,7 @@ final class ClientSetup: ObservableObject {
                 interruptedPortEdit = portText
             }
             isExpanded = false
-            portText = String(status.httpPort ?? Installation.port)
+            portText = Self.portText(for: status)
             return
         }
         defer { interruptedPortEdit = nil }
