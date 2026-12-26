@@ -31,6 +31,36 @@ extension MessagePreview.Request.Tool {
     }
 }
 
+private struct FeedbackField: View {
+    @Binding var text: String
+    let confirm: String
+    let submit: (Bool) -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            TextField("Feedback for assistant (optional)", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onAppear { focused = true }
+                // A text-field submission lets the input method finish composing first.
+                .onSubmit {
+                    let event = NSApp.currentEvent
+                    submit(event?.type == .keyDown && event?.isARepeat == true)
+                }
+            Text("Only the assistant can retrieve this, for 5 minutes. It stays out of Teams.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if text.unicodeScalars.count > MessagePreview.feedbackLimit {
+                Text("\(text.unicodeScalars.count)/\(MessagePreview.feedbackLimit) · Shorten or clear feedback.")
+                    .foregroundStyle(.red)
+            } else {
+                Text("Enter to \(confirm.lowercased())").fontWeight(.medium)
+            }
+        }
+        .font(.system(size: 12))
+    }
+}
+
 extension Panel {
     var approvalsButton: some View {
         menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
@@ -65,6 +95,13 @@ extension Panel {
             }
             .overlay { Text("Write Approvals").fontWeight(.semibold).allowsHitTesting(false) }
             decisionWarning
+            if let receipt = review.receipt {
+                Label(receipt.received ? "Latest feedback · Received" : "Latest feedback · Receipt unconfirmed",
+                      systemImage: receipt.received ? "checkmark.circle.fill" : "clock")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !review.outcome.isEmpty {
                 Text(review.outcome).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if review.rows.isEmpty {
@@ -86,6 +123,7 @@ extension Panel {
         }
         .font(.system(size: 13))
         .disabled(!model.canReview)
+        .onReceive(model.statusRefreshed) { Task { await review.refreshReceipt(model) } }
         .onExitCommand { if model.busy == nil { review.close() } }
         .task(id: review.rows.map(\.expires).min()) {
             // An expiry and arrival between status polls can leave the same count.
@@ -143,6 +181,8 @@ extension Panel {
         let name = literal(recipient.name)
         let labels = item.request.tool == .write && destination.messageId != nil
             ? MessagePreview.Request.Tool.reply.labels : item.request.tool.labels
+        let feedback = review.feedback(for: item)
+        let tooLong = (feedback?.wrappedValue.unicodeScalars.count ?? 0) > MessagePreview.feedbackLimit
         return VStack(alignment: .leading, spacing: 10) {
             Button { Task { await review.select(item.operationId, model: model) } } label: {
                 HStack(spacing: 7) {
@@ -177,6 +217,17 @@ extension Panel {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 148)
             }
+            if let feedback {
+                FeedbackField(text: feedback, confirm: labels.confirm) { repeating in
+                    Task { await review.submitFeedback(item, repeating: repeating, model: model) }
+                }
+                .id(item.operationId)
+            } else {
+                Button { review.addFeedback(for: item) } label: {
+                    Label("Add feedback", systemImage: "text.bubble")
+                }
+                .buttonStyle(.link)
+            }
             HStack(spacing: 7) {
                 Button { review.showDetails.toggle() } label: {
                     HStack(spacing: 3) {
@@ -188,10 +239,12 @@ extension Panel {
                 Button("Decline", role: .destructive) {
                     Task { await review.decide(item, approve: false, model: model) }
                 }
+                .disabled(tooLong)
                 Button(labels.confirm) {
                     Task { await review.decide(item, approve: true, model: model) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(tooLong)
                 .help("Approve this exact change")
             }
         }

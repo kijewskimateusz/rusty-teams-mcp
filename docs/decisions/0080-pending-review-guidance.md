@@ -45,5 +45,8 @@ status to learn the outcome. Only the
 menu. Opening another preview leaves any approved write in progress.
 Optional comments on either decision belong to
 [#39](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/39).
+Under [ADR 0090](0090-review-feedback.md), a requested revision after a
+decline needs a new proposal and approval. The original stays rejected.
+The pending prompt and the success requirement for dependent work still apply.
 The existing sending policy continues to describe new messages, posts
 and replies. Other actions retain their own permission checks.

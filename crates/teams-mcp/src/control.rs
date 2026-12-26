@@ -237,6 +237,7 @@ async fn respond(
             };
             return send(&mut stream, &result).await;
         }
+        OwnerCommand::ReviewPage => return send(&mut stream, &manager.review_page()).await,
         OwnerCommand::ReviewQueue => return send(&mut stream, &manager.review_queue()).await,
         OwnerCommand::Preview(id) => return send(&mut stream, &manager.preview(&id)).await,
         OwnerCommand::RecordDecision(decision) => {
@@ -245,7 +246,12 @@ async fn respond(
         OwnerCommand::Review => return send(&mut stream, &manager.review()).await,
         OwnerCommand::Decision(decision) => {
             let answer = manager
-                .decision(&decision.operation_id, &decision.proof, decision.approve)
+                .decision(
+                    &decision.operation_id,
+                    &decision.proof,
+                    decision.approve,
+                    decision.feedback.as_deref(),
+                )
                 .await;
             return send(&mut stream, &answer).await;
         }
@@ -505,9 +511,11 @@ pub async fn menu_review(command: MenuReview) -> Result<serde_json::Value> {
     pipe(std::io::stdout())?;
     let profile = Profile::existing()?.ok_or(Failure::OwnerUnavailable)?;
     let request = match command {
-        MenuReview::List => OwnerCommand::ReviewQueue,
+        MenuReview::List => OwnerCommand::ReviewPage,
         MenuReview::Preview => OwnerCommand::Preview(menu_input(1024)?),
-        MenuReview::Decision => OwnerCommand::RecordDecision(menu_input::<WriteDecision>(1024)?),
+        MenuReview::Decision => {
+            OwnerCommand::RecordDecision(menu_input::<WriteDecision>(8 * 1024)?)
+        }
     };
     match timeout(Duration::from_secs(5), owner_request(&profile, &request))
         .await

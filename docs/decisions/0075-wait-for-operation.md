@@ -78,3 +78,6 @@ uncertainty and never resend automatically.
   in progress. Only the operation's state can establish expiry or success.
 - The assistant follows the outcome of that message. Written feedback
   from the owner and revision of a declined message are separate work.
+  [ADR 0090](0090-review-feedback.md) adds the owner's decision and optional
+  feedback to status checks for the requesting assistant. Waiting limits
+  and the success requirement for dependent work stay the same.

@@ -70,3 +70,10 @@ content or approval proofs. This adds neither system notifications nor a
 history of completed operations. [Issue #20](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/20)
 leaves the choice of which actions require review to
 [#36](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/36).
+
+[ADR 0090](0090-review-feedback.md) adds optional private feedback to
+either decision in the selected preview. Queue order, the one-use proof
+and acknowledgement before delivery stay the same.
+[ADR 0092](0092-feedback-receipt.md) shows one temporary receipt status
+after a commented decision. It adds no completed rows to the queue and
+leaves the warning for an unconfirmed decision independent of receipt.

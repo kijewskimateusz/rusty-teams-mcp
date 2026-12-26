@@ -1,5 +1,6 @@
 //! One SQLite ledger for the local session. Only hashes, addresses, timestamps and
 //! receipts cross a restart. Text and image bytes live in the pending queue.
+mod feedback;
 mod review;
 
 use chrono::{DateTime, Duration, Utc};
@@ -17,6 +18,8 @@ use crate::policy::Permission;
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
+// Bound the five-minute inbox without evicting an earlier owner's comment.
+const MAX_COMMENTS: usize = 1024;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 const RETENTION_DAYS: i64 = 7;
 const MESSAGE_REVIEW: Duration = Duration::minutes(5);
@@ -62,7 +65,16 @@ pub struct DraftProof {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewDecision {
+    Approved,
+    Declined,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_decision: Option<ReviewDecision>,
     pub operation_id: String,
     pub scope: Scope,
     pub state: State,
@@ -125,6 +137,9 @@ impl Record {
         {
             data["thread_root_id"] = json!(c.message_id);
         }
+        if let Some(decision) = &self.review_decision {
+            data["review_decision"] = json!(decision);
+        }
         if let Some(draft) = &self.draft {
             data["message_id"] = Value::Null;
             data["draft_id"] = json!(draft.draft_id);
@@ -174,6 +189,7 @@ pub struct Pending {
     pub record: Record,
     pub proposal: Proposal,
     proof: String,
+    pub(super) feedback_key: Option<String>,
     automatic: bool,
     bytes: usize,
 }
@@ -181,6 +197,8 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Queue {
     arrivals: u64,
+    feedback: BTreeMap<String, feedback::Comment>,
+    latest_comment: Option<String>,
     db: Option<Connection>,
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
@@ -279,6 +297,8 @@ impl Queue {
     pub fn revoke(&mut self) {
         self.changes.send_replace(());
         self.pending.clear();
+        self.feedback.clear();
+        self.latest_comment = None;
         self.retry_changes.clear();
         // Block lookups and reservations until expiry succeeds. A live dispatch
         // still needs the connection to record its receipt.
@@ -291,6 +311,7 @@ impl Queue {
     // Keep unrelated proposals alive even if persisting a revocation fails.
     // Retry just the affected records on the next authorized lookup.
     pub fn restrict(&mut self, settings: &Settings) {
+        self.restrict_feedback(settings);
         self.changes.send_replace(());
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
@@ -362,7 +383,8 @@ impl Queue {
             return Err(Failure::QueueFull);
         }
         let scope = action.scope();
-        let automatic = scope.authorize(settings)?;
+        scope.authorize(settings)?;
+        let automatic = action.can_skip_review(settings);
         let now = self.now();
         let mut deadline = now
             + if scope.permission == Permission::Send {
@@ -383,6 +405,7 @@ impl Queue {
             State::PendingReview
         };
         let item = Record {
+            review_decision: None,
             operation_id: Uuid::new_v4().simple().to_string(),
             scope,
             state,
@@ -415,6 +438,7 @@ impl Queue {
                 action,
                 proposal,
                 automatic,
+                feedback_key: Some(Uuid::new_v4().simple().to_string()),
                 proof: Uuid::new_v4().simple().to_string(),
                 record: item.clone(),
                 bytes,
@@ -430,7 +454,14 @@ impl Queue {
         if saved.is_err() {
             // The on-disk state may precede the last network request. Reopen
             // through crash recovery before accepting a new operation.
-            *self = Self::default();
+            // Earlier durable decisions still have their original feedback deadlines.
+            *self = Self {
+                feedback: std::mem::take(&mut self.feedback),
+                latest_comment: self.latest_comment.take(),
+                #[cfg(test)]
+                clock: std::mem::take(&mut self.clock),
+                ..Self::default()
+            };
         }
         saved
     }
@@ -455,7 +486,20 @@ impl Queue {
             .count()
     }
 
-    pub fn decide(&mut self, id: &str, proof: &str, approve: bool) -> Result<Record> {
+    pub fn decide(
+        &mut self,
+        id: &str,
+        proof: &str,
+        approve: bool,
+        feedback: Option<&str>,
+    ) -> Result<Record> {
+        if feedback.is_some_and(|text| text.chars().count() > 500) {
+            return Err(Failure::InvalidRequest);
+        }
+        let feedback = feedback.filter(|text| !text.trim().is_empty());
+        if feedback.is_some() && self.feedback.len() >= MAX_COMMENTS {
+            return Err(Failure::QueueFull);
+        }
         // A live panel may still have the preview from an earlier process.
         if self.pending.is_empty() {
             return Err(Failure::ReviewExpired);
@@ -463,16 +507,26 @@ impl Queue {
         self.expire()?;
         let job = self
             .pending
-            .get(id)
+            .get_mut(id)
             .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
             .ok_or(Failure::ReviewExpired)?;
-        if !approve {
-            return self.finish_pending(id, State::Rejected, None);
+        let key = job.feedback_key.take();
+        job.record.review_decision = Some(if approve {
+            ReviewDecision::Approved
+        } else {
+            ReviewDecision::Declined
+        });
+        let item = if approve {
+            job.record.state = State::Queued;
+            let item = job.record.clone();
+            self.save(&item)?;
+            item
+        } else {
+            self.finish_pending(id, State::Rejected, None)?
+        };
+        if let (Some(key), Some(text)) = (key, feedback) {
+            self.record_feedback(id, key, text, &item.scope);
         }
-        let mut item = job.record.clone();
-        item.state = State::Queued;
-        self.save(&item)?;
-        self.pending.get_mut(id).unwrap().record = item.clone();
         Ok(item)
     }
 
@@ -556,7 +610,9 @@ mod tests {
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
-        queue.decide(&manual.operation_id, &proof, true).unwrap();
+        queue
+            .decide(&manual.operation_id, &proof, true, None)
+            .unwrap();
         settings.skip_review = true;
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
@@ -574,7 +630,11 @@ mod tests {
                 assert_eq!(item.deadline, record.deadline);
             }
         }
-        assert!(queue.decide(&manual.operation_id, &proof, true).is_err());
+        assert!(
+            queue
+                .decide(&manual.operation_id, &proof, true, None)
+                .is_err()
+        );
         let mut revoked = settings.clone();
         revoked.send_chats = crate::Access::None;
         queue.restrict(&revoked);
@@ -597,7 +657,9 @@ mod tests {
             .unwrap();
         let queued = reserve(&mut queue, &settings, "queued");
         let proof = queue.pending[&queued.operation_id].proof.clone();
-        queue.decide(&queued.operation_id, &proof, true).unwrap();
+        queue
+            .decide(&queued.operation_id, &proof, true, None)
+            .unwrap();
         let waiting = reserve(&mut queue, &settings, "waiting");
         drop(queue);
         let mut recovered = Queue::default();
@@ -661,7 +723,7 @@ mod tests {
             .deadline = past;
         assert_eq!(queue.pending_messages(), 0);
         assert!(matches!(
-            queue.decide(&pending.operation_id, &proof, true),
+            queue.decide(&pending.operation_id, &proof, true, None),
             Err(Failure::ReviewExpired)
         ));
         assert!(queue.pending.is_empty());

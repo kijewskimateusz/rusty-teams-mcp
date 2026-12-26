@@ -12,6 +12,10 @@ text may change during review. The address, one-to-one recipient, authored
 content, account, permissions and explicit mentions remain bound to the
 proposal. Other writes retain their existing checks.
 
+[ADR 0091](0091-feedback-access.md) adds the manual decision to the
+journal. Feedback and its key stay in memory. Journal retention,
+deduplication and dispatch checks stay the same.
+
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

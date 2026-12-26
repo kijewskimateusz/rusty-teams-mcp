@@ -184,6 +184,7 @@ final class Helper {
 
 @MainActor
 final class MenuModel: ObservableObject {
+    let statusRefreshed = PassthroughSubject<Void, Never>()
     @Published private(set) var current = SessionStatus.unavailable
     @Published private(set) var busy: Action? {
         didSet {
@@ -319,6 +320,7 @@ final class MenuModel: ObservableObject {
             return
         }
         await loadStatus()
+        statusRefreshed.send()
     }
 
     // Both Stop and the sign-in action need a snapshot taken after they
@@ -558,10 +560,15 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func reviewQueue() async throws -> [ReviewSummary] {
-        let rows = try ReviewSummary.decode(await reviewData())
-        current.pendingMessages = rows.isEmpty ? nil : rows.count
-        return rows
+    func reviewQueue() async throws -> ReviewSnapshot {
+        let snapshot = try ReviewSnapshot.decode(await reviewData())
+        current.pendingMessages = snapshot.rows.isEmpty ? nil : snapshot.rows.count
+        return snapshot
+    }
+
+    func feedbackReceipt() async throws -> FeedbackReceipt? {
+        guard canReview else { throw CocoaError(.fileReadUnknown) }
+        return try ReviewSnapshot.decode(await request([Action.review.rawValue], nil)).receipt
     }
 
     func reviewMessage(_ id: String) async throws -> MessagePreview? {
@@ -572,12 +579,12 @@ final class MenuModel: ObservableObject {
         busy == nil && !stopping && current.isReady
     }
 
-    func decide(_ message: MessagePreview, approve: Bool) async throws -> DecisionResult {
+    func decide(_ message: MessagePreview, approve: Bool, feedback: String? = nil) async throws -> DecisionResult {
         guard canReview else { throw HelperError.decisionNotSubmitted }
         busy = .decision
         defer { busy = nil }
         await refreshTask?.value
-        guard !stopping, current.isReady, let input = try? message.decision(approve: approve) else {
+        guard !stopping, current.isReady, let input = try? message.decision(approve: approve, feedback: feedback) else {
             throw HelperError.decisionNotSubmitted
         }
         // Approval leaves the queue before Teams returns a delivery result.

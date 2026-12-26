@@ -47,6 +47,9 @@ access limits and the behavior of each tool.
   writes. Upgrades preserve grants and the owner's global review setting.
   [Legacy profiles](crates/teams-mcp/README.md#upgrading-permissions) without
   that setting require individual review.
+- An owner can [give the assistant feedback](crates/teams-mcp/README.md#give-feedback-to-the-assistant)
+  when approving or declining a write. The latest receipt is visible for
+  five minutes. A requested revision returns for approval.
 - Revocation ends dependent work before dispatch. Unrelated requests retain
   their deadlines. Expanding access applies to new requests.
 

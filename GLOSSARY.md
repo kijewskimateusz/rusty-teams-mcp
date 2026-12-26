@@ -43,12 +43,17 @@ same terms apply in the macOS menu and the MCP tools.
 - **Preview** — The details of one **proposal** that the **owner** inspects before approving or declining it. A summary in the **review queue** helps the owner choose which preview to open.
 - **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview or ending the requesting client's **MCP session** leaves the **proposal** and its **review deadline** unchanged.
 - **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
+- **Review decision** — The **owner**'s choice to approve or decline one **proposal**. An approved **operation** can still fail, expire or have an **unknown outcome**.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
+- **Review feedback** — An optional private comment from the **owner** to the requesting assistant about a **review decision**. It stays out of the Teams conversation and carries no **grant** or **approval**.
+- **Feedback key** — A private reference that lets the requesting assistant retrieve **review feedback** for one **operation** while it still has access. It cannot authorize a change or approve a **proposal**.
+- **Feedback receipt** — The requesting assistant's explicit acknowledgement that it received the **review feedback** for one **operation**. It says nothing about delivery in Teams or whether the assistant acted on the comment.
+- **Follow-up operation** — A new **operation** requested in response to **review feedback**, such as a shorter reply after a decline or a pin after a successful post. It has its own permission and **approval** requirements.
 - **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.
 - **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.
 - **Global review exception** — The verified owner's confirmed choice to skip individual approvals across clients for all current and future permitted writes. This choice grants no access.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
-- **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.
+- **Operation journal** — The local record of recent write attempts, targets, **review decisions** and outcomes used to recognize retries across restarts. It excludes **review feedback**, message bodies, attachments and credentials.
 - **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.
 - **Cache pending** (`cache_pending`) — A flag indicating that Teams acknowledged a write and a fresh read has yet to confirm it. The write's outcome is known.
 - **Scheduled message** — A private draft accepted by Teams for later delivery. Acceptance confirms the schedule, while delivery can happen after the local server stops.

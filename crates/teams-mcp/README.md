@@ -194,7 +194,7 @@ a request. New or restored access applies to fresh requests.
 
 The owner grants chat, channel, Activity and private saved-list access
 separately. With all four enabled the client can discover 22 read-only tools.
-Directory, file, draft and write grants expand that list to a maximum of 50. MCP initialization, discovery and `session_status`
+Directory, file, draft and write grants expand that list to a maximum of 51. MCP initialization, discovery and `session_status`
 stay local. An online read verifies the account and organization before the
 server releases results. Reading a page sends no read acknowledgement.
 
@@ -223,6 +223,8 @@ server releases results. Reading a page sends no read acknowledgement.
 | `list_pins` | `{"conversation_id":"19:example@thread.tacv2","limit":5}` | Shared pins in one chat or channel |
 | `list_notifications` | `{"kinds":["mention","reply"],"unread_only":true}` | A filtered Activity page, conversation targets and the visible bell count |
 | `get_notification` | `{"notification_id":"notice-7"}` | A single Activity entry and its target, when available |
+| `get_operation` | `{"operation_id":"<id>","feedback_key":"<private key>","wait_seconds":30}` | Check a write and retrieve [private feedback](#give-feedback-to-the-assistant). The key and wait are optional. |
+| `acknowledge_feedback` | `{"operation_id":"<id>","receipt_code":"<private code>"}` | Confirm receipt locally. Requires current access to the operation. |
 | `wait_for_event` | `{"conversation_id":"48:notes","timeout_seconds":15}` | One change or a timeout, a cursor and any gap warning |
 
 IDs in the examples are synthetic. Copy IDs from the results. Always include
@@ -585,8 +587,12 @@ Never try a write to discover access.
 This describes a new `write_message`, `post_to_channel` or
 `reply_to_message` at the time of the read. An explicit send request
 needs no preliminary lookup or second confirmation in chat. Permissions
-can change before submission. An ordinary send cannot guarantee that
-the owner will be asked to approve it.
+can change before submission. “Send now” still queues one proposal when
+review is required. If the owner asks for individual approval, include
+`"require_approval": true` even if the last read showed `approval_required`.
+All three tools enforce this at submission and keep that requirement
+on retries. Omitting it or using `false` follows the current policy.
+A request for a draft alone stays in the assistant conversation.
 
 If a local Send check blocks a readable destination before submission,
 the tool returns `access_denied` with `reason: sending_not_allowed`,
@@ -648,6 +654,7 @@ unavailable quote still prevents the send. Edits, deletions, restorations
 and file sharing keep their own checks.
 
 Use `get_operation` with `{"operation_id":"<returned ID>"}` to check the outcome.
+Include the original `feedback_key` on each check to retrieve a comment.
 Reusing a key with identical arguments returns the existing operation. Different
 arguments give `idempotency_conflict`. Use a fresh key for a new intent.
 
@@ -696,11 +703,63 @@ or a Teams write.
 Proposals live in memory with a combined 48 MiB budget and a limit of 16.
 Unsent proposals expire on server shutdown, token rotation or loss of Teams verification.
 The server keeps acknowledged writes and marks interrupted deliveries `unknown`.
-The local SQLite ledger stores target and receipt IDs, times, states
-and hashes of keys and parameters. It excludes text, file contents, images
+The local SQLite ledger stores target and delivery receipt IDs, times,
+states, manual review decisions and hashes of idempotency keys and parameters. It excludes text, file contents, images
 and credentials. Deduplication is
 scoped to this installation, account and organization for seven days, ending at
 `deduplicated_until` or earlier on logout. Old records are pruned on use.
+
+### Give feedback to the assistant
+
+Choose **Add feedback** in any preview. You can enter up to 500 Unicode
+scalars. Switching rows keeps a separate draft for each proposal until you
+leave Write Approvals, lose verification or the proposal leaves the queue.
+Whitespace alone counts as an empty field.
+
+**Enter approves the original change**, including **Delete**. Use
+**Decline** to leave the proposal unexecuted and request a correction.
+The comment goes to the requesting assistant. Teams receives none of it.
+
+<img src="../../macos/Tests/feedback-demo.png" alt="Write Approvals showing feedback on a reply and acknowledgement of the previous comment" width="336">
+
+**Receipt unconfirmed** means the server has yet to receive confirmation.
+**Received** confirms the assistant obtained the comment. The assistant
+might still be waiting for delivery or permission to act. Only the latest
+nonempty comment has a visible receipt, even with no proposals left.
+
+#### Client handling
+
+1. Keep the opaque `feedback_key` from the first proposal response private.
+   A write retry or ordinary status lookup cannot recover it. Pass it
+   alongside `operation_id` to `get_operation`, including on timed checks
+   or after reconnecting. A holder also needs access to the operation.
+2. Read `review_decision` (`approved` or `declined`) separately from `state`.
+   Every authorized caller sees a recorded decision, including one without
+   feedback. Automatic writes and expiry before review have no decision.
+   A missing, incorrect or expired key reveals only ordinary status.
+3. When `feedback` arrives, call `acknowledge_feedback` with that operation
+   ID and the accompanying `receipt_code`, even after a decline. A valid
+   call returns `{"acknowledged":true}`. Repeating it is safe. The tool
+   has no authority to decide a proposal or change Teams.
+4. Act once per requested follow-up. Use a new operation with a fresh
+   idempotency key and reuse that key on retries. Remember which follow-up
+   you requested when repeated checks return the same comment. The server
+   leaves interpretation to the assistant.
+
+| Decision and comment | Assistant action |
+|---|---|
+| Decline with “too long”, “shorten it” or “shorten it and send” | Submit one revised message to the same target with `require_approval: true`, including when direct sending is enabled. If review cannot be enforced, leave it unsent and explain why. |
+| Decline with “not like that” | Ask for clarification in chat. Stop for “don't send” or an empty comment. |
+| Approve with “shorten it” | Leave the original intact. Skip further questions or edits unless explicitly asked to edit after publication. |
+| Approve a channel post with “propose pinning it” or “pin it” | After `succeeded`, request a separate `pin_message` for the confirmed channel root. Current grants and review policy apply. |
+
+The server keeps each comment, key, code and receipt in memory for **five
+minutes from the decision**. Reads and acknowledgements leave that deadline
+alone. At the limit of 1,024 active comments, a decision with new feedback
+must wait for a slot. The owner can still decide without feedback.
+Revocation removes affected comments. Losing verification, rotating the
+token, stopping the server or logging out clears all of them. A delivered
+copy can remain in client history or a replay of a previous response.
 
 ### Choose permissions
 
@@ -781,8 +840,9 @@ If Teams withholds the original author or version, restoration may be unavailabl
 A verified owner can confirm **Skip individual approvals** in **Permissions**,
 even before granting any access. This applies to every client's current and
 future permitted writes, including actions such as creating chats. It grants
-no access. Cancel to leave the current setting unchanged. There are no timed
-or per-action exceptions.
+no access. Cancel to leave the current setting unchanged. An individual
+message, post or reply submitted with `require_approval: true` still waits
+for the owner under this setting.
 
 The choice survives restart with the same account and home organization.
 An edit removing the last permitted write resets it. A saved upload grant
