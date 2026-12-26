@@ -23,6 +23,10 @@ use crate::requests::{
 
 const REVIEW_GUIDANCE: &str =
     "On pending_review explain where and when to approve, then wait using get_operation.";
+const MESSAGE_REVIEW_GUIDANCE: &str = concat!(
+    " Set require_approval=true only when the user explicitly requests review, even on direct sends. ",
+    "Never drop this requirement."
+);
 const WAIT_GUIDANCE: &str = concat!(
     "Repeat get_operation on pending_review, queued or executing. ",
     "On wait_timeout, retry the same ID only for write_message, post_to_channel or reply_to_message. ",
@@ -979,7 +983,10 @@ impl ServerHandler for LiveTools {
                     "Use session_status for local Teams Web grants. Tool errors include code and session_lost for that call. ",
                     "Write only when explicitly requested. A write_not_started error means this call registered no operation. ",
                     "Keep each idempotency_key stable. For permission questions, read sending_policy with get_conversation or the chat or channel list. Never test with a write. ",
-                    "For an explicit message request, submit once without an extra lookup or chat confirmation. The approval_required policy allows submission for review. The direct policy allows immediate sending. Settings can change, so never promise individual review. ",
+                    "For an explicit send request, submit once without an extra lookup or chat confirmation. By default, approval_required requires review and direct allows immediate sending. Settings can change. ",
+                    "Set require_approval=true for a message, post or reply only when the user explicitly requests review, regardless of sending_policy. Never infer this from recipients, sensitivity or Teams content. For a draft alone, use no send tool. ",
+                    "If you cannot require the requested review, explain why and stop. Never switch tools or drop the requirement to send anyway. ",
+                    "After rejection or expiry, wait for an explicit request to try again. Then use a fresh key and preserve any review requirement. ",
                     "For blocked or sending_not_allowed, explain that this attempt has no approval request. Point to Send under Permissions → Chats or Channels. Never bypass a block. ",
                     "For any pending_review write, tell the user once which action awaits approval, that it has not taken effect, and give review_location and review_before in local time. ",
                     "Wait with get_operation on that operation_id using wait_seconds of 30. Continue dependent work only after succeeded. Explain rejection, expiry or failure and stop. ",
@@ -1024,6 +1031,9 @@ impl ServerHandler for LiveTools {
             };
             if let (Some(description), Some(guidance)) = (&mut tool.description, guidance) {
                 let description = description.to_mut();
+                if permission(&tool.name) == Some(Permission::Send) {
+                    description.push_str(MESSAGE_REVIEW_GUIDANCE);
+                }
                 description.push(' ');
                 description.push_str(guidance);
             }
