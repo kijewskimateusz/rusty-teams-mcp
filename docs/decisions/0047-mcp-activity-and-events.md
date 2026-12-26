@@ -1,10 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-15
-superseded-by:
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0047 — Read Activity on demand and share a temporary listener
+
+[ADR 0082](0082-http-only.md) replaces stdio EOF with MCP session
+closure or expiry for ending a client's waits. An HTTP stream can
+resume. The last wait still releases the shared registration.
 
 ## Context
 

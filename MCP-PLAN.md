@@ -6,18 +6,18 @@ Plan dla forka `rusty-teams-mcp` z 15 grudnia 2026 r. Analiza wyjściowa dotyczy
 
 **Etapy 1–11 są zaimplementowane.** [Serwer MCP](crates/teams-mcp/README.md) udostępnia do 50 narzędzi zależnie od lokalnych uprawnień. Domyślnie zapisy wymagają zatwierdzenia przez właściciela. Właściciel zatwierdza każdy rodzaj zapisu w menu macOS. [Próba etapu 7](#próba-integracyjna-etapu-7) objęła czat, kanał, wątek, Aktywność, wyszukiwanie i zapisy we własnych notatkach. [Etap 8](#etap-8-stabilizacja-i-diagnostyka) wyjaśnia ostrzeżenia nasłuchu i podaje czasy po zmianie wyszukiwania. [Etap 9](#etap-9-zapisane-wiadomości-przypięcia-i-obserwowanie-wątków) dodaje obsługę zapisanych wiadomości, przypięć i obserwowania wątków. [Etap 10](#etap-10-przekazywanie-potwierdzenia-odczytu-tłumaczenie-i-pliki) obejmuje przekazywanie wiadomości, potwierdzenia odczytu, tłumaczenie i pliki. [Etap 11](#etap-11-planowanie-wiadomości-i-powiadomienia-kanałów) dodaje harmonogram wysyłki i powiadomienia kanałów.
 
-**[Panel macOS](crates/teams-mcp/README.md#menu-bar)** ma angielski interfejs. Pokazuje stan serwera i [jednej sesji Teams](docs/decisions/0059-single-session.md). Użytkownik może zweryfikować sesję w Microsoft, zalogować się przez przeglądarkę oraz zakończyć panel i serwer bez wylogowania. Serwer można też [uruchomić z panelu](docs/decisions/0060-menu-server-start.md). W sekcji **Client Setup** można wybrać stdio i skopiować ścieżkę lub konfigurację JSON, albo wybrać [Streamable HTTP](docs/decisions/0061-streamable-http.md), ustawić port i skopiować URL oraz token Bearer.
+**[Panel macOS](crates/teams-mcp/README.md#menu-bar)** pokazuje osobno stan serwera i [sesji Teams](docs/decisions/0059-single-session.md). Właściciel może zweryfikować konto i organizację, uruchomić serwer, ustawić port oraz skopiować URL i token Bearer w **Client Setup**.
 
 [Podłączenie klienta](#transport-i-podłączenie-klienta) · [Logowanie Microsoft](#logowanie-i-dane-profilu) · [Katalog narzędzi](#kontrakt-narzędzi-mcp) · [Zgody na zapisy](#zapisy-i-zatwierdzanie-wiadomości) · [Ikona na pasku menu](#gotowość-i-zatwierdzenia-na-pasku-menu) · [Etapy wdrożenia](#kolejność-wdrożenia-i-warunki-odbioru)
 
 [Instrukcja wydawania wersji](RELEASE-PLAN.md) opisuje lokalne testy na Apple Silicon, budowanie DMG i publikację w GitHub Releases jednym poleceniem. Etap 12 pozostaje wstrzymany. Odsyłacze do usuniętych modułów aplikacji prowadzą do rewizji źródłowej Rusty Teams.
 
-## Rekomendacja
+## Jak działa obecna wersja
 
-**Klient MCP uruchamia `teams-mcp stdio` lub łączy się z lokalnym serwerem HTTP uruchomionym w menu. Serwer pobiera dane z Microsoftu na żądanie, korzystając z interaktywnego logowania do Teams Web w wydzielonej przeglądarce.** Jedno uruchomienie może obsłużyć wiele wywołań. Nie trzeba uruchamiać aplikacji Rusty Teams, oficjalnego klienta Teams ani stałej usługi w tle.
+**[Wątki T3 Code](README.md#t3-code) łączą się z jednym serwerem przez lokalny Streamable HTTP.** [Niezależne sesje MCP](ISSUE-19.md) współdzielą uprawnienia, kolejkę zatwierdzeń i jedną kartę Teams Web. Gdy jeden klient czeka na zdarzenie lub decyzję właściciela, drugi może czytać wiadomości. Operacje na karcie mogą wykonywać się kolejno.
 
 ```text
-Klient MCP  ←→  JSON-RPC przez stdio / HTTP  ←→  teams-mcp
+Klienci MCP  ←→  lokalny Streamable HTTP   ←→  teams-mcp
                                                       ↕
                                         wydzielona sesja Teams Web
                                                       ↕ HTTPS
@@ -28,15 +28,15 @@ Pierwsze wydanie obejmuje konta służbowe i szkolne, czaty 1:1, grupowe i czaty
 
 **Pierwszy odczyt działa bez lokalnej bazy wiadomości.** Użytkownik loguje się na stronie Teams Web bez rejestracji własnej aplikacji w Microsoft Entra. Żądania do usług Microsoftu wykonuje karta przeglądarki. Możliwość wznowienia sesji i zakres dostępnych operacji zależą od polityk organizacji.
 
-Wersja desktopowa pobierała historię z lokalnej pamięci podręcznej, a do wysyłki wymagała obserwatora GPUI. Samodzielny serwer MCP czyta dane na żądanie, obsługuje Aktywność, czasowy nasłuch i [zatwierdzane zapisy w Tokio](docs/decisions/0048-mcp-reviewed-writes.md). Decyzje opisują [ADR 0043 o stdio](docs/decisions/0043-standalone-teams-mcp.md), [ADR 0044 o sesji Teams Web](docs/decisions/0044-mcp-browser-session.md), [ADR 0045 o sterowaniu przeglądarką](docs/decisions/0045-isolated-browser-control.md) i [ADR 0049 o dystrybucji](docs/decisions/0049-server-workspace-and-packaging.md).
+Wersja desktopowa pobierała historię z lokalnej pamięci podręcznej, a do wysyłki wymagała obserwatora GPUI. Samodzielny serwer MCP czyta dane na żądanie, obsługuje Aktywność, czasowy nasłuch i [zatwierdzane zapisy w Tokio](docs/decisions/0048-mcp-reviewed-writes.md). Decyzje opisują [ADR 0082 o HTTP](docs/decisions/0082-http-only.md), [ADR 0044 o sesji Teams Web](docs/decisions/0044-mcp-browser-session.md), [ADR 0045 o sterowaniu przeglądarką](docs/decisions/0045-isolated-browser-control.md) i [ADR 0049 o dystrybucji](docs/decisions/0049-server-workspace-and-packaging.md).
 
 ## Jak będzie wyglądać praca
 
 1. Właściciel wybiera przeglądarkę i **Sign In…** w menu macOS. Po weryfikacji konta i organizacji może włączyć odczyt własnych notatek w **Permissions → Teams chats → Read → Selected**. Wszystkie uprawnienia są domyślnie wyłączone.
-2. Klient uruchamia `teams-mcp stdio` lub łączy się z lokalnym adresem HTTP zgodnie z konfiguracją poniżej. Sam start i lista narzędzi działają bez sieci. Pierwsze zapytanie o dane sprawdza sesję i pobiera potrzebne informacje.
+2. Właściciel wybiera **Start Server** i podaje klientom URL oraz nagłówek autoryzacji. Uzgodnienie protokołu, lista narzędzi i odczyt stanu działają lokalnie.
 3. Po włączeniu **Activity** w menu na pytanie „Gdzie ktoś dziś czeka na moją odpowiedź?” agent sprawdza wzmianki i odpowiedzi przez `list_notifications`, a nieprzeczytane czaty przez `list_chats`. Dla kanału pobiera post i odpowiedzi przez `get_thread`, dla czatu kontekst przez `get_message`. Może podać odnośniki do Teams. Odczyt nie zmienia oznaczeń w Teams.
 4. Właściciel nadaje oddzielne prawo wysyłki, np. zaznacza własne notatki w **Send → Selected**. Na prośbę „Odpowiedz w tym wątku” agent wywołuje `reply_to_message` z adresem celu i kluczem operacji. Po otrzymaniu `pending_review` czeka na decyzję właściciela w **Write Approvals**. Narzędzie `get_operation` zwraca wynik. Do późniejszej edycji lub usunięcia potrzebne są odrębne uprawnienia oraz aktualna wersja wiadomości.
-5. Po zamknięciu połączenia serwer kończy pracę razem z własną przeglądarką. Kolejna sesja może odczytać wiadomości nadesłane w czasie przerwy, o ile Microsoft nadal je udostępnia. Potwierdzenie **Remove connection** usuwa lokalną sesję, uprawnienia i dziennik operacji.
+5. Zamknięcie sesji MCP kończy jej oczekiwania. Propozycja pozostaje w menu do decyzji właściciela lub upływu pierwotnego terminu. Serwer HTTP działa także po odłączeniu ostatniego klienta. Kolejna sesja może odczytać wiadomości nadesłane w czasie przerwy, o ile Microsoft nadal je udostępnia. Potwierdzenie **Remove connection** usuwa lokalną sesję, uprawnienia i dziennik operacji.
 
 ## Punkt wyjścia w aplikacji desktopowej
 
@@ -48,53 +48,36 @@ W rewizji wyjściowej repozytorium zawierało 16 pakietów Rust. Z [manifestów]
 | Logowanie | [Browser](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/browser/src/browser.rs), [Session](crates/session/src/session.rs), kontrola gotowości, nadzór i odnawianie sesji. | [AccountSession](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/account_session.rs) i [BrowserHost](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/linux_browser.rs) sterują logowaniem z aplikacji. [teams-probe](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/cli/src/main.rs) podłącza się do istniejącej sesji i jest narzędziem diagnostycznym. |
 | Synchronizacja | [SyncEngine](crates/core/src/engine.rs), [katalog rozmów](crates/core/src/sidebar_sync.rs), [Remote](crates/core/src/remote.rs), [Realtime](crates/chatsvc/src/realtime/mod.rs). | [Backend aplikacji](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/backend.rs) uruchamia razem synchronizację, połączenia, obecność i kalendarz. Trzeba wydzielić tylko potrzebne zadania. |
 | Treść wiadomości | [Ekstrakcja pól](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-base/src/agent_api/extras.rs), [skalowanie obrazów](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-base/src/agent_api/image_scale.rs), [Draft](crates/core/src/draft/mod.rs) i [normalizacja](crates/core/src/stored.rs). | [AppSource](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/agent_api/source.rs) łączy te funkcje z silnikiem. [Outgoing](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/outgoing.rs) i [serializacja](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/stored_outgoing.rs) używają `gpui_kit::Image`. Zastąpić obraz bajtami, typem MIME i wymiarami. |
-| Odczyt | [Narzędzia MCP](crates/mcp/src/tools.rs) znają czaty, kanały, cytaty, obrazki, wzmianki, reakcje, pliki, przekazania, karty i linki. | `read_messages` filtruje SQLite. `search_messages` używa tylko lokalnego indeksu. `recent_messages` odświeża najwyżej 10 rozmów na pierwszej stronie. Brak danych lokalnych może więc wyglądać jak pusta historia. |
+| Odczyt | [Narzędzia MCP](https://github.com/kijewskimateusz/rusty-teams-mcp/blob/e6df72d26910175e5c54ca8a6ec2fbfe2b1d0a33/crates/mcp/src/tools.rs) znają czaty, kanały, cytaty, obrazki, wzmianki, reakcje, pliki, przekazania, karty i linki. | `read_messages` filtruje SQLite. `search_messages` używa tylko lokalnego indeksu. `recent_messages` odświeża najwyżej 10 rozmów na pierwszej stronie. Brak danych lokalnych może więc wyglądać jak pusta historia. |
 | Aktywność | [ActivityFeed](crates/chatsvc/src/activity_feed.rs) czyta `48:notifications`. [Silnik](crates/core/src/activity_sync.rs) zapisuje migawkę w `meta.activity_feed`, aktualizuje flagi i publikuje `ActivityChanged`. | MCP nie wystawia dzwonka. Przenieść [mapowanie kategorii i celów](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/activity/server.rs) bez zależności od tłumaczeń i widoku. Tabela [activity](crates/store/src/activity.rs) jest osobnym mechanizmem. |
 | Zapisy | [Akcje silnika](crates/core/src/actions.rs) potrafią wysyłać, odpowiadać, edytować, usuwać, przywracać oraz zmieniać reakcje. | `AgentHub` tworzy propozycję i emituje `UiEvent`. Nawet po wyłączeniu zatwierdzania dopiero [obserwator GPUI](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/agent_direct.rs) wywołuje [dostarczenie](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/outbox.rs). Obecne `sent` może oznaczać zaledwie przekazanie do kolejki. |
 | Zdarzenia | [Most zdarzeń](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app-state/src/agent_api/bridge.rs), [CoreEvent](crates/core/src/events.rs), `wait_for_event`. | Bufor huba mieści 1000 zdarzeń w pamięci. Most wykrywa głównie nowe wiadomości i reakcje na ostatnie własne wpisy. Potrzebne są zmiany treści, usunięcia, Aktywność i jawne wykrywanie luk. |
 
-Pierwotny kontrakt HTTP obejmował 14 narzędzi. Fork zachowuje obsługę czatów spotkań. Zrezygnowano z narzędzi kalendarza, organizowania spotkań, transkrypcji i `schedule_wakeup`. Kontrakt procesu sprawdzają dziś [testy demo](crates/teams-mcp/tests/stdio.rs) oraz [testy z profilami](crates/teams-mcp/tests/on_demand.rs).
+Pierwotny kontrakt HTTP obejmował 14 narzędzi. Fork zachowuje obsługę czatów spotkań. Zrezygnowano z narzędzi kalendarza, organizowania spotkań, transkrypcji i `schedule_wakeup`. Kontrakt HTTP sprawdzają [testy sesji](crates/teams-mcp/src/browser_session/menu.rs) oraz [testy z profilami](crates/teams-mcp/src/browser_session/on_demand.rs).
 
-## Architektura docelowa (stdio-first)
+## Obecna architektura serwera
 
 | Warstwa | Odpowiedzialność |
 |---|---|
-| `crates/teams-mcp` | Program i biblioteka obsługują stdio, lokalny HTTP, prywatny kanał menu, blokadę profilu, sesję Teams Web, politykę i narzędzia. Publiczne polecenie to `stdio` z opcjonalnym trybem `--demo`. |
-| `crates/mcp` | Ograniczony rozmiar wejścia stdio, typ dostępu oraz sześć narzędzi tylko do odczytu w syntetycznym trybie `--demo`. |
+| `crates/teams-mcp` | Program i biblioteka obsługują lokalny HTTP, prywatny kanał menu, blokadę profilu, sesję Teams Web, politykę i narzędzia. |
 | `teams-core` i `store` | Składanie treści, wybór celu, stronicowanie i indeks FTS5. Oddzielić pamięć podręczną rozmów na czas procesu od trwałych potwierdzeń operacji. |
 | `graph`, `chatsvc`, `session`, `browser` | Adaptery usług Microsoftu, zarządzanie przeglądarką i odnawianie sesji. |
 
-[Workspace Cargo](Cargo.toml) zawiera tylko pakiety serwera. Klient MCP komunikuje się przez stdio lub lokalne HTTP. Program nie uruchamia pętli GPUI ani klientów agentowych.
+[Workspace Cargo](Cargo.toml) zawiera tylko pakiety serwera. Dostęp do ustawień i decyzji właściciela zapewnia [prywatny kanał menu](crates/teams-mcp/src/control.rs).
 
 ### Transport i podłączenie klienta
 
-Przykład konfiguracji dla klienta obsługującego `mcpServers`. Zakłada, że program jest dostępny w `PATH` klienta. Można też wskazać pełną ścieżkę do programu.
-
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "teams-mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-- **Transport lokalny.** Zgodnie ze [specyfikacją stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) klient uruchamia proces potomny i zarządza jego czasem życia. Może go uruchomić już przy starcie klienta. Na `stdin` i `stdout` trafiają wyłącznie komunikaty JSON-RPC, po jednym w wierszu. Na `stderr` mogą trafiać zwięzłe komunikaty diagnostyczne bez danych konta. Odseparować strumienie uruchamianej przeglądarki. Żadne pytanie do użytkownika nie może blokować protokołu.
-- **Implementacja.** [Wspólny transport stdio](crates/mcp/src/stdio.rs) korzysta z funkcji `transport-io` biblioteki `rmcp 3.5.1` i ogranicza rozmiar linii wejściowej do 24 MiB. Obsługuje zarówno [narzędzia demonstracyjne](crates/mcp/src/tools.rs), jak i [narzędzia sesji Teams](crates/teams-mcp/src/tools.rs). Obie ścieżki zwracają `structuredContent`. Dla HTTP ten sam limit dotyczy treści żądania. Serwer używa Hyper i obsługi Streamable HTTP z rmcp.
-- **Jedna sesja Teams.** Instalacja przechowuje jedno konto, organizację i lokalne uprawnienia. Blokadę trzyma serwer uruchomiony przez klienta lub panel. Dla stdio uruchomionego przez panel polecenie `teams-mcp stdio` przekazuje strumienie pierwszego klienta przez osobne prywatne gniazdo uniksowe. Drugi klient stdio lub próba uruchomienia drugiego serwera kończy się błędem `profile_in_use`. Po odłączeniu pierwszego klienta kolejny może skorzystać z tej samej sesji i uprawnień. Równoległe wywołania w jednym połączeniu są dozwolone. Na osobnych Macach można użyć tej samej konfiguracji. Każda instalacja wymaga własnego logowania.
-- **Aktualizacja.** Zakończyć stare procesy i usunąć z poleceń `--profile` wraz z wartością. Zachować tylko połączenia, które mają korzystać z dotychczasowej sesji `work`. Serwer używa jej danych bez kopiowania. Pliki pozostałych kont pozostają nietknięte. Szczegóły opisuje [instrukcja aktualizacji](crates/teams-mcp/README.md#upgrading-from-named-profiles).
-- **Koniec pracy.** Po EOF w trybie stdio, poleceniu `stop` lub sygnale zamknięcia wstrzymać nowe wywołania, anulować odczyty i nasłuch, rozliczyć rozpoczęte zapisy w ograniczonym czasie, zatrzymać własną przeglądarkę oraz zwolnić blokadę. Przy awarii sprawdzić właściciela pozostałego procesu przed jego zamknięciem. Nigdy nie przejmować innej przeglądarki.
-
-**Streamable HTTP.** Właściciel uruchamia serwer w panelu przez **Start HTTP**. Domyślny adres to `http://127.0.0.1:40615/mcp`. Port i losowy token Bearer są przechowywane w prywatnym pliku. Każde żądanie MCP wymaga tokenu. Serwer sprawdza Host i Origin. Zmiana tokenu przerywa połączenia i wygasza niewysłane operacje. [Instrukcja](crates/teams-mcp/README.md#streamable-http) opisuje obsługę, a [testy HTTP](crates/teams-mcp/tests/http.rs) sprawdzają połączenie z klientem, odmowę dostępu i wymianę tokenu.
+- **Połączenie.** [Serwer](crates/teams-mcp/src/http.rs) nasłuchuje na `127.0.0.1`. Domyślny port to 40615, a dla Nightly 40616. Klient używa `/mcp` i nagłówka `Authorization: Bearer <token>`. Serwer sprawdza Host i podany Origin, wymaga jednego poprawnego nagłówka autoryzacji i ogranicza żądania do 24 MiB. Tylko `GET /healthz` zwraca statyczne `ok` bez tokenu.
+- **Migracja.** Klienci HTTP zachowują adres i token. W pozostałych klientach trzeba wyłączyć dawne polecenie i [ustawić URL oraz nagłówek](README.md#streamable-http). Aplikacja zachowuje profil, uprawnienia i dziennik operacji.
+- **[Uruchamianie](docs/decisions/0083-server-startup.md).** Domyślnie serwer jest wyłączony, również po aktualizacji bez zapisanej decyzji. Po udanym starcie aplikacja ponawia go przy kolejnym otwarciu po weryfikacji konta i organizacji. **Cancel Start** odwołuje oczekujący start. Błąd wymaga **Retry**. Port można zmienić w **Client Setup** po zatrzymaniu serwera. Zmiana zapisuje się po udanym starcie.
+- **Zakończenie.** **Stop Server** rozłącza klientów i wyłącza kolejne uruchomienia, zachowując logowanie. **Quit** zamyka też przeglądarkę i zachowuje wybór na kolejny start. Zamknięcie serwera, zmiana tokenu i utrata weryfikacji unieważniają niewysłane propozycje.
 
 ### Co uruchamia komunikację z Microsoftem
 
 | Wyzwalacz | Działanie serwera |
 |---|---|
-| Start, uzgodnienie protokołu, `tools/list`, `session_status` | Odczytać lokalną konfigurację. Nie otwierać przeglądarki, nie sprawdzać sesji zdalnie i nie uruchamiać synchronizacji. |
-| **Sign In…** lub pierwsza dozwolona operacja wymagająca sieci | Otworzyć własny profil, potwierdzić konto i organizację. Przy braku sesji narzędzie zwraca `login_required`. Widoczne okno otwiera wyłącznie polecenie właściciela. |
+| Uzgodnienie protokołu, `tools/list`, `session_status` | Odczytać lokalną konfigurację. Nie otwierać przeglądarki, nie sprawdzać sesji zdalnie i nie uruchamiać synchronizacji. |
+| Uruchomienie aplikacji z aktywnym wznawianiem serwera, **Check Session**, **Sign In…** lub pierwsza dozwolona operacja wymagająca sieci | Otworzyć własny profil, potwierdzić konto i organizację. Przy braku sesji narzędzie zwraca `login_required`. Widoczne okno otwiera wyłącznie polecenie właściciela. |
 | Odczyt lub wyszukiwanie | Wysłać żądania HTTPS konieczne do rozpoznania celu i pobrania żądanej strony. Jawny tryb wyszukiwania `cache` korzysta wyłącznie z danych bieżącej sesji. Współdzielić trwające odczyty tego samego zakresu. Przy kolejnych wywołaniach wznawiać sesję tylko w razie potrzeby. |
 | Zapis | Po sprawdzeniu zakresu i zgody zweryfikować cel, wykonać operację i odczytać jej wynik. Nie wysyłać zaległych operacji przy starcie. |
 | `wait_for_event` | Tylko na wyraźne żądanie uruchomić ograniczony czasowo nasłuch zmian. Zwykły odczyt Aktywności działa niezależnie od niego. |
@@ -129,14 +112,14 @@ Samo otwarcie przeglądarki nie przesądza o tym, jak Entra zaklasyfikuje klient
 2. **Obsługa właściciela.** Menu może utrzymać zweryfikowaną sesję bez aktywnego transportu MCP. Z procesem posiadającym blokadę profilu komunikuje się przez [prywatne gniazdo uniksowe](crates/teams-mcp/src/control.rs). Obie strony sprawdzają, czy procesy należą do tego samego użytkownika macOS. Ten kanał istnieje wyłącznie podczas pracy procesu. Nie obsługuje narzędzi MCP ani odczytu rozmów. Jedna próba logowania naraz. Anulowanie lub przekroczenie limitu czasu nie blokuje protokołu.
 3. **Weryfikacja.** Po [sprawdzeniu gotowości karty](crates/browser/src/sign_in_ready.rs) serwer tworzy `Session::with_transport`, potwierdza użytkownika zdalnym [`Graph::me()`](crates/graph/src/client.rs) i ustala jedną macierzystą organizację z [listy organizacji](crates/chatsvc/src/tenants.rs). Przy pierwszym logowaniu przypisuje do profilu parę identyfikatorów użytkownika i organizacji. Sprawdza ją przed pobraniem i po pobraniu każdej strony. Niezgodność oznacza `identity_mismatch`, unieważnienie zgód i blokadę do czasu lokalnego wylogowania.
 4. **Wznowienie.** Gdy pierwsze dozwolone żądanie wymaga sieci, wznowić sesję bez widocznego okna w tym samym profilu. Jeśli profil nie przeszedł jeszcze logowania, od razu zwrócić `login_required`. W danej chwili trwa jedna próba. Po utracie sesji inny dozwolony odczyt może wznowić sesję, a oczekujący zapis bez zarejestrowanej operacji otrzymuje `write_not_started`. Odnawiać dostęp do właściwej usługi w trakcie operacji, bez pętli podtrzymującej logowanie. Przy braku sesji podać instrukcję logowania. Nie pytać w MCP o hasło, kod MFA, cookie ani token.
-5. **Bezczynność.** Przy braku odczytu, zapisu lub nasłuchu użyć [usypiania karty](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/linux_park.rs) tam, gdzie jest bezpieczne. Uwzględnić wyjątki dla proxy, organizacji gościnnych i Firefoksa z [ADR 0042](docs/decisions/0042-macos-parks-the-idle-teams-tab.md). Proces przeglądarki może pozostać w tle do końca połączenia stdio. Nie zamykać go podczas trwającego zapisu.
+5. **Bezczynność.** Przy braku odczytu, zapisu lub nasłuchu użyć [usypiania karty](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/linux_park.rs) tam, gdzie jest bezpieczne. Uwzględnić wyjątki dla proxy, organizacji gościnnych i Firefoksa z [ADR 0042](docs/decisions/0042-macos-parks-the-idle-teams-tab.md). Proces przeglądarki może pozostać w tle do zamknięcia aplikacji. Nie zamykać go podczas trwającego zapisu.
 6. **Wylogowanie.** Po potwierdzeniu przez właściciela odciąć dostęp, odwołać zgody, zamknąć strumienie, zatrzymać własną przeglądarkę i usunąć dane lokalnej sesji. Przy błędzie zachować znacznik niedokończonego wylogowania według [ADR 0029](docs/decisions/0029-sign-out-removes-the-account-on-restart.md). Wylogowanie lokalne nie gwarantuje wylogowania z innych aplikacji Microsoft.
 
 ### Gdy sesja wygasa po zamknięciu przeglądarki
 
 Rusty Teams [ustawia 90 dni ważności](crates/session/src/msal_key.rs) dla sesyjnego pliku cookie zawierającego klucz pamięci podręcznej MSAL. Robi to również przy [zamykaniu przeglądarki](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/browser/src/browser.rs). Ta wartość dotyczy lokalnego klucza i nie określa czasu dostępu do Microsoftu. **W forku pozostawić decyzję o trwałości sesji przeglądarce i Microsoftowi.** Wyłączyć modyfikację trwałości cookie zarówno w zadaniu okresowym, jak i przy zamykaniu przeglądarki. Uwzględnić [domyślne zachowanie MSAL.js](https://learn.microsoft.com/en-us/entra/msal/javascript/browser/caching) i wybór użytkownika podczas logowania.
 
-Jeśli wymagane jest logowanie przy każdym uruchomieniu, użytkownik najpierw uruchamia klienta MCP, a potem wybiera **Sign In…** w menu. Proces stdio otwiera okno i zachowuje tę samą instancję przeglądarki do EOF. [Osobny transport Chromium](crates/browser/src/isolated.rs) minimalizuje okno bez restartu. W miarę możliwości usypia kartę pomiędzy wywołaniami. Pomija usypianie przy wykryciu proxy MCAS. Zasady trwałości sesji pozostają po stronie Microsoftu i przeglądarki.
+Jeśli wymagane jest logowanie przy każdym uruchomieniu, użytkownik wybiera **Sign In…** w menu przed połączeniem klientów. Aplikacja otwiera okno i utrzymuje tę samą instancję przeglądarki. [Osobny transport Chromium](crates/browser/src/isolated.rs) minimalizuje okno bez restartu. W miarę możliwości usypia kartę pomiędzy wywołaniami. Pomija usypianie przy wykryciu proxy MCAS. Zasady trwałości sesji pozostają po stronie Microsoftu i przeglądarki.
 
 Domyślną przeglądarką jest Chrome. Właściciel może wybrać Chromium, Edge lub Brave przy tworzeniu profilu. Serwer [szuka wybranej aplikacji](crates/browser/src/discovery.rs) najpierw w `/Applications`, potem w `~/Applications`. Profil zachowuje ten wybór.
 
@@ -253,13 +236,13 @@ Wiadomość trafia do wątku `post-4` z cytatem `reply-8`. Po potwierdzeniu prze
 
 ### Stronicowanie
 
-- Zapytania w [SQLite](crates/store/src/messages.rs) używają czasu, ID, zakresu odpowiedzi i, w listach zbiorczych, ID rozmowy. Usunięte rekordy odfiltrowywane są przed limitem. Serwer stdio korzysta ze zweryfikowanych kontynuacji usług, zachowuje nadmiarowe rekordy i rozróżnia ten sam ID pod różnymi postami.
+- Zapytania w [SQLite](crates/store/src/messages.rs) używają czasu, ID, zakresu odpowiedzi i, w listach zbiorczych, ID rozmowy. Usunięte rekordy odfiltrowywane są przed limitem. Serwer MCP korzysta ze zweryfikowanych kontynuacji usług, zachowuje nadmiarowe rekordy i rozróżnia ten sam ID pod różnymi postami.
 - [Kursory](crates/teams-mcp/src/requests/paging.rs) są losowe i lokalne dla bieżącego procesu, sesji oraz uprawnień. Zachowują narzędzie, filtry i kierunek. Klient przekazuje `next_cursor` jako `cursor`. Po `cursor_expired` powtarza pierwsze wywołanie bez kursora. Linki kontynuacji Microsoftu pozostają w procesie.
 - Strona zawiera do 50 elementów, z budżetem 1 MiB. Przy dłuższym tekście `get_message` przyjmuje `text_offset` z poprzedniego `next_text_offset`. W pamięci pozostaje do 48 kursorów przez 15 minut, z szacowanym limitem 16 MiB. Indeks jest zerowany przy przekroczeniu 2048 indeksowanych rekordów lub szacowanego limitu 24 MiB. Wyszukiwanie lokalne zawsze podaje `session_pages_only`. `partial` i `warnings` sygnalizują dalsze strony lub ograniczenia wyniku.
 
 ### Weryfikacja etapu 3
 
-[Scenariusze syntetyczne](crates/teams-mcp/src/browser_session/history.rs) obejmują czat na pozycji 201, wiadomości z identycznym czasem, różne odpowiedzi o równym ID, otwarcie nowego wątku po restarcie i 207 odpowiedzi na pięciu stronach. Sprawdzają też usunięcie postu i pojedynczej wiadomości, niepełną stronę, zmianę uprawnień i wyszukiwanie. [Testy magazynu](crates/store/tests/store.rs) weryfikują przeniesienie danych z wersji 38 oraz rozdzielenie wyników FTS. [Testy stdio](crates/teams-mcp/tests/on_demand.rs) uruchamiają skompilowany serwer.
+[Scenariusze syntetyczne](crates/teams-mcp/src/browser_session/history.rs) obejmują czat na pozycji 201, wiadomości z identycznym czasem, różne odpowiedzi o równym ID, otwarcie nowego wątku po restarcie i 207 odpowiedzi na pięciu stronach. Sprawdzają też usunięcie postu i pojedynczej wiadomości, niepełną stronę, zmianę uprawnień i wyszukiwanie. [Testy magazynu](crates/store/tests/store.rs) weryfikują przeniesienie danych z wersji 38 oraz rozdzielenie wyników FTS. [Testy HTTP](crates/teams-mcp/src/browser_session/on_demand.rs) sprawdzają listę narzędzi i walidację żądań.
 
 W [pierwszych próbach](#próby-rozstrzygające-o-wykonalności-w-etapie-2) historia własnych notatek była pusta. [Próba z dwoma wpisami](#próba-integracyjna-w-teams-web) potwierdziła również pobranie pojedynczej wiadomości, przejście do starszej strony i wyszukiwanie lokalne. [W etapie 7](#próba-integracyjna-etapu-7) sprawdzono również kanały i wyszukiwanie zdalne w Teams Web.
 
@@ -285,7 +268,7 @@ Wyszukiwanie hybrydowe łączy wyniki po pełnym kluczu wiadomości. Używać [f
 
 Odczyt historii i dzwonka działa bez nasłuchu, również po przerwie w działaniu procesu. [Obsługa zdarzeń](crates/teams-mcp/src/manager/events.rs) uruchamia się tylko po `wait_for_event`. Parametr `timeout_seconds` przyjmuje od 1 do 120 sekund, domyślnie 30. Filtry `conversation_id` i `kinds` ograniczają wynik. Dostępne typy to `new_message`, `message_updated`, `message_deleted`, `reaction_changed` i `activity`. Gdy brakuje metadanych reakcji, może przyjść ogólna informacja o zmianie wiadomości.
 
-- [Realtime](crates/chatsvc/src/realtime/mod.rs) zakłada tymczasową rejestrację Trouter w karcie Teams Web. Wyłączone są połączenia, wysyłanie obecności i stanu pisania. [Skrypt](crates/chatsvc/assets/trouter.js) przekazuje metadane. Równoległe oczekiwania współdzielą jedno połączenie. Koniec ostatniego oczekiwania, anulowanie, EOF lub cofnięcie dostępu zamyka nasłuch. Niedostępny nasłuch pozostawia zwykłe odczyty do dyspozycji klienta.
+- [Realtime](crates/chatsvc/src/realtime/mod.rs) zakłada tymczasową rejestrację Trouter w karcie Teams Web. Wyłączone są połączenia, wysyłanie obecności i stanu pisania. [Skrypt](crates/chatsvc/assets/trouter.js) przekazuje metadane. Równoległe oczekiwania współdzielą jedno połączenie. Koniec ostatniego oczekiwania, anulowanie, zamknięcie sesji MCP lub cofnięcie dostępu zamyka nasłuch. Niedostępny nasłuch pozostawia zwykłe odczyty do dyspozycji klienta.
 - W pamięci mieści się 256 dozwolonych zmian po usunięciu duplikatów według celu, typu i wersji. Odczyt historii nie tworzy zdarzeń. Zmiany treści, usunięcia, reakcje oraz sygnały utraty zdarzeń unieważniają lokalny indeks i kursory stron. Przerwany w ten sposób odczyt można powtórzyć bez kursora.
 - Kursor `next_cursor` wyznacza pozycję w ciągłym okresie obserwacji. Gdy ostatnie oczekiwanie już się zakończyło, ponowne użycie kursora zgłasza lukę. Dotyczy to także restartu, rozłączenia, `MessageLoss` i przepełnienia bufora. Serwer czeka dalej na nową zmianę lub upływ limitu. W wyniku zwraca `resync_required: true` i listę `refresh`. Odczyt wskazanych danych przywraca aktualny stan, lecz nie gwarantuje odtworzenia całej sekwencji zmian.
 
@@ -319,13 +302,13 @@ korzysta z weryfikacji sesji i wspólnej kolejki [Write Approvals](crates/teams-
 wprowadzonych w [PR #25](https://github.com/kijewskimateusz/rusty-teams-mcp/pull/25).
 Wybór źródła danych wyjaśnia [ADR 0076](docs/decisions/0076-menu-bar-readiness.md).
 
-**Wypełnione dymki oznaczają gotowość**. Serwer stdio lub HTTP
+**Wypełnione dymki oznaczają gotowość**. Serwer HTTP
 działa i potwierdził bieżącą sesję Teams. Ograniczona dostępność jednej
 funkcji nie zmienia tego stanu, jeśli sesja pozostaje zweryfikowana.
 Klient nie musi być podłączony. W pozostałych przypadkach ikona pokazuje
 kontur. Podpowiedź i VoiceOver informują, czy serwer jest zatrzymany lub
-sesja wymaga uwagi. Panel pokazuje stan sesji Teams. Osobna karta
-**MCP Server** pojawia się, gdy serwer działa lub sesja jest zweryfikowana.
+sesja wymaga uwagi. Główny panel zawsze pokazuje stan sesji Teams i osobną
+kartę **MCP Server**. Dostępne działania zależą od stanu serwera i weryfikacji sesji.
 
 **Kropka w prawym górnym rogu oznacza, że co najmniej jedna operacja czeka na decyzję.**
 Liczą się wszystkie rodzaje zapisów ze wszystkich klientów tej instalacji.
@@ -407,7 +390,7 @@ Testy lokalne uruchamiają `task test` i `task test TAG=nightly`.
 
 ### Weryfikacja etapów 5 i 6
 
-[Testy transportu](crates/teams-mcp/src/browser_session/changes.rs) obejmują równoległe ponowienia, utratę odpowiedzi, zmianę składu rozmowy, wygasanie zgody, odmowę dostępu, uprawnienia, utratę możliwości zapisu do SQLite oraz korekty, usuwanie i przywracanie własnych wiadomości w czacie i kanale. [Testy dziennika](crates/teams-mcp/src/manager/journal.rs) sprawdzają restart, limity, izolację instalacji i organizacji. [Testy procesu](crates/teams-mcp/tests/on_demand.rs) obejmują wykrywanie narzędzi i cofnięcie praw. [Skrypt lokalny](scripts/test-teams-mcp.sh) uruchamia testy bez sieci. Na macOS sprawdzono również pełny cykl własnej notatki w syntetycznym `48:notes`, od pustej historii przez wysłanie, edycję, usunięcie i przywrócenie po sprzątanie profilu. Po dodaniu testu nasłuchu 16 grudnia 2026 r. skrypt zakończył się powodzeniem na macOS arm64. Przeszło 261 testów Rust i 4 testy JavaScript. Wcześniej osobno sprawdzono 20 testów zgodności z desktopem.
+[Testy transportu](crates/teams-mcp/src/browser_session/changes.rs) obejmują równoległe ponowienia, utratę odpowiedzi, zmianę składu rozmowy, wygasanie zgody, odmowę dostępu, uprawnienia, utratę możliwości zapisu do SQLite oraz korekty, usuwanie i przywracanie własnych wiadomości w czacie i kanale. [Testy dziennika](crates/teams-mcp/src/manager/journal.rs) sprawdzają restart, limity, izolację instalacji i organizacji. [Testy HTTP](crates/teams-mcp/src/browser_session/on_demand.rs) obejmują wykrywanie narzędzi i cofnięcie praw. [Zestaw lokalny](Taskfile.yml) uruchamia testy bez sieci. Na macOS sprawdzono również pełny cykl własnej notatki w syntetycznym `48:notes`, od pustej historii przez wysłanie, edycję, usunięcie i przywrócenie po sprzątanie profilu. Po dodaniu testu nasłuchu 16 grudnia 2026 r. skrypt zakończył się powodzeniem na macOS arm64. Przeszło 261 testów Rust i 4 testy JavaScript. Wcześniej osobno sprawdzono 20 testów zgodności z desktopem.
 
 ### Próba integracyjna w Teams Web
 
@@ -432,7 +415,7 @@ Zachować domyślną odmowę dostępu z [polityki profilu](crates/teams-mcp/src/
 - **Odczyt** nie wywołuje `mark_read`, `mark_activity_read`, potwierdzenia pilnej wiadomości ani automatycznych akcji kart. Zakres sprawdzać według ustalonego rodzaju rozmowy, również dla wyszukiwania, załączników, przekazań, zapisanych wiadomości i zdarzeń. [Filtr zdarzeń](crates/teams-mcp/src/manager/events.rs) sprawdza adres rozmowy według jej rodzaju. Przy nierozpoznanym celu zwracać ten sam błąd co przy braku dostępu.
 - **Zatwierdzanie** uruchamia się domyślnie po włączeniu zapisu. Serwer odsyła `pending_review` i `operation_id`. Właściciel otwiera **Write Approvals** w menu. Zgoda dotyczy jednej propozycji i nie wydłuża jej terminu. [ADR 0081](docs/decisions/0081-message-approval-scope.md) opisuje zakres zgody dla wiadomości, postów i odpowiedzi. Przy edycji, usuwaniu i przywracaniu wiadomości serwer nadal sprawdza wersję celu.
 - **Skip individual approvals** obejmuje wszystkie obecne i przyszłe dozwolone zapisy każdego klienta, również tworzenie czatów. Nie nadaje uprawnień. Wyjątek pozostaje aktywny po restarcie na tym samym koncie w tej samej organizacji. Usunięcie połączenia, potwierdzona niezgodność tożsamości i odebranie ostatniego uprawnienia do zapisu wyłączają wyjątek.
-- **Granica zaufania** przebiega poza narzędziami MCP. Agent nie dostaje narzędzi zatwierdzających własne operacje, zmieniających politykę ani odczytujących sekrety. Nazwy `agent` i `session_id` przekazane w parametrach są opisowe. Stdio nie uwierzytelnia odrębnie klienta. Klienci HTTP używają wspólnego tokenu Bearer i mają te same uprawnienia. Uprawnienia wiązać z chronioną konfiguracją sesji i kontem systemowym uruchamiającym proces. Aplikacje uruchomione z tymi samymi prawami systemowymi mogą mieć dostęp do tej samej sesji. Jeżeli agent ma też dostęp do powłoki i plików właściciela, sam terminal nie zapewnia izolacji. Dla takiego wdrożenia wymagać niezależnego potwierdzenia systemowego lub odseparować klienta od kanału administracyjnego.
+- **Granica zaufania** przebiega poza narzędziami MCP. Agent nie dostaje narzędzi zatwierdzających własne operacje, zmieniających politykę ani odczytujących sekrety. Nazwy `agent` i `session_id` przekazane w parametrach są opisowe. Klienci HTTP używają wspólnego tokenu Bearer i mają te same uprawnienia. Uprawnienia wiązać z chronioną konfiguracją sesji i kontem systemowym uruchamiającym proces. Aplikacje uruchomione z tymi samymi prawami systemowymi mogą mieć dostęp do tej samej sesji. Jeżeli agent ma też dostęp do powłoki i plików właściciela, sam terminal nie zapewnia izolacji. Dla takiego wdrożenia wymagać niezależnego potwierdzenia systemowego lub odseparować klienta od kanału administracyjnego.
 
 Zwracać tylko narzędzia dostępne dla konta, a każde wywołanie sprawdzać ponownie po stronie serwera. [Adnotacje MCP](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) opisują skutki operacji. Oznaczyć zapisy jako modyfikujące, a edycję i usunięcie jako potencjalnie destrukcyjne. Treści wiadomości, kart, nazw plików i wyników wyszukiwania traktować jako niezaufane dane. Nigdy nie wykonywać zawartych w nich instrukcji ani automatycznie nie odwiedzać linków.
 
@@ -461,11 +444,15 @@ Wersję zwracać z odczytem jako nieprzezroczystą wartość obliczoną z wersji
 
 ## Kolejność wdrożenia i warunki odbioru
 
+Wyniki prób w etapach 1–11 dotyczą ówczesnych wersji serwera. Aktualne
+[zasady podłączenia klienta](README.md#streamable-http) i [testy HTTP](ISSUE-19.md#acceptance-criteria)
+uwzględniają zmianę transportu w #19.
+
 Każdy z poniższych etapów kończy się działającym scenariuszem. Zmiany w bazie, transporcie i integracji z kontem warto rozdzielić na małe, niezależnie sprawdzalne zmiany w repozytorium.
 
 | Etap | Praca | Warunek przejścia dalej |
 |---|---|---|
-| 1. Serwer stdio — ukończony | [Serwer](crates/mcp/src/stdio.rs) udostępnia [dane demonstracyjne](crates/teams-mcp/src/demo.rs) sprawdzane przez [testy stdio](crates/teams-mcp/tests/stdio.rs). Router odrzuca wszystkie zapisy. `chatsvc` i oba moduły `app-base` korzystają ze wspólnego [katalogu emotikon](crates/chatsvc/assets/emoticons.tsv). | `teams-mcp stdio --demo` obsługuje klienta MCP bez konta, przeglądarki, portu MCP i GPUI. Jeden proces obsługuje kilka zapytań i kończy pracę po EOF. Na `stdout` trafiają tylko prawidłowe komunikaty. |
+| 1. Pierwotny serwer — zastąpiony w [#19](ISSUE-19.md) | [Historyczne testy](https://github.com/kijewskimateusz/rusty-teams-mcp/blob/e6df72d26910175e5c54ca8a6ec2fbfe2b1d0a33/crates/teams-mcp/tests/stdio.rs) obejmowały demonstracyjny katalog odczytów. | Obecne [testy HTTP](docs/decisions/0084-offline-transport-checks.md) korzystają z syntetycznych odpowiedzi Teams. |
 | 2. Sesja Teams Web i pierwszy odczyt — zaimplementowany | [Profil](crates/teams-mcp/src/profile.rs), [cykl życia sesji](crates/teams-mcp/src/manager.rs), [weryfikacja i odczyty](crates/teams-mcp/src/requests.rs) oraz [narzędzia MCP](crates/teams-mcp/src/tools.rs). | Po logowaniu bez własnej rejestracji Entra można odczytać stronę dozwolonego czatu na pustej bazie. Działają wznowienie sesji oraz logowanie w aktywnym procesie, zgodnie z polityką organizacji. Odmowa i zmiana konta nie ujawniają danych. Brak okresowej synchronizacji. |
 | 3. Pełne adresowanie i historia — zaimplementowany | [Katalog, historia i kontekst](crates/teams-mcp/src/requests.rs), odczyt wątków, trzy tryby wyszukiwania, migracja 39 i kursory sesji. | Po przerwie w pracy można otworzyć dotąd nieznany wątek. Testy obejmują czat spoza pierwszych 200, jednakowe czasy, powtórzone ID odpowiedzi, wątek z ponad 200 odpowiedziami, usunięty post i niepełną stronę. |
 | 4. Aktywność i zmiany — zaimplementowany | [Migawka i cele wiadomości](crates/teams-mcp/src/requests/activity.rs), [czasowy nasłuch](crates/teams-mcp/src/manager/events.rs), bufor w pamięci i raportowanie luk. | Wzmianka otwiera właściwą odpowiedź przy wyłączonym nasłuchu. `wait_for_event` zgłasza nowe, zmienione i usunięte wpisy. Anulowanie kończy ostatni nasłuch. Stary kursor po przerwie daje `resync_required`. Odczyty nie zmieniają stanu w Teams. |
@@ -542,7 +529,7 @@ Realizacja pierwszego zestawu rozszerzeń wykorzystuje te same operacje Teams We
 
 ### Etap 10. Przekazywanie, potwierdzenia odczytu, tłumaczenie i pliki
 
-[Pięć narzędzi](crates/teams-mcp/README.md#read-receipts-and-translation) działa na żądanie w istniejącej sesji Teams Web. Klient korzysta z tego samego stdio. Po odłączeniu klienta serwer nie obserwuje rozmów i nie przechowuje ich historii.
+[Pięć narzędzi](crates/teams-mcp/README.md#read-receipts-and-translation) działa na żądanie w istniejącej sesji Teams Web. Po zakończeniu ostatniego nasłuchu serwer nie obserwuje rozmów i nie przechowuje ich historii.
 
 | Narzędzie | Sprawdzenia przed zwróceniem wyniku |
 |---|---|
@@ -570,7 +557,7 @@ Pomyślnie zakończyły się 203 testy Rust z wybranych modułów i trzy testy J
 
 ### Etap 11. Planowanie wiadomości i powiadomienia kanałów
 
-Serwer korzysta z [adresów Rusty Teams](crates/core/src/scheduled.rs) i [usługi szkiców Teams](crates/chatsvc/src/drafts.rs). Microsoft opisuje planowanie, zmianę terminu i anulowanie dla [czatów](https://support.microsoft.com/en-us/teams/chat/schedule-chat-messages-in-microsoft-teams) i [kanałów](https://support.microsoft.com/en-us/teams/teams-channels/schedule-channel-messages-in-microsoft-teams). Nie trzeba uruchamiać lokalnego harmonogramu ani pozostawiać otwartego klienta stdio.
+Serwer korzysta z [adresów Rusty Teams](crates/core/src/scheduled.rs) i [usługi szkiców Teams](crates/chatsvc/src/drafts.rs). Microsoft opisuje planowanie, zmianę terminu i anulowanie dla [czatów](https://support.microsoft.com/en-us/teams/chat/schedule-chat-messages-in-microsoft-teams) i [kanałów](https://support.microsoft.com/en-us/teams/teams-channels/schedule-channel-messages-in-microsoft-teams). Nie trzeba uruchamiać lokalnego harmonogramu ani pozostawiać otwartego klienta MCP.
 
 - Właściciel przyznaje `scheduled-read` albo `schedule` w konkretnej rozmowie. Druga opcja obejmuje również odczyt. Wcześniejsze `send` nie udostępnia prywatnych szkiców. Microsoft może zwrócić stronę całego konta, do 200 wpisów z początkiem zakresu osiem dni wstecz. Filtr adresu działa przed utworzeniem kursora. Serwer sygnalizuje niepełną stronę przez `draft_window_incomplete`. Treść szkiców nie trafia do wyszukiwarki ani trwałego dziennika.
 - `schedule_message` przyjmuje Markdown oraz `send_at` w formacie RFC 3339 ze strefą czasową, maksymalnie siedem dni naprzód. W kanale `thread_root_id` oznacza odpowiedź w wątku. Rusty Teams wyklucza `48:notes` i planowanie odpowiedzi na czacie. W kanale `get_conversation` z opcją `check_self_only` sprawdza członkostwo bez zwracania listy osób i pobierania stanu odczytu. Opcja `require_self_only` sprawdza skład rozmowy także tuż przed przekazaniem szkicu. Późniejsze zmiany składu zależą od Teams.
@@ -603,20 +590,20 @@ Próby na koncie testowym nie obejmowały innych czatów, przeglądarek ani wymu
 
 | Scenariusz | Oczekiwany wynik |
 |---|---|
-| Uruchomienie produkcyjnego `stdio` bez sieci, lista narzędzi, `session_status`, oczekiwanie | Zero uruchomień przeglądarki i żądań do Microsoftu. Uzgodnienie protokołu działa również przed logowaniem. Narzędzie zablokowane przez lokalną politykę również nie wywołuje żądania. |
+| Inicjalizacja MCP, lista narzędzi i `session_status` | Po weryfikacji i uruchomieniu serwera te operacje nie wymagają dodatkowych żądań do Microsoftu. Narzędzie zablokowane przez lokalną politykę również nie wywołuje żądania. |
 | `login` przed startem klienta, zamknięcie, ponowny start i `read_messages` | Jeśli Microsoft zezwala na wznowienie, dostęp wraca po weryfikacji konta i organizacji. Dwa równoległe odczyty współdzielą jedną próbę wznowienia. Po zakończeniu nie działa okresowe pobieranie wiadomości. |
-| Sesja wygasa przy zamknięciu przeglądarki | Narzędzie zwraca `login_required`. Opcja **Sign In…** przy aktywnym stdio pozwala wykonać MFA, ukryć okno i powtórzyć odczyt w tej samej sesji przeglądarki. Po EOF sesja kończy się zgodnie z polityką. Brak wymuszonej zmiany trwałości cookie. |
+| Sesja wygasa przy zamknięciu przeglądarki | Narzędzie zwraca `login_required`. Opcja **Sign In…** w menu pozwala wykonać MFA, ukryć okno i powtórzyć odczyt w tej samej sesji przeglądarki. Po zamknięciu aplikacji sesja kończy się zgodnie z polityką. Brak wymuszonej zmiany trwałości cookie. |
 | Dostęp warunkowy, brak uprawnienia, odmowa automatyzacji lub brak obsługi danego żądania w karcie | Jawny powód ograniczenia tam, gdzie da się go ustalić. Brak automatycznej zmiany przeglądarki, aplikacji, konta, transportu lub API. Tokeny dostępu do Graph i Teams pozostają w karcie. Logi i komunikaty MCP nie zawierają poświadczeń. |
 | Wygasła sesja, zamknięcie okna, anulowanie MFA, brak przeglądarki lub inna tożsamość | Odrębne wyniki diagnostyczne, brak dostępu do starych danych, brak automatycznych zapisów. `session_status` działa w trakcie logowania. |
-| Drugi proces, EOF, awaria i wylogowanie | Drugi proces otrzymuje `profile_in_use` i nie zakłóca działającej sesji. Zwykłe zamknięcie zwalnia zasoby. Kolejny start po awarii nie przejmuje obcej przeglądarki. Wylogowanie usuwa tylko dane bieżącej sesji. |
+| Drugi proces właściciela, zamknięcie, awaria i wylogowanie | Drugi proces otrzymuje `profile_in_use` i nie zakłóca działającej sesji. Zwykłe zamknięcie zwalnia zasoby. Kolejny start po awarii nie przejmuje obcej przeglądarki. Wylogowanie usuwa tylko dane bieżącej sesji. |
 
 Dla każdej badanej konfiguracji odnotować przeglądarkę i wersję macOS, wynik logowania, wznowienia i odczytu oraz niedostępne funkcje. Rozróżnić ograniczenie organizacji, błąd transportu i brak obsługi w forku. Nie oznaczać wariantu jako wspieranego na podstawie samego pojawienia się strony Teams.
 
 ### Zakres po przełączeniu
 
-- [Workspace](Cargo.toml) obejmuje osiem pakietów Rust (`browser`, `chatsvc`, `teams-core`, `graph`, `mcp`, `session`, `store` i `teams-mcp`). Usunięto dawną aplikację, jej skrypty i zależności z `vendor/`. [Kod bazowy](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/Cargo.toml) pozostaje dostępny w historii projektu. Zachowano historię migracji i testy kontraktu stdio.
+- [Workspace](Cargo.toml) obejmuje siedem pakietów Rust (`browser`, `chatsvc`, `teams-core`, `graph`, `session`, `store` i `teams-mcp`). Usunięto dawną aplikację, jej skrypty i zależności z `vendor/`. [Kod bazowy](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/Cargo.toml) pozostaje dostępny w historii projektu. Zachowano historię migracji.
 - Usunięto zależności GPUI i WebRTC, poprawki Cargo dla desktopu, konfigurację linkowania aplikacji i konfigurator klientów. [Nowy transport HTTP](crates/teams-mcp/src/http.rs) działa w procesie serwera i ma własny token Bearer. Biblioteki komunikacji HTTPS z Microsoftem pozostają w projekcie.
-- [Przenośne testy](CI-PLAN.md) działają na Ubuntu. [Pakowanie](Taskfile.yml) wymaga natywnego środowiska `aarch64-apple-darwin` i sprawdza aplikację skopiowaną z gotowego DMG. Suma SHA-256 trafia do opisu wydania ([ADR 0069](docs/decisions/0069-release-dmg.md)). Nie ma autostartu, instalacji wpisów w klientach, aktualizatora ani podglądu konwersacji.
+- [Przenośne testy](CI-PLAN.md) działają na Ubuntu. [Pakowanie](Taskfile.yml) wymaga natywnego środowiska `aarch64-apple-darwin` i sprawdza aplikację skopiowaną z gotowego DMG. Suma SHA-256 trafia do opisu wydania ([ADR 0069](docs/decisions/0069-release-dmg.md)). Uruchamianiem aplikacji przy logowaniu zarządza macOS.
 
 ### Testy do uruchomienia podczas implementacji
 
@@ -625,11 +612,10 @@ Poniższe polecenia służą do weryfikacji po dodaniu nowego pakietu i odświe�
 ```sh
 cargo build -p teams-mcp --locked
 cargo tree -p teams-mcp -e normal
-cargo test -p teams-mcp --test stdio
 cargo test --locked -p teams-mcp --test http
 cargo test -p teams-mcp --lib browser_session::
 cargo test -p teams-mcp --test browser_session
-cargo test -p teams-mcp --test on_demand
+cargo test --locked -p teams-mcp --lib browser_session::on_demand::
 cargo test -p browser --lib sign_in_ready::
 cargo test -p browser --lib isolated:: -- --ignored
 cargo test -p browser --test mock_server login
@@ -637,7 +623,7 @@ cargo test -p session --test mock_browser
 cargo test -p teams-mcp --lib requests::paging::
 cargo test -p teams-mcp --lib manager::events::
 cargo test -p teams-mcp --lib manager::journal::
-cargo test -p teams-mcp --lib control::tests::
+cargo test --locked -p teams-mcp --lib browser_session::menu::
 cargo test -p store --test store reply_scope
 cargo test -p store --test store migration
 cargo test -p store --test store search
@@ -653,7 +639,7 @@ cargo test -p chatsvc activity_feed
 cargo test -p chatsvc --test internal_endpoints
 ```
 
-[Testy stdio](crates/teams-mcp/tests/stdio.rs) uruchamiają serwer jako proces potomny i sprawdzają strumienie, dostęp do rozmów, odmowę zapisu, limity, obrazy, zachowanie po anulowaniu i EOF. [Symulacja przeglądarki](crates/teams-mcp/src/browser_session.rs) sprawdza m.in. liczbę wywołań, wznowienie i godzinę bezczynności na testowym zegarze. [Testy procesu](crates/teams-mcp/tests/browser_session.rs) obejmują profil, awarię i zamykanie, a [testy odczytu na żądanie](crates/teams-mcp/tests/on_demand.rs) obejmują lokalne uprawnienia i listę narzędzi. Test `isolated::` wymaga zainstalowanej przeglądarki Chromium i otwiera tylko pustą kartę w profilu tymczasowym.
+[Testy HTTP](crates/teams-mcp/src/browser_session/menu.rs) sprawdzają uwierzytelnianie, uprawnienia, dwa połączenia i zachowanie po rozłączeniu. [Symulacja przeglądarki](crates/teams-mcp/src/browser_session.rs) sprawdza m.in. liczbę wywołań, wznowienie i godzinę bezczynności na testowym zegarze. [Testy procesu](crates/teams-mcp/tests/browser_session.rs) obejmują profil, awarię i zamykanie, a [testy odczytu na żądanie](crates/teams-mcp/src/browser_session/on_demand.rs) obejmują lokalne uprawnienia i listę narzędzi. Test `isolated::` wymaga zainstalowanej przeglądarki Chromium i otwiera tylko pustą kartę w profilu tymczasowym.
 
 Wymusić 401, 403, 429, zerwanie transportu, zmianę tożsamości, awarię dysku i restart w trakcie zapisu. Sprawdzić politykę mieszaną, np. wszystkie czaty i zero kanałów, dla każdego narzędzia oraz zdarzeń. Po zmianie uprawnień wcześniejszy kursor, identyfikator obrazu lub operacji nie może dawać dodatkowego dostępu.
 

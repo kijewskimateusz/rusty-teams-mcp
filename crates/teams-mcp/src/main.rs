@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use std::time::Duration;
-use teams_mcp::{BrowserChoice, OwnerCommand, RunMode};
+use teams_mcp::{BrowserChoice, OwnerCommand};
 
 #[derive(Parser)]
 #[command(
@@ -15,95 +15,93 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve MCP requests over stdin and stdout.
-    Stdio {
-        /// Use synthetic, read-only data without signing in.
-        #[arg(long)]
-        demo: bool,
-    },
-    #[command(hide = true)]
-    MenuSetup,
-    #[command(hide = true)]
-    MenuStatus,
-    #[command(hide = true)]
-    MenuLogin {
+    #[command(name = "menu-setup", hide = true)]
+    Setup,
+    #[command(name = "menu-status", hide = true)]
+    Status,
+    #[command(name = "menu-login", hide = true)]
+    Login {
         #[arg(long)]
         browser: Option<BrowserChoice>,
     },
-    #[command(hide = true)]
-    MenuVerify,
-    #[command(hide = true)]
-    MenuStop,
-    #[command(hide = true)]
-    MenuServer,
-    #[command(hide = true)]
-    MenuHttp {
-        #[arg(long)]
-        port: std::num::NonZeroU16,
-    },
-    #[command(hide = true)]
-    MenuToken {
-        #[arg(long)]
-        regenerate: bool,
-    },
-    #[command(hide = true)]
-    MenuRemove {
+    #[command(name = "menu-verify", hide = true)]
+    Verify,
+    #[command(name = "menu-stop", hide = true)]
+    Stop,
+    #[command(name = "menu-quit", hide = true)]
+    Quit,
+    #[command(name = "menu-reset-http", hide = true)]
+    ResetHttp {
         #[arg(long, required = true)]
         confirm: bool,
     },
-    #[command(hide = true)]
-    MenuPermissions,
-    #[command(hide = true)]
-    MenuDirectory,
-    #[command(hide = true)]
-    MenuReview,
-    #[command(hide = true)]
-    MenuPreview,
-    #[command(hide = true)]
-    MenuDecision,
+    #[command(name = "menu-http", hide = true)]
+    Http {
+        #[arg(long)]
+        port: std::num::NonZeroU16,
+    },
+    #[command(name = "menu-token", hide = true)]
+    Token {
+        #[arg(long)]
+        regenerate: bool,
+    },
+    #[command(name = "menu-remove", hide = true)]
+    Remove {
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
+    #[command(name = "menu-permissions", hide = true)]
+    Permissions,
+    #[command(name = "menu-directory", hide = true)]
+    Directory,
+    #[command(name = "menu-review", hide = true)]
+    Review,
+    #[command(name = "menu-preview", hide = true)]
+    Preview,
+    #[command(name = "menu-decision", hide = true)]
+    Decision,
 }
 
 async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mode = match command {
-        Command::Stdio { demo: true } => return teams_mcp::serve_demo().await,
-        Command::Stdio { demo: false } => RunMode::Stdio,
-        Command::MenuSetup => RunMode::Menu,
-        Command::MenuLogin { browser } => RunMode::Owner(OwnerCommand::Login { browser }),
-        Command::MenuVerify => RunMode::Owner(OwnerCommand::Verify),
-        Command::MenuStop => return Ok(teams_mcp::stop().await?),
-        Command::MenuRemove { confirm: true } => RunMode::Owner(OwnerCommand::Logout),
-        Command::MenuRemove { confirm: false } => {
+    let owner = match command {
+        Command::Setup => return Ok(teams_mcp::run_menu().await?),
+        Command::Login { browser } => OwnerCommand::Login { browser },
+        Command::Verify => OwnerCommand::Verify,
+        Command::Stop => return Ok(teams_mcp::stop().await?),
+        Command::Remove { confirm: true } => OwnerCommand::Logout,
+        Command::ResetHttp { confirm: true } => OwnerCommand::ResetHttp,
+        Command::ResetHttp { confirm: false } | Command::Remove { confirm: false } => {
             return Err(teams_mcp::Failure::InvalidRequest.into());
         }
-        Command::MenuHttp { port } => RunMode::Owner(OwnerCommand::Start { port: Some(port) }),
-        Command::MenuServer => RunMode::Owner(OwnerCommand::Start { port: None }),
-        Command::MenuToken { regenerate } => {
+        Command::Http { port } => OwnerCommand::Start { port },
+        Command::Quit => return Ok(teams_mcp::quit().await?),
+        Command::Token { regenerate } => {
             println!("{}", teams_mcp::menu_token(regenerate).await?);
             return Ok(());
         }
-        Command::MenuStatus => {
+        Command::Status => {
             println!("{}", serde_json::to_string(&teams_mcp::status().await?)?);
             return Ok(());
         }
-        Command::MenuPermissions | Command::MenuDirectory => {
+        Command::Permissions | Command::Directory => {
             println!(
                 "{}",
-                teams_mcp::menu_permissions(matches!(command, Command::MenuDirectory)).await?
+                teams_mcp::menu_permissions(matches!(command, Command::Directory)).await?
             );
             return Ok(());
         }
-        Command::MenuReview | Command::MenuPreview | Command::MenuDecision => {
+        Command::Review | Command::Preview | Command::Decision => {
             use teams_mcp::MenuReview;
             let review = match command {
-                Command::MenuReview => MenuReview::List,
-                Command::MenuPreview => MenuReview::Preview,
+                Command::Review => MenuReview::List,
+                Command::Preview => MenuReview::Preview,
                 _ => MenuReview::Decision,
             };
             println!("{}", teams_mcp::menu_review(review).await?);
             return Ok(());
         }
     };
-    Ok(teams_mcp::run(mode).await?)
+    Ok(teams_mcp::owner_command(owner).await?)
 }
 
 fn main() -> ExitCode {

@@ -1,10 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-15
-superseded-by:
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0044 — Use the signed-in Teams Web tab for MCP requests
+
+[ADR 0082](0082-http-only.md) replaces command-line sign-in and the
+client-bound browser lifetime. The menu manages the same isolated
+Teams Web session across client connections.
 
 ## Context
 

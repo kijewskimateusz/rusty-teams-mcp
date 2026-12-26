@@ -10,8 +10,8 @@ mod scheduled;
 mod search;
 mod view;
 
+use crate::Access;
 use chrono::{DateTime, Utc};
-use mcp::Access;
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::json;

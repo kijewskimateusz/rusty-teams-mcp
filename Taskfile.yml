@@ -75,7 +75,7 @@ tasks:
     cmds:
       - python3 -B {{.scripts | q}}/package-teams-mcp.py --check-host
       - python3 -B -m unittest discover -s {{.ROOT_DIR | q}}/scripts
-      - cargo fmt -p mcp -p teams-mcp --check
+      - cargo fmt -p teams-mcp --check
       - python3 -B {{.scripts | q}}/check-dependencies.py
       - cargo build --locked --offline {{.features}}
       - '{{.swift}} -typecheck {{.menu | q}}/*.swift'

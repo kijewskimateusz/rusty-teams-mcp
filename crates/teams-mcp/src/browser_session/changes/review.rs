@@ -38,7 +38,7 @@ async fn decide_middle_request(approve: bool) {
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
-    let listener = tokio::spawn(crate::control::serve(server.clone(), None));
+    let listener = tokio::spawn(crate::control::serve(server.clone()));
     let first_client = connect(&server).await;
     let second_client = connect(&server).await;
     let mut ids = Vec::new();

@@ -181,7 +181,8 @@ Base and token resource come from `POST teams.cloud.microsoft/api/authsvc/v1.0/a
 | Host + path | Method | Module | Used for |
 |---|---|---|---|
 | `127.0.0.1:9222/json/*`, `ws://127.0.0.1:9222/devtools/page/{id}` | GET, PUT, WS | `crates/session/src/http.rs`, `crates/session/src/transport.rs` | local CDP test fixtures only in this fork |
-| Client standard streams | JSON-RPC | `crates/mcp/src/stdio.rs` | MCP transport, no HTTP endpoint |
+| `127.0.0.1:{port}/mcp` | POST, GET, DELETE | `crates/teams-mcp/src/http.rs` | Streamable HTTP with Bearer authentication |
+| `127.0.0.1:{port}/healthz` | GET | `crates/teams-mcp/src/http.rs` | Static local health check |
 | Private profile owner connection | Same-user Unix socket | `crates/teams-mcp/src/control.rs` | change grants, review, login and local logout |
 | Private browser connection | Inherited Chromium DevTools pipe | `crates/browser/src/isolated.rs` | run authorized calls in the Teams tab |
 

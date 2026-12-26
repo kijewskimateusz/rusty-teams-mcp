@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import select
 import shutil
 import subprocess
 import sys
@@ -84,33 +85,36 @@ def stage(destination):
                 shutil.copytree(folder, target / name)
 
 
-def smoke(binary, home, args, expected, version):
-    def request(method, params, number=None):
-        data = {"jsonrpc": "2.0", "method": method, "params": params}
-        if number is not None:
-            data["id"] = number
-        return json.dumps(data) + "\n"
+def check_denied(helper, env, args):
+    result = subprocess.run([helper, *args], env=env, text=True, capture_output=True, timeout=10)
+    if result.returncode != 1 or result.stdout or result.stderr != "teams-mcp: login_required\n":
+        raise RuntimeError(f"Expected Teams verification before {args[0]}")
 
-    wire = request("initialize", {
-        "protocolVersion": "2025-11-25",
-        "capabilities": {},
-        "clientInfo": {"name": "release-check", "version": "1"},
-    }, 1)
-    wire += request("notifications/initialized", {})
-    wire += request("tools/list", {}, 2)
-    result = subprocess.run(
-        [binary, "stdio", *args], input=wire, text=True, capture_output=True,
-        cwd=binary.parent, timeout=30, check=True,
-        env={**os.environ, "TEAMS_MCP_HOME": str(home)},
-    )
-    messages = [json.loads(line) for line in result.stdout.splitlines()]
-    replies = {item["id"]: item["result"] for item in messages if "id" in item}
-    info = replies[1]["serverInfo"]
-    names = {tool["name"] for tool in replies[2]["tools"]}
-    if info["name"] != "teams-mcp" or info["version"] != version or names != expected:
-        raise RuntimeError("Unexpected server identity or tool list")
-    if result.stderr or any(home.glob("*.browser")):
-        raise RuntimeError("Unexpected diagnostic or browser launch during local discovery")
+
+def check_owner(helper, home):
+    """Check the private helper in the installed app without opening a browser."""
+    env = {**os.environ, "TEAMS_MCP_HOME": str(home)}
+    with subprocess.Popen([helper, "menu-setup"], env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
+        try:
+            if not select.select([owner.stderr], [], [], 10)[0] or os.read(owner.stderr.fileno(), 6) != b"ready\n":
+                raise RuntimeError("The menu helper did not start")
+            snapshot = subprocess.run([helper, "menu-status"], env=env, text=True,
+                                      capture_output=True, check=True, timeout=10)
+            status = json.loads(snapshot.stdout)
+            if (snapshot.stderr or status.get("state") != "login_required" or
+                    status.get("server") != "active" or status.get("owner_only") is not True):
+                raise RuntimeError("Unexpected status before verification")
+            check_denied(helper, env, ["menu-http", "--port", "40615"])
+            check_denied(helper, env, ["menu-token"])
+            stdout, stderr = owner.communicate(timeout=10)
+            if owner.returncode or stdout or stderr:
+                raise RuntimeError("Menu helper did not shut down cleanly")
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+    if any(home.glob("*.browser")) or any(home.glob("*.http.json")) or any(home.glob("*.sock")):
+        raise RuntimeError("Unexpected browser, credentials or socket after shutdown")
 
 
 def check_host():
@@ -178,14 +182,7 @@ def verify_package(images, work, root, version, nightly):
     helper = check_menu(installed, binary, menu_info(installed, version, nightly), work / "empty")
     check_cli(helper, version)
     check_channel(helper, work / "user", nightly)
-    home = work / "data"
-    smoke(helper, home, ["--demo"], {
-        "list_chats", "list_channels", "read_messages", "recent_messages",
-        "search_messages", "get_image",
-    }, version)
-    if home.exists():
-        raise RuntimeError("Demo mode must not create session data")
-    smoke(helper, home, [], {"session_status", "get_me"}, version)
+    check_owner(helper, work / "data")
     return verify_image(images, version, nightly, digest)
 
 

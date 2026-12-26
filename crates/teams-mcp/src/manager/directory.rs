@@ -1,5 +1,5 @@
 //! Directory pages for the local owner only. No MCP tool invokes this path.
-use mcp::Access;
+use crate::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

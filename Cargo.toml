@@ -4,7 +4,6 @@ members = [
     "crates/chatsvc",
     "crates/core",
     "crates/graph",
-    "crates/mcp",
     "crates/session",
     "crates/store",
     "crates/teams-mcp",
@@ -40,7 +39,6 @@ uuid = { version = "1", default-features = false, features = ["v4"] }
 session = { path = "crates/session" }
 graph = { path = "crates/graph" }
 store = { path = "crates/store" }
-mcp = { path = "crates/mcp" }
 teams-core = { path = "crates/core" }
 chatsvc = { path = "crates/chatsvc" }
 browser = { path = "crates/browser" }

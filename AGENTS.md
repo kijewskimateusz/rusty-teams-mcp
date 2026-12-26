@@ -1,6 +1,6 @@
 # AGENTS.md
 
-teams-mcp is a local Rust MCP server for Microsoft Teams. It uses stdio or local Streamable HTTP and one isolated Teams Web session.
+teams-mcp is a local Rust MCP server for Microsoft Teams. It uses local Streamable HTTP and one isolated Teams Web session.
 
 ## Read first
 
@@ -16,14 +16,14 @@ These project rules override the defaults in `.agents/skills/`. Pass the relevan
 - Use the shared [glossary](GLOSSARY.md) and [domain guide](docs/agents/domain.md). For `grill-with-docs`, `domain-modeling` and architecture work, record decisions only in `docs/decisions/`. Mark replaced records as superseded and link to their successors. Never delete them or create `docs/adr/`.
 - When a new ADR partially replaces or extends an earlier decision, link to it from the earlier record and its index entry. Explain which rules change and which remain in effect. Preserve the original rationale and existing successor links.
 - Use [GitHub Issues for this fork](docs/agents/issue-tracker.md). The tracker is already configured. Before implementing a feature, verify that a maintainer applied `status: accepted` to its issue. Never grant that label yourself.
-- For `diagnosing-bugs` and `tdd`, use synthetic fixtures. Never request, capture or replay a real account's traffic, HAR, logs or screenshots, even with secrets redacted. The stdio demo is read-only. Test writes with `cargo test --locked -p teams-mcp --lib browser_session::changes::`.
+- For `diagnosing-bugs` and `tdd`, use synthetic fixtures. Never request, capture or replay a real account's traffic, HAR, logs or screenshots, even with secrets redacted. Test writes with `cargo test --locked -p teams-mcp --lib browser_session::changes::`.
 - For `code-review` before a PR leaves draft, use the [review rules below](#before-the-pr-leaves-draft) and the [tracker guide](docs/agents/issue-tracker.md#review). Both reviewers must examine the committed diff even when there is no spec.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| Run with demo data | `cargo run --locked -p teams-mcp -- stdio --demo` |
+| Test HTTP with synthetic Teams data | `cargo test --locked -p teams-mcp --lib browser_session::menu::` |
 | Format | `cargo fmt -p <package>`, never `cargo fmt --all` |
 | Test a changed module | `cargo test --locked -p <package> <module>`. Use the name from the crate manifest. The package for `crates/core` is `teams-core`. |
 | Native workspace checks | `task test` with Task 3.48+ and cached dependencies. Add `TAG=nightly` for the separate installation |
@@ -37,11 +37,11 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 ## Rules
 
 - If a commit relates to a GitHub issue, end its message with `Resolves #123` using the actual issue number.
-- No data from a real Teams account in code, tests, logs or screenshots. Use `--demo`.
+- No data from a real Teams account in code, tests, logs or screenshots. Use synthetic fixtures.
 - Testing on a real account follows the table in `GUARDRAILS.md`: nothing to other people without the account owner's yes, clean up afterwards.
 - Teams behaviour you copy needs a source. `docs/research/` is local and may be missing. Name the source in the PR (Teams docs, a screenshot, the web client). If you have none, ask in the issue.
 - Test owner controls through the macOS menu and private Rust helper with an isolated synthetic profile. Keep permission edits and write decisions out of MCP.
-- Keep stdout for MCP frames. Preserve the owner approval, conversation scope and profile isolation checks.
+- Keep owner credentials out of MCP and logs. Preserve the owner approval, conversation scope and profile isolation checks.
 - The desktop forks under `vendor/` were removed. Explain any vendoring change in the commit body.
 
 ## Where a change lives
@@ -50,7 +50,7 @@ The only supported platform is macOS on Apple Silicon. Use native Rust (`aarch64
 |---|---|
 | macOS menu bar and local status | `macos/`, `crates/teams-mcp/src/control.rs` and `scripts/package-teams-mcp.py` |
 | Commands, live tools and permissions | `crates/teams-mcp/src/` and `crates/teams-mcp/README.md` |
-| MCP stdio and demo | `crates/mcp/src/stdio.rs` and `crates/mcp/src/tools.rs` |
+| Streamable HTTP and live tools | `crates/teams-mcp/src/http.rs` and `crates/teams-mcp/src/tools.rs` |
 | Login and session | `crates/teams-mcp/src/web.rs`, `crates/browser/src/`, `crates/session/src/` |
 | Microsoft APIs | `crates/graph/src/`, `crates/chatsvc/src/` and `docs/research/internal-endpoints.md` |
 | Shared models, message processing and storage | `crates/core/src/` and `crates/store/src/` |

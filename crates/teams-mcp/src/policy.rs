@@ -1,11 +1,30 @@
 //! Explicit owner grants, independent of the client's read grants.
-use mcp::Access;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use crate::error::{Failure, Result};
 use crate::profile::Settings;
 use crate::requests::allowed;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    None,
+    Selected(BTreeSet<String>),
+    All,
+}
+
+impl Access {
+    pub fn allows(&self, conversation_id: &str) -> bool {
+        match self {
+            Access::None => false,
+            Access::Selected(ids) => ids.contains(conversation_id),
+            Access::All => true,
+        }
+    }
+}
 
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

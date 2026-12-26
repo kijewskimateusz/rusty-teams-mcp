@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn buffered_pages_keep_continuous_scope_after_restoring_a_grant() {
-        use mcp::Access;
+        use crate::Access;
         let mut cache = Cache::default();
         let a = "19:a@thread.v2";
         let b = "19:b@thread.v2";
@@ -663,7 +663,7 @@ mod tests {
             .prepare(
                 &read,
                 &Settings {
-                    chats: mcp::Access::All,
+                    chats: crate::Access::All,
                     ..Default::default()
                 },
             )

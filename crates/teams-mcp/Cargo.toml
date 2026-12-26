@@ -20,7 +20,6 @@ clap.workspace = true
 directories.workspace = true
 futures-util.workspace = true
 graph.workspace = true
-mcp.workspace = true
 rmcp = { version = "=3.5.1", features = ["server", "macros", "transport-streamable-http-server"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -30,7 +29,7 @@ teams-core.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 sha2 = "0.10"
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["signal", "io-std"] }
 tokio-util = "0.7"
 libc = "0.2"
 getrandom = "0.4"

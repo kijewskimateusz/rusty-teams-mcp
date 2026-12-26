@@ -1,14 +1,9 @@
 use std::path::Path;
 use std::process::Stdio;
-
-use rmcp::model::{CallToolRequestParams, ClientConfig};
-use rmcp::service::RunningService;
-use rmcp::{RoleClient, ServiceExt};
-use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-pub struct Server {
-    pub client: RunningService<RoleClient, ClientConfig>,
+pub struct Helper {
     pub child: Child,
 }
 
@@ -18,32 +13,31 @@ pub fn cli(root: &Path) -> Command {
     command
 }
 
-impl Server {
+impl Helper {
     pub async fn start(root: &Path) -> Self {
         let mut child = cli(root)
-            .arg("stdio")
+            .arg("menu-setup")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
-        let client = ClientConfig::default().serve(transport).await.unwrap();
-        Self { client, child }
+        let mut ready = String::new();
+        let mut reader = BufReader::new(child.stderr.as_mut().unwrap());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            reader.read_line(&mut ready),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ready, "ready\n");
+        Self { child }
     }
 
-    pub async fn call(&self, name: &'static str, args: Value, error: bool) -> Value {
-        let request =
-            CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone());
-        let result = self.client.call_tool(request).await.unwrap();
-        assert_eq!(result.is_error, Some(error), "{result:?}");
-        result.structured_content.unwrap()
-    }
-
-    pub async fn close(mut self) {
-        self.client.close().await.unwrap();
+    pub async fn close(self) {
         let output = self.child.wait_with_output().await.unwrap();
         assert!(output.status.success());
-        assert!(output.stderr.is_empty());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
     }
 }

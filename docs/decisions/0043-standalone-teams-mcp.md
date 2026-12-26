@@ -1,10 +1,13 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-15
-superseded-by:
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0043 — Run Teams MCP on demand over stdio
+
+[ADR 0082](0082-http-only.md) replaces the stdio process model. Keep
+on-demand reads and owner review outside MCP.
 
 ## Context
 

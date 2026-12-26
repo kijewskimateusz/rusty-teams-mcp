@@ -1,6 +1,6 @@
 //! Stateful synthetic Teams endpoints. The default read fixtures still reject
 //! every unexpected write. Only these cases enable the mutable fake.
-mod client;
+pub(super) mod client;
 mod collections;
 mod journal;
 mod operation_wait;
@@ -863,17 +863,13 @@ async fn read_horizon_unread_bookmark_and_notification_are_distinct_explicit_wri
 #[tokio::test]
 async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
     use crate::control::owner_request;
-    use rmcp::ServiceExt;
-    use rmcp::model::{CallToolRequestParams, ClientConfig};
+    use rmcp::model::CallToolRequestParams;
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     grant(&manager, Some(CHAT), &[Send], false).await;
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
-    let (client, server) = tokio::io::duplex(128 * 1024);
-    let (input, output) = tokio::io::split(server);
-    let task = tokio::spawn(crate::tools::LiveTools::run(manager.clone(), input, output));
-    let mut client = ClientConfig::default().serve(client).await.unwrap();
+    let (port, listener) = menu::launch(&manager).await;
+    let mut client = menu::connect(port, &menu::token(&manager, false).await).await;
     let req = |name: &'static str, args: Value| {
         CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
     };
@@ -918,7 +914,6 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
     assert_eq!(retry.structured_content.as_ref().unwrap(), &receipt);
     assert_eq!(fake.sent().len(), 1);
     client.close().await.unwrap();
-    task.await.unwrap().unwrap();
     listener.abort();
     let _ = listener.await;
     manager.shutdown().await.unwrap();
@@ -1655,7 +1650,7 @@ async fn menu_review_includes_other_writes_and_binds_decisions_to_the_preview() 
     grant(&manager, Some(CHAT), &[React], false).await;
     grant(&manager, Some(CHAT), &[Send], false).await;
     grant(&manager, Some(CHANNEL), &[Send], false).await;
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let listener = tokio::spawn(crate::control::serve(manager.clone()));
     let reaction = Intent::AddReaction(input(json!({
         "conversation_id": CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
     })));

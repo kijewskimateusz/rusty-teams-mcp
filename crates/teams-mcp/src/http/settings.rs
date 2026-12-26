@@ -20,6 +20,8 @@ pub const DEFAULT_PORT: NonZeroU16 = NonZeroU16::new(if cfg!(feature = "nightly"
 pub(super) struct Settings {
     pub port: NonZeroU16,
     pub token: String,
+    #[serde(default)]
+    pub start_on_launch: bool,
 }
 
 impl Settings {
@@ -31,7 +33,11 @@ impl Settings {
         for byte in bytes {
             write!(token, "{byte:02x}").unwrap();
         }
-        Ok(Self { port, token })
+        Ok(Self {
+            port,
+            token,
+            start_on_launch: false,
+        })
     }
 
     pub fn load(profile: &Profile) -> Result<Option<Self>> {
@@ -72,8 +78,30 @@ impl Settings {
     }
 }
 
-pub(crate) fn saved_port(profile: &Profile) -> Option<u16> {
-    Settings::load(profile).ok().flatten().map(|s| s.port.get())
+/// Only the owner sees these fields. A corrupt file must never look like a fresh install.
+#[derive(Default, Serialize)]
+pub(crate) struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_port: Option<u16>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_on_launch: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub http_settings_invalid: bool,
+}
+
+pub(crate) fn snapshot(profile: &Profile) -> Snapshot {
+    match Settings::load(profile) {
+        Ok(Some(saved)) => Snapshot {
+            http_port: Some(saved.port.get()),
+            start_on_launch: saved.start_on_launch,
+            ..Default::default()
+        },
+        Ok(None) => Snapshot::default(),
+        Err(_) => Snapshot {
+            http_settings_invalid: true,
+            ..Default::default()
+        },
+    }
 }
 
 pub(crate) fn http_token(profile: &Profile, regenerate: bool) -> Result<String> {
@@ -81,7 +109,33 @@ pub(crate) fn http_token(profile: &Profile, regenerate: bool) -> Result<String> 
     if !regenerate && let Some(settings) = saved {
         return Ok(settings.token);
     }
-    let settings = Settings::generate(saved.map_or(DEFAULT_PORT, |s| s.port))?;
+    let mut settings = Settings::generate(saved.as_ref().map_or(DEFAULT_PORT, |s| s.port))?;
+    settings.start_on_launch = saved.is_some_and(|s| s.start_on_launch);
     settings.save(profile)?;
     Ok(settings.token)
+}
+
+pub(crate) fn disable_startup(profile: &Profile) -> Result<()> {
+    if let Some(mut settings) = Settings::load(profile)?
+        && settings.start_on_launch
+    {
+        settings.start_on_launch = false;
+        settings.save(profile)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn reset(profile: &Profile) -> Result<()> {
+    // Replace only our own damaged settings. Never follow a link or
+    // overwrite a valid file that changed while the prompt was open.
+    let metadata = profile.file("http.json").symlink_metadata()?;
+    // SAFETY: geteuid has no preconditions.
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || Settings::load(profile).is_ok()
+    {
+        return Err(Failure::ProfileUnavailable);
+    }
+    Settings::generate(DEFAULT_PORT)?.save(profile)
 }

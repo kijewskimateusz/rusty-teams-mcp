@@ -1,10 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
-superseded-by:
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0049 — Build and distribute the standalone server
+
+[ADR 0082](0082-http-only.md) retires the stdio transport and offline
+demo. The [workspace boundary](0054-server-source-boundary.md) and
+[DMG verification](0069-release-dmg.md) still apply.
 
 ## Context
 

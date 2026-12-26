@@ -19,7 +19,7 @@ Most of this code is written with AI agents, and that is welcome here. Just say 
 | Review before the PR | At least two independent reviews of the local diff, each by a reviewer that did not write the change (a fresh agent session or subagent, or a review command). Fix or answer every valid finding and list them in the PR. Details in [AGENTS.md](AGENTS.md#before-the-pr-leaves-draft). |
 | Report only what ran | Say what you tested and what you could not run. No "works" without a run. For native results include the app version, macOS version and tested SHA. A bug report names the version and OS where it happens. |
 | Keep it short | A summary of a few sentences. Long generated descriptions get sent back. |
-| No real data | Nothing from a real Teams account in code, tests, logs or screenshots: no names, chats, ids or tokens. Use `--demo`. |
+| No real data | Nothing from a real Teams account in code, tests, logs or screenshots: no names, chats, ids or tokens. Use synthetic fixtures. |
 
 ## Pull requests
 
@@ -70,7 +70,7 @@ A pending required result prevents a normal merge once the
 
 Follow the [server build instructions](README.md#build-and-test-from-source) on a Mac with Apple Silicon. Run `cargo test --locked -p <package> <module>` for the modules you change. For workspace and packaging changes run `task test`. It uses cached dependencies. Keep account tests separate, with explicit grants and a disposable profile.
 
-The active workspace is listed in [Cargo.toml](Cargo.toml). The server demo runs with `cargo run --locked -p teams-mcp -- stdio --demo`. The client communicates over standard streams, so keep stdout free of unrelated output.
+The active workspace is listed in [Cargo.toml](Cargo.toml). Run `cargo test --locked -p teams-mcp --lib browser_session::` to test local HTTP clients against synthetic Teams data. Use the private owner channel to test changes to access and approvals.
 
 ### Portable checks
 

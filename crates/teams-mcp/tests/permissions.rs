@@ -1,5 +1,5 @@
 mod common;
-use common::{Server, cli};
+use common::{Helper, cli};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -29,13 +29,13 @@ async fn picker(root: &Path, edits: Value) -> Output {
 async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() {
     let dir = tempfile::tempdir().unwrap();
     let root = &dir.path().join("data");
-    Server::start(root).await.close().await;
+    Helper::start(root).await.close().await;
     let settings = json!({"identity":{"user_id":"example","tenant_id":"org"},"browser":"chrome","chats":"all","mismatch":false});
     let path = root.join("p-work.json");
     fs::write(&path, settings.to_string()).unwrap();
     for active in [false, true] {
         let server = if active {
-            Some(Server::start(root).await)
+            Some(Helper::start(root).await)
         } else {
             None
         };
@@ -84,43 +84,10 @@ async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() 
 }
 
 #[tokio::test]
-async fn migration_preserves_scopes_but_discards_automatic_consent() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = &dir.path().join("data");
-    Server::start(root).await.close().await;
-    for (field, mode) in [
-        ("send_mode", json!("review")),
-        ("send_mode", json!("direct")),
-        ("direct_send", json!(true)),
-        ("send_mode", json!("off")),
-    ] {
-        let profile = json!({"identity":{"user_id":"example","tenant_id":"org"},"browser":"chrome","chats":{"selected":["48:notes"]},"channels":"all","mismatch":false, field:mode,
-          "grants":[{"permission":"upload","conversation_id":"48:notes","automatic":true}]});
-        fs::write(root.join("p-work.json"), profile.to_string()).unwrap();
-        let server = Server::start(root).await;
-        let status = server.call("session_status", json!({}), false).await;
-        assert_eq!(status["skip_review"], false);
-        assert_eq!(
-            status["send_chats"],
-            if mode == "off" { "none" } else { "selected" }
-        );
-        assert_eq!(
-            status["send_channels"],
-            if mode == "off" { "none" } else { "all" }
-        );
-        assert_eq!(status["grants"][0]["permission"], "upload");
-        assert!(status["grants"][0].get("automatic").is_none());
-        let tools = server.client.list_all_tools().await.unwrap();
-        assert_eq!(tools.iter().any(|t| t.name == "upload_file"), mode != "off");
-        server.close().await;
-    }
-}
-
-#[tokio::test]
 async fn offline_removal_requires_confirmation_and_clears_the_complete_profile() {
     let dir = tempfile::tempdir().unwrap();
     let root = &dir.path().join("offline");
-    Server::start(root).await.close().await;
+    Helper::start(root).await.close().await;
     let profile = json!({"identity":{"user_id":"example","tenant_id":"org"},"browser":"chrome","chats":"all","channels":"none","send_chats":"all","send_channels":"none","skip_review":true,"mismatch":false});
     let browser = root.join("p-work.browser");
     fs::create_dir(&browser).unwrap();
@@ -157,10 +124,10 @@ async fn offline_removal_requires_confirmation_and_clears_the_complete_profile()
             .unwrap()
             .all(|file| file.unwrap().file_name() == "p-work.lock")
     );
-    let server = Server::start(root).await;
-    let status = server.call("session_status", json!({}), false).await;
-    assert_eq!(status["state"], "login_required");
-    assert_eq!(status["skip_review"], false);
-    assert_eq!(status["chat_access"], "none");
-    server.close().await;
+    let status = cli(root).arg("menu-status").output().await.unwrap();
+    let snapshot: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        snapshot,
+        json!({"server":"inactive","state":"login_required"})
+    );
 }

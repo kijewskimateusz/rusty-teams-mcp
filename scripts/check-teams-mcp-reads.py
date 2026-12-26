@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-import threading
+from http.client import HTTPConnection
 import time
 
 
@@ -38,8 +38,10 @@ def require(condition, label):
 
 
 class Client:
-    def __init__(self, process):
-        self.process = process
+    def __init__(self, port, token):
+        self.port = port
+        self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream"}
         self.number = 0
 
     def rpc(self, method, params, notify=False):
@@ -47,21 +49,29 @@ class Client:
         if not notify:
             self.number += 1
             request["id"] = self.number
-        self.process.stdin.write(json.dumps(request) + "\n")
-        self.process.stdin.flush()
-        if notify:
-            return
-        timer = threading.Timer(150, self.process.kill)
-        timer.start()
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=150)
         try:
-            for line in self.process.stdout:
-                reply = json.loads(line)
-                if reply.get("id") == self.number:
-                    require("result" in reply, "MCP request failed")
-                    return reply["result"]
-            raise CheckFailed("MCP process stopped")
+            connection.request("POST", "/mcp", json.dumps(request), self.headers)
+            with connection.getresponse() as response:
+                require(response.status in (200, 202), "MCP request failed")
+                if method == "initialize":
+                    session = response.getheader("Mcp-Session-Id")
+                    require(session, "Missing MCP session")
+                    self.headers.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": "2025-11-25"})
+                if notify:
+                    return
+                if response.headers.get_content_type() == "text/event-stream":
+                    replies = (json.loads(line[5:]) for line in response
+                               if line.startswith(b"data:") and line[5:].strip())
+                else:
+                    replies = [json.load(response)]
+                for reply in replies:
+                    if reply.get("id") == self.number:
+                        require("result" in reply, "MCP request failed")
+                        return reply["result"]
+                raise CheckFailed("Missing MCP response")
         finally:
-            timer.cancel()
+            connection.close()
 
     def call(self, name, **args):
         reply = self.rpc("tools/call", {"name": name, "arguments": args})
@@ -172,52 +182,45 @@ def run(binary, home, collections=False):
     require(menu.is_file(), "Choose the helper inside the matching Teams MCP app")
     print("Quit other Teams MCP menus before using the disposable test connection.", flush=True)
     input("Press Return to start the test menu. ")
-    with subprocess.Popen([binary, "stdio"], env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          encoding="utf-8") as process:
-        client = Client(process)
+    def helper(*args):
+        return subprocess.check_output([binary, *args], env=env, stderr=subprocess.DEVNULL,
+                                       timeout=10, text=True).strip()
+
+    with subprocess.Popen([menu], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as panel:
         try:
+            print("Use the test menu to sign in and allow reading all chats and channels.")
+            if collections:
+                print("Enable Read saved messages as well.")
+            input("Leave all other permissions off, choose Start Server and press Return. ")
+            snapshot = json.loads(helper("menu-status"))
+            require(snapshot.get("verified") and not snapshot.get("owner_only")
+                    and snapshot["server"] == "active", "Expected a verified running server")
+            client = Client(snapshot["http_port"], helper("menu-token"))
             client.rpc("initialize", {
                 "protocolVersion": "2025-11-25", "capabilities": {},
                 "clientInfo": {"name": "read-check", "version": "1"},
             })
             client.rpc("notifications/initialized", {}, notify=True)
-            require(client.call("session_status")["state"] == "login_required", "Expected empty session")
-            with subprocess.Popen([menu], env=env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as panel:
-                try:
-                    print("Use the test menu to sign in and allow reading all chats and channels.")
-                    if collections:
-                        print("Enable Read saved messages as well.")
-                    input("Leave all other permissions off and press Return. ")
-                    status = client.call("session_status")
-                    require(status["state"] in ("ready", "degraded")
-                            and status["chat_access"] == status["channel_access"] == "all"
-                            and status["activity_access"] == "none"
-                            and status["saved_access"] == collections
-                            and not status["grants"] and not status["write"]
-                            and not status["skip_review"], "Unexpected settings")
-                    if collections:
-                        check_collections(client)
-                    else:
-                        check_reads(client)
-                finally:
-                    try:
-                        input("Confirm Remove connection in the test menu, then press Return. ")
-                        if process.poll() is None:
-                            require(client.call("session_status")["state"] == "login_required", "Logout failed")
-                    finally:
-                        if panel.poll() is None:
-                            panel.terminate()
+            status = client.call("session_status")
+            require(status["state"] in ("ready", "degraded")
+                    and status["chat_access"] == status["channel_access"] == "all"
+                    and status["activity_access"] == "none"
+                    and status["saved_access"] == collections
+                    and not status["grants"] and not status["write"]
+                    and not status["skip_review"], "Unexpected settings")
+            if collections:
+                check_collections(client)
+            else:
+                check_reads(client)
         finally:
-            process.stdin.close()
             try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            require(all(p.name == "p-work.lock" for p in home.iterdir()), "Session data remained")
-            print("Local session removed", flush=True)
+                input("Confirm Remove connection in the test menu, then press Return. ")
+                require(all(p.name == "p-work.lock" for p in home.iterdir()), "Session data remained")
+                print("Local session removed", flush=True)
+            finally:
+                if panel.poll() is None:
+                    panel.terminate()
 
 
 if __name__ == "__main__":

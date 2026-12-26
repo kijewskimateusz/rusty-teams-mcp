@@ -1310,22 +1310,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mcp"
-version = "0.11.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "rmcp",
- "serde",
- "serde_json",
- "store",
- "thiserror",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2446,7 +2430,6 @@ dependencies = [
  "hyper-util",
  "image",
  "libc",
- "mcp",
  "percent-encoding",
  "reqwest",
  "rmcp",

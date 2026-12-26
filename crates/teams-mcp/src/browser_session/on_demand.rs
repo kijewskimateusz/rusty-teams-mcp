@@ -1,11 +1,42 @@
-mod common;
-
-use std::time::Duration;
-
-use common::{Server, cli};
-use rmcp::model::CallToolRequestParams;
-use serde_json::json;
+//! Tool discovery and validation use a private loopback listener with a
+//! synthetic profile. Any attempt to launch Teams fails the test.
+use super::*;
+use rmcp::model::{CallToolRequestParams, ClientConfig};
+use std::fs;
 use tokio::time::timeout;
+
+struct Server {
+    client: rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
+    task: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl Server {
+    async fn start(root: &std::path::Path) -> Self {
+        let profile = Profile::at(root.to_owned()).unwrap();
+        let manager = Manager::new(
+            profile,
+            Arc::new(|_, _, _| panic!("unexpected browser launch")),
+        )
+        .unwrap();
+        let (port, secret, task) = changes::client::http_server(&manager);
+        let client = menu::connect(port, &secret).await;
+        Self { client, task }
+    }
+
+    pub async fn call(&self, name: &'static str, args: Value, error: bool) -> Value {
+        let request =
+            CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone());
+        let result = self.client.call_tool(request).await.unwrap();
+        assert_eq!(result.is_error, Some(error), "{result:?}");
+        result.structured_content.unwrap()
+    }
+
+    async fn close(mut self) {
+        self.client.close().await.unwrap();
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
 
 async fn with_settings(root: &std::path::Path, settings: &serde_json::Value) -> Server {
     std::fs::write(root.join("p-work.json"), settings.to_string()).unwrap();
@@ -33,6 +64,10 @@ async fn initialize_discovery_and_status_do_not_open_a_browser() {
         let status = server.call("session_status", json!({}), false).await;
         assert_eq!(status["state"], "login_required");
         assert!(status["last_verified_at"].is_null());
+        let peer = server.client.peer_info().unwrap();
+        let info = peer.server_info.as_ref().unwrap();
+        assert_eq!(info.name, "teams-mcp");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         let tools = server.client.list_all_tools().await.unwrap();
         let tool = tools.iter().find(|t| t.name == "session_status").unwrap();
         let schema = tool.output_schema.as_ref().unwrap();
@@ -60,7 +95,7 @@ async fn initialize_discovery_and_status_do_not_open_a_browser() {
 }
 
 #[tokio::test]
-async fn stored_read_permissions_are_local_and_retired_commands_cannot_change_them() {
+async fn stored_read_permissions_are_local_and_filter_discovery() {
     timeout(Duration::from_secs(25), async {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("data");
@@ -73,12 +108,6 @@ async fn stored_read_permissions_are_local_and_retired_commands_cannot_change_th
             server.call("session_status", json!({}), false).await["state"],
             "unverified"
         );
-        let grant = cli(&root)
-            .args(["access", "--allow-chat", "48:notes"])
-            .output()
-            .await
-            .unwrap();
-        assert!(!grant.status.success());
         server.close().await;
         let mut settings = settings;
         settings["chats"] = json!({"selected":["48:notes"]});
@@ -118,12 +147,6 @@ async fn stored_read_permissions_are_local_and_retired_commands_cannot_change_th
             )
             .await;
         assert_eq!(invalid["code"], "invalid_request");
-        let revoke = cli(&root)
-            .args(["access", "--deny-chats"])
-            .output()
-            .await
-            .unwrap();
-        assert!(!revoke.status.success());
         server.close().await;
         settings["chats"] = json!("none");
         let server = with_settings(&root, &settings).await;
@@ -157,25 +180,6 @@ async fn check_channel_grants() {
     let server = Server::start(&root).await;
     assert_eq!(tools(&server).await, ["get_me", "session_status"]);
     let channel = "19:example@thread.tacv2";
-    for flags in [
-        vec!["--allow-channel", "48:notes"],
-        vec!["--allow-chat", channel],
-        vec!["--allow-channel", channel, "--deny-channels"],
-        vec!["--allow-all-chats", "--deny-chats"],
-        vec!["--allow-activity", "--deny-activity"],
-        vec!["--allow-saved", "--deny-saved"],
-    ] {
-        assert!(
-            !cli(&root)
-                .arg("access")
-                .args(flags)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
-    }
     server.close().await;
     let mut settings = settings;
     settings["channels"] = json!({"selected":[channel]});
@@ -427,14 +431,6 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         assert_eq!(tools(&server).await.len(),21);
         let write=|id:&str|json!({"conversation_id":id,"text":"fixture","idempotency_key":"test-only"});
         assert_eq!(server.call("write_message",write("48:notes"),true).await["code"],"access_denied");
-        let run=|cmd:&str,flags:Vec<&'static str>,success:bool|{
-            let mut command=cli(&root);
-            command.arg(cmd).args(flags).stdin(std::process::Stdio::null());
-            async move {
-                let out=command.output().await.unwrap();
-                assert_eq!(out.status.success(),success,"{out:?}");
-            }
-        };
         let mut settings=settings;
         let mut grants=Vec::new();
         macro_rules! profile {
@@ -445,24 +441,15 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
                 let $server=with_settings(&root,&settings).await;
             }
         }
-        run("review",vec![],false).await;
         settings["saved"]=json!(true);
-        run("policy",vec!["--conversation","48:notes","--allow","follow"],false).await;
         assert_eq!(server.call("download_file",json!({"conversation_id":"48:notes","message_id":"1","file_id":"a".repeat(64)}),true).await["code"],"access_denied");
         profile!(server,"48:notes","download");
         assert_eq!(server.call("session_status",json!({}),false).await["write"],false);
         assert!(tools(&server).await.iter().any(|name|name=="download_file"));
         assert!(!tools(&server).await.iter().any(|name|name=="get_operation"));
-        run("policy",vec!["--conversation","48:notes","--allow","download","--without-review","--permanent"],false).await;
         assert_eq!(server.call("download_file",json!({"conversation_id":"48:notes","message_id":"1","file_id":"https://example.org"}),true).await["code"],"invalid_request");
         assert_eq!(server.call("translate_message",json!({"conversation_id":"48:notes","message_id":"1","to_language":"../invalid"}),true).await["code"],"invalid_request");
-        run("policy",vec!["--conversation","19:outside@thread.v2","--allow","send"],false).await;
-        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review"],false).await;
-        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review","--minutes","2"],false).await;
         profile!(server,"48:notes","send","react","edit","delete","restore","read_state","notification","save","pin","forward","upload");
-        run("policy",vec!["--conversation","48:notes","--allow","schedule"],false).await;
-        run("policy",vec!["--conversation","48:notes","--allow","scheduled-read"],false).await;
-        run("policy",vec!["--conversation","48:notes","--allow","channel-notifications"],false).await;
         let channel = "19:example@thread.tacv2";
         assert_eq!(server.call("list_scheduled",json!({"conversation_id":channel}),true).await["code"],"access_denied");
         assert_eq!(server.call("get_channel_notifications",json!({"conversation_id":"48:notes"}),true).await["code"],"access_denied");
@@ -495,7 +482,6 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         assert_eq!(server.call("save_message",json!({"idempotency_key":"invalid","target":{"conversation_id":"48:notes","message_id":"001"}}),true).await["code"],"invalid_request");
         assert_eq!(server.call("pin_message",json!({"idempotency_key":"denied","target":{"conversation_id":"19:example@thread.tacv2","message_id":"1","thread_root_id":"1"}}),true).await["code"],"access_denied");
         assert_eq!(server.call("write_message",write("19:outside@thread.v2"),true).await["code"],"access_denied");
-        run("policy",vec!["--conversation","48:notes","--allow","send","--without-review","--minutes","1"],false).await;
         let status=server.call("session_status",json!({}),false).await;
         assert!(status.get("automatic_until").is_none());
         assert_eq!(status["skip_review"],false);
@@ -508,4 +494,37 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         assert!(!root.join("p-work.operations.sqlite3").exists());
         server.close().await;
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn migration_preserves_scopes_but_discards_automatic_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = &dir.path().join("data");
+    Server::start(root).await.close().await;
+    for (field, mode) in [
+        ("send_mode", json!("review")),
+        ("send_mode", json!("direct")),
+        ("direct_send", json!(true)),
+        ("send_mode", json!("off")),
+    ] {
+        let profile = json!({"identity":{"user_id":"example","tenant_id":"org"},"browser":"chrome","chats":{"selected":["48:notes"]},"channels":"all","mismatch":false, field:mode,
+          "grants":[{"permission":"upload","conversation_id":"48:notes","automatic":true}]});
+        fs::write(root.join("p-work.json"), profile.to_string()).unwrap();
+        let server = Server::start(root).await;
+        let status = server.call("session_status", json!({}), false).await;
+        assert_eq!(status["skip_review"], false);
+        assert_eq!(
+            status["send_chats"],
+            if mode == "off" { "none" } else { "selected" }
+        );
+        assert_eq!(
+            status["send_channels"],
+            if mode == "off" { "none" } else { "all" }
+        );
+        assert_eq!(status["grants"][0]["permission"], "upload");
+        assert!(status["grants"][0].get("automatic").is_none());
+        let tools = server.client.list_all_tools().await.unwrap();
+        assert_eq!(tools.iter().any(|t| t.name == "upload_file"), mode != "off");
+        server.close().await;
+    }
 }

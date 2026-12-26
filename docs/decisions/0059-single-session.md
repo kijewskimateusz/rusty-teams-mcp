@@ -1,9 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0059 — Use one Teams session per installation
+
+[ADR 0082](0082-http-only.md) replaces the single-client stdio restriction.
+Multiple MCP sessions share the installation's Teams session, profile lock,
+grants and operation journal.
 
 ## Context
 

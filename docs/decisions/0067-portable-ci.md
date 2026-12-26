@@ -8,6 +8,9 @@ superseded-by: 0071-pr-checks.md
 
 Superseded by [ADR 0071](0071-pr-checks.md), which keeps the seven suites
 and requires a separate result for the pull request itself.
+[ADR 0084](0084-offline-transport-checks.md) replaces the stdio
+integration checks with synthetic HTTP and private helper checks.
+The Linux executable remains test-only.
 
 ## Context
 

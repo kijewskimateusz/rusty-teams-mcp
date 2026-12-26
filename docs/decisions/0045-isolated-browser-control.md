@@ -1,10 +1,14 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-15
-superseded-by:
+superseded-by: 0082-http-only.md
 ---
 
 # ADR 0045 — Keep browser control private to the MCP process
+
+[ADR 0082](0082-http-only.md) replaces the separate-profile requirement
+for additional clients. The browser stays isolated and its control pipe
+remains private to the helper.
 
 ## Context
 

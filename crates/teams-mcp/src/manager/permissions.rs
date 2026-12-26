@@ -1,11 +1,11 @@
 //! Private, revision-bound edits from the menu. Never read or edit the profile
 //! outside the live, verified owner session.
 use super::{Local, Manager, Phase};
+use crate::Access;
 use crate::error::{Failure, Result};
 use crate::policy::Grant;
 use crate::profile::{ActivityAccess, OwnerCommand, Profile, Settings, validate_access};
 use crate::requests::Read;
-use mcp::Access;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
 use tokio_util::sync::CancellationToken;

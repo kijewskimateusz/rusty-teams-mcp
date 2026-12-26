@@ -5,12 +5,13 @@ mod changes;
 mod events;
 mod history;
 mod menu;
+mod on_demand;
 mod search;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mcp::Access;
+use crate::Access;
 use serde_json::{Value, json};
 use session::{App, BoxFuture, Diagnosis, OpenedTab, TabChannel, Transport};
 use tokio::sync::Notify;
@@ -681,7 +682,7 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     idle.shutdown().await.unwrap();
     assert_eq!(fake.0.lock().unwrap().launches, [true, false]);
     let manager = fake.manager(&dir);
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let listener = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     let before = fake.0.lock().unwrap().calls.len();
     let snapshot = || async {
@@ -689,7 +690,7 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     };
     assert_eq!(
         snapshot().await,
-        json!({"server":"active","state":"unverified","last_verified_at":checked})
+        json!({"server":"active","owner_only":true,"state":"unverified","last_verified_at":checked})
     );
     assert!(manager.status()["last_verified_at"].is_string());
     assert_eq!(fake.0.lock().unwrap().calls.len(), before);
@@ -700,7 +701,7 @@ async fn menu_verification_checks_identity_only_on_request_and_exposes_no_accoun
     assert_eq!(ready["state"], "ready");
     assert!(ready["last_verified_at"].is_i64());
     assert_eq!(ready["verified"], true);
-    assert_eq!(ready.as_object().unwrap().len(), 4);
+    assert_eq!(ready.as_object().unwrap().len(), 5);
     assert_eq!(fake.0.lock().unwrap().calls.len(), before + 2);
     fake.0.lock().unwrap().changed_user = true;
     assert_eq!(
@@ -766,7 +767,7 @@ async fn owner_socket_keeps_the_same_browser_for_session_only_login() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let manager = fake.manager(&dir);
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
+    let listener = tokio::spawn(crate::control::serve(manager.clone()));
     tokio::task::yield_now().await;
     crate::control::forward(&manager.profile, login())
         .await
@@ -774,14 +775,21 @@ async fn owner_socket_keeps_the_same_browser_for_session_only_login() {
     assert_eq!(manager.status()["state"], "ready");
     allow_chat(&manager);
     manager.read(page()).await.unwrap();
-    crate::control::forward(&manager.profile, OwnerCommand::Logout)
-        .await
-        .unwrap();
+    let finish = async {
+        let reply = listener.await.unwrap().unwrap();
+        assert!(reply.logout);
+        reply
+            .finish(manager.standalone(OwnerCommand::Logout).await)
+            .await;
+    };
+    let (result, ()) = tokio::join!(
+        crate::control::forward(&manager.profile, OwnerCommand::Logout),
+        finish
+    );
+    result.unwrap();
     assert_eq!(manager.read(page()).await, Err(Failure::LoginRequired));
     assert_eq!(manager.status()["chat_access"], "none");
     assert!(!manager.profile.file("browser").exists());
-    listener.abort();
-    let _ = listener.await;
     let script = fake.0.lock().unwrap();
     assert_eq!(script.launches, [true]);
     assert_eq!(script.stopped, 1);

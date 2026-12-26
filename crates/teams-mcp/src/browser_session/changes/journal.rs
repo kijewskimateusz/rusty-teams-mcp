@@ -1,20 +1,16 @@
 use super::*;
 use crate::control::owner_request;
-use rmcp::model::{CallToolRequestParams, ClientConfig};
-use rmcp::{Peer, RoleClient, ServiceExt};
+use rmcp::model::CallToolRequestParams;
+use rmcp::{Peer, RoleClient};
 
 async fn with_server<T>(
     manager: Arc<Manager>,
     test: impl AsyncFnOnce(&Peer<RoleClient>, &Profile) -> T,
 ) -> T {
-    let listener = tokio::spawn(crate::control::serve(manager.clone(), None));
-    let (client, server) = tokio::io::duplex(128 * 1024);
-    let (input, output) = tokio::io::split(server);
-    let task = tokio::spawn(crate::tools::LiveTools::run(manager.clone(), input, output));
-    let mut client = ClientConfig::default().serve(client).await.unwrap();
+    let (port, listener) = menu::launch(&manager).await;
+    let mut client = menu::connect(port, &menu::token(&manager, false).await).await;
     let result = test(&client, &manager.profile).await;
     client.close().await.unwrap();
-    task.await.unwrap().unwrap();
     listener.abort();
     let _ = listener.await;
     manager.shutdown().await.unwrap();
@@ -139,7 +135,9 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
         })
         .await;
 
-        with_server(fake.manager(&dir), async |client, profile| {
+        let restored = fake.manager(&dir);
+        restored.call_read(Read::Me).await.unwrap();
+        with_server(restored, async |client, profile| {
             for req in &requests {
                 assert_eq!(call(client, req).await, expired);
             }

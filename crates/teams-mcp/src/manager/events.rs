@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn overflow_starts_a_new_period_and_reports_only_the_remaining_changes() {
         let settings = Settings {
-            chats: mcp::Access::All,
+            chats: crate::Access::All,
             ..Default::default()
         };
         let mut journal = Journal::new();
