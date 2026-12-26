@@ -1,15 +1,18 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
+superseded-by: 0087-write-deadlines.md
 ---
 
 # ADR 0075 — Wait for a message outcome by operation ID
 
-[ADR 0080](0080-pending-review-guidance.md) extends the pending review
-instructions to other writes. The shared confirmation deadline below
-still applies only to ordinary sends. [ADR 0081](0081-message-approval-scope.md)
-clarifies which content and destination the owner approves. Both message
-deadlines and the private decision proof remain unchanged.
+[ADR 0080](0080-pending-review-guidance.md) extends pending review
+instructions to other writes. [ADR 0081](0081-message-approval-scope.md)
+clarifies which content and destination the owner approves.
+[ADR 0087](0087-write-deadlines.md) replaces the shared cutoff for approval
+and dispatch with separate deadlines and sets a 60-second confirmation
+period for all writes. The private decision proof, operation ID and limits on
+individual status checks remain in effect.
 
 ## Context
 

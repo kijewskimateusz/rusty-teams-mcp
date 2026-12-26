@@ -85,6 +85,7 @@ struct Script {
     hold_upload: Option<Arc<Notify>>,
     hold_search: Option<Arc<Notify>>,
     hold_message: Option<Arc<Notify>>,
+    hold_target: Option<Arc<Notify>>,
     after_message: Option<Box<dyn FnOnce() + Send>>,
     hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
@@ -289,6 +290,8 @@ impl Transport for Fake {
                             script.hold_search.take()
                         } else if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
+                        } else if expression.contains("/messages/m1") {
+                            script.hold_target.take()
                         } else if expression.contains(r#""method":"POST""#)
                             && expression.contains("/messages")
                         {

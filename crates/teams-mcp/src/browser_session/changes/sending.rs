@@ -169,7 +169,6 @@ async fn pending_writes_explain_where_and_when_to_review_once_submitted() {
         let mut args = args;
         args["idempotency_key"] = json!(name);
         let pending = call(&client, name, args.clone()).await;
-        let message = name != "add_reaction";
         assert_eq!(pending["state"], "pending_review", "{pending}");
         let time = |key: &str| {
             pending[key]
@@ -180,7 +179,7 @@ async fn pending_writes_explain_where_and_when_to_review_once_submitted() {
         };
         assert_eq!(
             time("review_before") - time("created_at"),
-            chrono::Duration::minutes(if message { 5 } else { 10 })
+            chrono::Duration::minutes(5)
         );
         let preview = server.review().unwrap().unwrap();
         assert_eq!(preview["expires"], pending["review_before"]);
@@ -338,7 +337,7 @@ async fn read_tools_describe_sending_even_without_any_send_grants() {
 }
 
 #[tokio::test]
-async fn both_transports_limit_automatic_wait_retries_to_message_sends() {
+async fn both_transports_explain_the_shared_confirmation_window_for_all_writes() {
     let dir = tempfile::tempdir().unwrap();
     let server = Fake::default().writable(&dir).await;
     grant(&server, Some(CHAT), &[Send, React], false).await;
@@ -358,11 +357,10 @@ async fn both_transports_limit_automatic_wait_retries_to_message_sends() {
                 .unwrap()
         };
         for guidance in [instructions, description("get_operation")] {
-            for send in ["write_message", "post_to_channel", "reply_to_message"] {
-                assert!(guidance.contains(send), "{guidance}");
-            }
+            assert!(guidance.contains("60 seconds"), "{guidance}");
             assert!(guidance.contains("wait_timeout"));
-            assert!(guidance.contains("For other writes, stop"));
+            assert!(guidance.contains("retry the same ID for any write"));
+            assert!(guidance.contains("confirmation_timeout"));
             assert!(guidance.contains("unconfirmed"));
             assert!(guidance.contains("without wait_seconds"));
             assert!(guidance.contains("Never resend automatically"));
@@ -377,11 +375,11 @@ async fn both_transports_limit_automatic_wait_retries_to_message_sends() {
 }
 
 #[tokio::test]
-async fn http_pending_reaction_guides_both_clients_until_a_decision() {
+async fn both_http_clients_and_the_owner_see_the_same_review_deadlines() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
-    grant(&server, Some(CHAT), &[React], false).await;
+    grant(&server, Some(CHAT), &[Send, React], false).await;
     let (first_client, second_client, http) = http_clients(&server).await;
     let tools = first_client.list_all_tools().await.unwrap();
     let tool = tools
@@ -393,17 +391,32 @@ async fn http_pending_reaction_guides_both_clients_until_a_decision() {
         "wait_for_owner_approval"
     );
     let args = json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"http-review"});
-    let pending = call(&first_client, "add_reaction", args.clone()).await;
-    assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
-    assert_eq!(pending["next_action"], "wait_for_owner_approval");
-    assert_eq!(call(&first_client, "add_reaction", args).await, pending);
-    let status = json!({"operation_id":pending["operation_id"]});
-    assert_eq!(
-        call(&second_client, "get_operation", status.clone()).await,
-        pending
+    let text = json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"http-message"});
+    let (pending, message) = tokio::join!(
+        call(&first_client, "add_reaction", args.clone()),
+        call(&second_client, "write_message", text.clone())
     );
-    let preview = server.review().unwrap().unwrap();
-    decide(&server, &preview, false).await.unwrap();
+    let rows = server.review_queue().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (name, args, item) in [
+        ("add_reaction", args, &pending),
+        ("write_message", text, &message),
+    ] {
+        let id = item["operation_id"].as_str().unwrap();
+        let row = rows.iter().find(|row| row["operation_id"] == id).unwrap();
+        let preview = server.preview(id).unwrap().unwrap();
+        assert_eq!(item["review_location"], "Teams MCP → Write Approvals");
+        assert_eq!(item["next_action"], "wait_for_owner_approval");
+        assert_eq!(row["expires"], item["review_before"]);
+        assert_eq!(preview["expires"], item["review_before"]);
+        assert_eq!(call(&first_client, name, args).await, *item);
+        assert_eq!(
+            call(&second_client, "get_operation", json!({"operation_id":id})).await,
+            *item
+        );
+        decide(&server, &preview, false).await.unwrap();
+    }
+    let status = json!({"operation_id":pending["operation_id"]});
     let rejected = call(&first_client, "get_operation", status).await;
     assert_eq!(rejected["state"], "rejected");
     assert!(rejected.get("review_location").is_none());
