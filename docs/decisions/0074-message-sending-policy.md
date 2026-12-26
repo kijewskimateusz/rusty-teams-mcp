@@ -9,6 +9,10 @@ date: 2026-12-24
 instructions to every write. The sending policy and the explanation of
 a blocked send still apply only to chat messages, channel posts and replies.
 
+[ADR 0090](0090-review-feedback.md) requires individual approval for a
+revision requested when declining a message. The policy for ordinary
+new messages and the access checks stay the same.
+
 ## Context
 
 An assistant can read chats A and B while the owner permits sending only

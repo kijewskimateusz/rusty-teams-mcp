@@ -536,18 +536,30 @@ impl Manager {
         self: &Arc<Self>,
         id: &str,
         wait_seconds: Option<u64>,
+        feedback_key: Option<&str>,
     ) -> CallResult<Value> {
         if uuid::Uuid::parse_str(id).is_err() {
             return Err(Failure::InvalidRequest.into());
         }
-        match wait_seconds {
+        let mut result = match wait_seconds {
             None => self.lookup(Lookup::Operation(id.into())).await,
             Some(seconds @ 1..=30) => {
                 self.wait_for_operation(id, Duration::from_secs(seconds))
                     .await
             }
             Some(_) => Err(Failure::InvalidRequest.into()),
+        }?;
+        // Never put caller-specific data in a shared lookup or journal view.
+        // The owner can decide while the verified pending view is in flight.
+        // Return that snapshot intact. A subsequent check gets the decision and comment together.
+        if let Some(key) = feedback_key
+            && result.get("review_decision").is_some()
+        {
+            let local = self.local.lock().unwrap();
+            local.verified_owner()?;
+            local.queue.attach_feedback(id, key, &mut result);
         }
+        Ok(result)
     }
 
     async fn lookup(self: &Arc<Self>, read: Lookup) -> CallResult<Value> {
@@ -960,6 +972,7 @@ impl Manager {
             | OwnerCommand::MenuDirectory(_)
             | OwnerCommand::HttpToken { .. }
             | OwnerCommand::Start { .. }
+            | OwnerCommand::ReviewPage
             | OwnerCommand::ReviewQueue
             | OwnerCommand::Preview(_)
             | OwnerCommand::RecordDecision(_)

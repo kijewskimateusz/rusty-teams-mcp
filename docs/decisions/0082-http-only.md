@@ -71,3 +71,7 @@ It also replaces the separate-profile rule in
 [ADR 0045](0045-isolated-browser-control.md) and the one-client limit in
 [ADR 0059](0059-single-session.md).
 [ADR 0084](0084-offline-transport-checks.md) covers offline verification.
+
+[ADR 0091](0091-feedback-access.md) restricts feedback to callers with
+the operation's feedback key and current access. Ordinary status remains
+shared across authorized sessions. Disconnecting leaves proposals intact.

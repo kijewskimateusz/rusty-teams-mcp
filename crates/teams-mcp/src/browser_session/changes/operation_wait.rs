@@ -291,6 +291,7 @@ async fn timed_lookup_waits_for_a_change_without_blocking_approval_or_plain_look
         json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"timed"}),
     )
     .await;
+    let pending = ordinary_status(pending);
     assert_eq!(pending["next_action"], "wait_for_owner_approval");
     assert!(pending["message_id"].is_null());
     let id = &pending["operation_id"];

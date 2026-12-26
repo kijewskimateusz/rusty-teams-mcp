@@ -53,3 +53,7 @@ trade a short delay for fewer helper launches while the panel is closed.
 Local reads neither start the server nor contact Microsoft. The icon can
 reflect a sign-in change only after the server learns of it. Only an
 explicit review fetches content, recipients or an approval proof.
+
+[ADR 0092](0092-feedback-receipt.md) uses the local refresh to update
+the latest feedback receipt in **Write Approvals**. The menu indicator,
+refresh intervals and pending counts stay the same.

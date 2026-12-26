@@ -2,6 +2,7 @@
 //! every unexpected write. Only these cases enable the mutable fake.
 pub(super) mod client;
 mod collections;
+mod feedback;
 mod journal;
 mod operation_wait;
 mod review;
@@ -31,6 +32,7 @@ pub(super) struct Service {
     changed_peer: bool,
     lose_reply: bool,
     hide_delivery: bool,
+    channel_post_id: Option<&'static str>,
     reject_write: Option<u16>,
     existing_direct: bool,
     untitled_chat_type: Option<&'static str>,
@@ -85,7 +87,7 @@ impl Service {
                 );
                 let id = format!("sent{}", self.sent.len());
                 if url.contains("graph.microsoft.com") {
-                    let mut post = history::post(&id, "posted");
+                    let mut post = history::post(self.channel_post_id.unwrap_or(&id), "posted");
                     post["from"]["user"]["id"] = json!("user-a");
                     return response(201, post);
                 }
@@ -272,6 +274,19 @@ impl Fake {
     }
 }
 
+// Ordinary status must match the initial proposal apart from its one-time key.
+fn ordinary_status(mut initial: Value) -> Value {
+    assert!(
+        initial
+            .as_object_mut()
+            .unwrap()
+            .remove("feedback_key")
+            .unwrap()
+            .is_string()
+    );
+    initial
+}
+
 fn edit(manager: &Manager, mut change: crate::PermissionChange) {
     change.revision = Some(
         manager
@@ -350,6 +365,7 @@ async fn decide(server: &Arc<Manager>, preview: &Value, approve: bool) -> Result
             preview["operation_id"].as_str().unwrap(),
             preview["proof"].as_str().unwrap(),
             approve,
+            None,
         )
         .await
 }
@@ -377,8 +393,14 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
     let key = "private-retry-key";
     let action = || write(key, "unique-private-body");
     let (a, b) = tokio::join!(manager.submit(action()), manager.submit(action()));
-    let initial = a.unwrap();
-    assert_eq!(initial, b.unwrap());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let (fresh, retry) = if a.get("feedback_key").is_some() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let initial = ordinary_status(fresh);
+    assert_eq!(initial, retry);
     assert_eq!(initial["state"], "pending_review");
     assert!(!initial.to_string().contains("unique-private-body"));
     let id = initial["operation_id"].as_str().unwrap();
@@ -390,7 +412,7 @@ async fn review_is_exactly_once_and_never_stores_bodies_or_keys() {
     let preview = manager.review().unwrap().unwrap();
     assert_eq!(preview["request"]["text"], "unique-private-body");
     assert_eq!(
-        manager.decision(id, "wrong", true).await,
+        manager.decision(id, "wrong", true, None).await,
         Err(Failure::ReviewExpired)
     );
     let (a, b) = tokio::join!(
@@ -892,6 +914,7 @@ async fn owner_socket_approves_the_exact_request_from_the_real_mcp_router() {
     assert_eq!(ticket["operation_id"], pending["operation_id"]);
     assert!(ticket.to_string().contains("only in owner review"));
     let approve = OwnerCommand::Decision(crate::profile::WriteDecision {
+        feedback: None,
         operation_id: pending["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve: true,
@@ -1626,7 +1649,7 @@ async fn menu_permissions_never_promote_pending_messages_and_owner_can_restore_r
             .operation(item["operation_id"].as_str().unwrap())
             .await
             .unwrap(),
-        item
+        ordinary_status(item)
     );
     skip(&manager, false);
     assert_eq!(
@@ -1664,6 +1687,7 @@ async fn menu_review_includes_other_writes_and_binds_decisions_to_the_preview() 
     let next = || owner_request::<Option<Value>>(profile, &OwnerCommand::Review);
     assert_eq!(next().await.unwrap().unwrap(), other);
     let approve_other = OwnerCommand::Decision(WriteDecision {
+        feedback: None,
         operation_id: other["operation_id"].as_str().unwrap().into(),
         proof: other["proof"].as_str().unwrap().into(),
         approve: true,
@@ -1693,6 +1717,7 @@ async fn menu_review_includes_other_writes_and_binds_decisions_to_the_preview() 
     assert!(manager.status().get("pending_messages").is_none());
     let decide_message = |preview: &Value, approve| {
         OwnerCommand::Decision(WriteDecision {
+            feedback: None,
             operation_id: preview["operation_id"].as_str().unwrap().into(),
             proof: preview["proof"].as_str().unwrap().into(),
             approve,
@@ -1798,7 +1823,7 @@ async fn unrelated_menu_edit_preserves_proposal_and_deadline() {
     assert_eq!(manager.review().unwrap(), Some(preview.clone()));
     assert_eq!(
         manager.submit(write("keep", "Review me")).await.unwrap(),
-        item
+        ordinary_status(item)
     );
     assert_eq!(
         decide(&manager, &preview, true).await.unwrap()["state"],

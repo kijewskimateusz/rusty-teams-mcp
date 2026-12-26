@@ -48,6 +48,7 @@ async fn review(profile: &Profile, command: OwnerCommand) -> Option<Value> {
 
 fn approval(ticket: &Value) -> OwnerCommand {
     OwnerCommand::Decision(crate::profile::WriteDecision {
+        feedback: None,
         operation_id: ticket["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve: true,

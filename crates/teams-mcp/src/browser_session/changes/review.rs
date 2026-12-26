@@ -17,6 +17,7 @@ async fn preview(server: &Manager, id: &str) -> Option<Value> {
 
 fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
     OwnerCommand::RecordDecision(WriteDecision {
+        feedback: None,
         operation_id: ticket["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve,
