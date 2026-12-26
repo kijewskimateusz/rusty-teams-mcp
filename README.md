@@ -179,6 +179,11 @@ such as creating chats. The switch grants no access. Switching to HTTP
 preserves this setting for all clients. Check **Permissions** before
 reconnecting, especially when [upgrading an older profile](crates/teams-mcp/README.md#upgrading-permissions).
 
+You can still ask your assistant to [require approval for one message](crates/teams-mcp/README.md#require-approval-for-one-message).
+For example, “Reply ‘I agree’ to the Planning post, but send it only after
+I approve.” The reply waits in **Write Approvals**. Other messages keep
+following your usual settings.
+
 ### Privacy and sign-out
 
 Activity, saved messages and event listeners can bring account-wide data
