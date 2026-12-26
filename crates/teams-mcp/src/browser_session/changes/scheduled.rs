@@ -496,7 +496,12 @@ async fn scheduling_requires_send_but_cancellation_does_not() {
             ..Default::default()
         },
     );
-    assert!(manager.settings().skip_review);
+    assert!(
+        manager
+            .settings()
+            .review_exceptions
+            .contains(&crate::ReviewGroup::Schedule)
+    );
     assert_eq!(
         manager
             .submit(update("outside", &allowed, Some(&future(30)), None))

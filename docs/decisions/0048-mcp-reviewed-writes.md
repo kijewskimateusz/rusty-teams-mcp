@@ -12,6 +12,10 @@ text may change during review. The address, one-to-one recipient, authored
 content, account, permissions and explicit mentions remain bound to the
 proposal. Other writes retain their existing checks.
 
+[ADR 0087](0087-review-exceptions.md) replaces temporary exceptions in a
+single conversation with standing choices for the profile. One-use
+approvals, dispatch checks and journal recovery still apply.
+
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

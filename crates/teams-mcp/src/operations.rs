@@ -283,22 +283,10 @@ impl Scope {
         {
             return Err(Failure::AccessDenied);
         }
-        let publishing = matches!(
-            self.permission,
-            Permission::Send | Permission::Forward | Permission::Upload
-        ) || (self.permission == Permission::Schedule
-            && self.tool != "cancel_scheduled");
-        if publishing && !settings.sends_to(self.id()?) {
-            return Err(Failure::AccessDenied);
-        }
-        if self.permission != Permission::Send
-            && settings
-                .grant(self.permission, self.conversation_id.as_deref())
-                .is_none()
-        {
-            return Err(Failure::AccessDenied);
-        }
-        Ok(settings.skip_review)
+        let action = crate::policy::Action::from_tool(&self.tool, self.message_id.is_some())
+            .filter(|action| action.permission() == self.permission)
+            .ok_or(Failure::AccessDenied)?;
+        action.authorize(settings, self.conversation_id.as_deref())
     }
     pub fn id(&self) -> Result<&str> {
         self.conversation_id

@@ -24,6 +24,63 @@ fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
 }
 
 #[tokio::test]
+async fn automatic_reactions_and_read_state_leave_messages_and_deletions_for_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(
+        &manager,
+        Some(CHAT),
+        &[Send, React, ReadState, Delete],
+        false,
+    )
+    .await;
+    edit(
+        &manager,
+        input(json!({"review_exceptions":["add_reaction","read_state"]})),
+    );
+    let reaction = |key: &str| {
+        input(json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":key}))
+    };
+    let read = Intent::MarkRead(input(
+        json!({"conversation_id":CHAT,"idempotency_key":"read"}),
+    ));
+    for action in [Intent::AddReaction(reaction("add")), read] {
+        assert_eq!(manager.submit(action).await.unwrap()["state"], "succeeded");
+    }
+    assert_eq!(fake.sent().len(), 2);
+    let version = message(&manager, "m1").await["message"]["version"].clone();
+    let delete = Intent::DeleteMessage(input(
+        json!({"target":{"conversation_id":CHAT,"message_id":"m1"},
+        "expected_version":version,"idempotency_key":"delete"}),
+    ));
+    for action in [
+        write("new", "Hello"),
+        delete,
+        reply("reply", "m1"),
+        Intent::RemoveReaction(reaction("remove")),
+    ] {
+        assert_eq!(
+            manager.submit(action).await.unwrap()["state"],
+            "pending_review"
+        );
+    }
+    assert_eq!(fake.sent().len(), 2);
+    let send = manager.review().unwrap().unwrap();
+    assert_eq!(
+        decide(&manager, &send, true).await.unwrap()["state"],
+        "succeeded"
+    );
+    let deletion = manager.review().unwrap().unwrap();
+    assert_eq!(
+        decide(&manager, &deletion, false).await.unwrap()["state"],
+        "rejected"
+    );
+    assert_eq!(manager.review_queue().unwrap().len(), 2);
+    assert_eq!(fake.sent().len(), 3);
+}
+
+#[tokio::test]
 async fn owner_can_choose_a_later_request_while_teams_is_busy() {
     decide_middle_request(true).await;
 }

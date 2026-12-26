@@ -29,7 +29,8 @@ rules for account data, write approval and testing with a real account.
 | Performance | Faster, less memory, offline reading from the cache. |
 | Platform | OS-native toasts, tray, title bar and sounds. |
 | Call windows | A call or meeting opens in its own window like Teams, the main window stays free for chats; a window share minimizes the call window. Layout and gallery behaviour match Teams. Only the share bar and the share border stay out of captures; call, mini and gallery windows show up in screenshots like in Teams. |
-| Own features | Review each write by default. Only a verified owner can confirm the global review exception in the macOS menu. It covers every client's current and future permitted writes and grants no access. Keep read, send and action checks in Rust. MCP cannot change grants or approve writes. Use Teams message formats. |
+| Own features | Review each write by default. Only a verified owner can change review exceptions in the macOS menu. Each exception applies to every client sharing the profile and grants no access. Keep read, send and action checks in Rust. MCP cannot change grants or exceptions or approve writes. Use Teams message formats. |
+| Review scope | Each [review exception](crates/teams-mcp/README.md#change-or-revoke-approval-rules) covers one [action group](docs/decisions/0087-review-exceptions.md#action-groups). New groups start with review. New actions in a selected group inherit its exception. |
 | Own settings | Settings Teams does not know stay in the local DB, never in Teams account properties. |
 
 ## Never

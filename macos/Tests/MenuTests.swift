@@ -98,10 +98,36 @@ enum MenuTests {
         .init(id: "19:ops@thread.v2", title: "Operations", team: nil, kind: "group")
     ], cursor: "more", partial: true)
 
+    static func testPermissionWarnings() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let snapshot = Data(#"""
+        {"revision":"1","chats":"all","channels":"all","send_chats":"none","send_channels":"none",
+         "activity":"none","saved":false,
+         "grants":[{"permission":"forward","conversation_id":"19:alpha@thread.v2"},
+                   {"permission":"schedule","conversation_id":"19:alpha@thread.v2"}],
+         "review_exceptions":["add_reaction","reply","new_channel_post","forward","upload","schedule","create_chat"],
+         "active_review_groups":["schedule"]}
+        """#.utf8)
+        let menu = try decoder.decode(MenuPermissions.self, from: snapshot)
+        let chat = "19:alpha@thread.v2"
+        let other = "19:other@thread.v2"
+        precondition(menu.automaticActions(for: .init(permission: "react", conversationId: chat)) == ["Add reactions"])
+        precondition(menu.automaticActions(for: .init(permission: "delete", conversationId: chat)).isEmpty)
+        precondition(menu.automaticActions(for: .init(permission: "upload", conversationId: chat)).isEmpty)
+        precondition(menu.automaticActions(for: .init(permission: "create_chat")) == ["Create chats"])
+        precondition(menu.automaticActions(for: .init(permission: "schedule", conversationId: other)) == ["Cancel scheduled messages"])
+        let newlyAllowed = ["Chat replies", "Forward messages", "Create and edit scheduled messages"]
+        precondition(menu.automaticWithSend(in: .chats, id: chat) == newlyAllowed)
+        precondition(menu.automaticWithSend(in: .chats) == newlyAllowed)
+        precondition(menu.automaticWithSend(in: .chats, id: other) == ["Chat replies"])
+        precondition(menu.automaticWithSend(in: .channels) == ["New channel posts", "Channel replies"])
+    }
+
     @MainActor static func testPicker() async throws {
         var stored: [String: Any] = ["revision": "1", "chats": "all", "send_chats": "none",
             "channels": "none", "send_channels": "none", "activity": "none", "grants": [],
-            "saved": false, "skip_review": false]
+            "saved": false, "review_exceptions": [], "active_review_groups": []]
         var edits = 0
         var fail = false
         let model = MenuModel { arguments, data in
@@ -128,6 +154,7 @@ enum MenuTests {
         precondition(model.current.canEdit)
         let page = PermissionPage()
         await page.load(model)
+        precondition(page.original?.revision == "1", "Load the verified owner's review choices")
         await page.choose(.chats, model: model)
         precondition(page.original?.chats == .all && edits == 0)
         let id = "19:alpha@thread.v2"
@@ -138,14 +165,17 @@ enum MenuTests {
         await page.check(id, false, model: model)
         precondition(page.original?.chats == .off && edits == 2)
         page.cancelPicker()
-        page.confirmation = page.original?.revision
-        page.confirmation = nil
-        precondition(page.original?.skipReview == false && edits == 2)
-        await page.apply(.init(skipReview: true, confirmed: true), model: model)
-        precondition(page.original?.skipReview == true && edits == 3)
+        precondition(page.original?.reviewExceptions.isEmpty == true && edits == 2)
+        await page.apply(page.original!.changing(.addReaction, enabled: true), model: model)
+        precondition(page.original?.reviewExceptions == [.addReaction] && edits == 3)
+        precondition(stored["review_exceptions"] as? [String] == ["add_reaction"])
+        precondition(stored["confirmed"] == nil && stored["skip_review"] == nil)
         fail = true
-        await page.apply(.init(saved: true), model: model)
-        precondition(page.failed && page.original?.saved == false && edits == 3)
+        await page.apply(page.original!.changing(.removeReaction, enabled: true), model: model)
+        precondition(page.failed && page.original?.reviewExceptions == [.addReaction] && edits == 3)
+        fail = false
+        await page.apply(.init(reviewExceptions: []), model: model)
+        precondition(page.original?.reviewExceptions.isEmpty == true && edits == 4)
         let ids = Set((0..<145).map { "19:\($0)@thread.v2" })
         let picker = ConversationSelection(directory: .chats, selected: ids)
         precondition(picker.results.count == 145)
@@ -1338,7 +1368,7 @@ enum MenuTests {
             switch args.first {
             case "menu-login": snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
             case "menu-permissions":
-                return Data(#"{"revision":"r1","chats":"none","send_chats":"none","channels":"none","send_channels":"none","activity":"none","saved":false,"skip_review":false,"grants":[]}"#.utf8)
+                return Data(#"{"revision":"r1","chats":"none","send_chats":"none","channels":"none","send_channels":"none","activity":"none","saved":false,"review_exceptions":[],"active_review_groups":[],"grants":[]}"#.utf8)
             case "menu-remove": snapshot = #"{"server":"inactive","state":"login_required"}"#
             default: break
             }
@@ -1353,7 +1383,7 @@ enum MenuTests {
         precondition(calls.suffix(3) == [["menu-setup"], ["menu-login", "--browser", "edge"], ["menu-status"]])
         precondition(model.current.canEdit && model.current.server == .inactive)
         await page.load(model)
-        precondition(page.original?.chats == .off && page.original?.skipReview == false)
+        precondition(page.original?.chats == .off && page.original?.reviewExceptions.isEmpty == true)
         snapshot = #"{"server":"active","owner_only":true,"state":"degraded","verified":false,"last_verified_at":1797424200}"#
         await model.refresh()
         let count = calls.count
@@ -1383,6 +1413,7 @@ enum MenuTests {
         await testSessionChecks()
         try testClientSetup()
         try await testLockAndRecovery()
+        try testPermissionWarnings()
         try await testPicker()
         try await testReviewQueue(approveMiddle: true)
         try await testReviewQueue(approveMiddle: false)
@@ -1652,9 +1683,15 @@ enum MenuTests {
                 let page = PermissionPage()
                 if name.hasPrefix("permissions") {
                     var state: [String: Any] = ["chats":"all", "channels":"all", "send_chats":"none", "send_channels":"none",
-                                               "activity":"scoped", "saved":false, "skip_review":false, "grants":[], "revision":"demo"]
+                                               "activity":"scoped", "saved":false, "review_exceptions":[], "active_review_groups":[], "grants":[], "revision":"demo"]
                     if name == "permissions-picker" { state["chats"] = ["selected":["19:alpha@thread.v2","19:design@thread.v2"]] }
-                    if name == "permissions-custom" { state["skip_review"] = true }
+                    if ["permissions-custom", "permissions-actions", "permissions-enable"].contains(name) {
+                        state["review_exceptions"] = ["reply", "add_reaction", "read_state"]
+                    }
+                    if ["permissions-custom", "permissions-enable"].contains(name) {
+                        state["grants"] = [["permission":"react", "conversation_id":"19:alpha@thread.v2"]]
+                        state["active_review_groups"] = ["add_reaction","remove_reaction"]
+                    }
                     if name == "permissions-empty" { state["chats"] = "none"; state["channels"] = "none" }
                     if name == "permissions-review" { state["send_chats"] = "all" }
                     reply = try JSONSerialization.data(withJSONObject: state)
@@ -1667,7 +1704,7 @@ enum MenuTests {
                         page.picker = ConversationSelection(directory: .chats, selected: [], actions: true)
                         page.actionTarget = sampleChats.items.first
                     }
-                    if name == "permissions-enable" { page.confirmation = "demo" }
+                    if name == "permissions-enable" { page.exceptionsExpanded = true }
                 }
                 let review = MessageReviewPage()
                 if name.hasPrefix("review") {

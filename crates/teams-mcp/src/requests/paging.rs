@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::{Mode, Read, Settings};
 use crate::error::{Failure, Result};
+use crate::policy::PolicyView;
 
 const MAX_PAGE: usize = 1024 * 1024;
 // Reserve space for cursor, timestamps, warnings, field names and separators.
@@ -138,18 +139,23 @@ pub struct Page {
 impl Page {
     // Read access is continuous, but the next send uses the current grants.
     // Refresh buffered rows before counting their bytes against the page limit.
-    pub(crate) fn add_sending_policy(&mut self, read: &Read, current: &Settings) {
+    pub(crate) fn add_write_policies(&mut self, read: &Read, current: &Settings) {
         match read {
             Read::Chats(_) | Read::Channels(_) => {
+                let view = if matches!(read, Read::Chats(_)) {
+                    PolicyView::Chats
+                } else {
+                    PolicyView::Channels
+                };
                 for row in self.state.pending.iter_mut().take(self.limit) {
                     if let Some(id) = row["id"].as_str() {
-                        row["sending_policy"] = json!(current.sending_policy(id));
+                        row["write_policies"] = view.policies(current, Some(id));
                     }
                 }
             }
             Read::Conversation(input) => {
-                self.output["sending_policy"] =
-                    json!(current.sending_policy(&input.conversation_id));
+                self.output["write_policies"] =
+                    PolicyView::Conversation.policies(current, Some(&input.conversation_id));
             }
             _ => {}
         }

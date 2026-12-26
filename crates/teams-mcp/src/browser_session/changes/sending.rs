@@ -3,6 +3,234 @@ use super::*;
 use crate::PermissionChange;
 
 #[tokio::test]
+async fn a_read_uses_current_exceptions_and_requires_access_at_its_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    edit(&server, input(json!({"chats":"all"})));
+    grant(&server, Some(CHAT), &[Schedule], false).await;
+    let (one, two, http) = http_clients(&server).await;
+    let read = json!({"conversation_id":CHAT});
+    let reaction =
+        json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"no-grant"});
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let in_flight = start_call(&one, "get_conversation", read.clone()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["add_reaction","schedule"]})),
+    );
+    hold.notify_one();
+    let result = answer(in_flight).await;
+    let rules = &result["write_policies"];
+    assert_eq!(rules["cancel_scheduled"], "direct");
+    assert_eq!(rules["schedule_message"], "blocked");
+    assert_eq!(rules["update_scheduled"], "blocked");
+    assert_eq!(rules["add_reaction"], "blocked");
+    assert_eq!(
+        call(&two, "get_conversation", read.clone()).await["write_policies"],
+        *rules
+    );
+    assert_eq!(
+        call(&one, "add_reaction", reaction).await["code"],
+        "access_denied"
+    );
+    edit(
+        &server,
+        input(json!({"grant":{"permission":"react","conversation_id":CHAT}})),
+    );
+    for client in [&one, &two] {
+        assert_eq!(
+            call(client, "get_conversation", read.clone()).await["write_policies"]["add_reaction"],
+            "direct"
+        );
+        let notes = call(
+            client,
+            "get_conversation",
+            json!({"conversation_id":"48:notes"}),
+        )
+        .await;
+        assert_eq!(notes["write_policies"]["add_reaction"], "blocked");
+        assert_eq!(notes["write_policies"]["cancel_scheduled"], "unsupported");
+    }
+    assert!(server.review().unwrap().is_none());
+    assert!(fake.sent().is_empty());
+    http.abort();
+}
+
+#[tokio::test]
+async fn disabling_and_reenabling_replies_during_preparation_keeps_one_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let both = || input(json!({"review_exceptions":["new_chat_message","reply"]}));
+    edit(&server, both());
+    let (one, two, http) = http_clients(&server).await;
+    let args = json!({"conversation_id":CHAT,"reply_to_message_id":"m1","text":"Reply","idempotency_key":"held-reply"});
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let in_flight = start_call(&one, "write_message", args.clone()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["new_chat_message"]})),
+    );
+    edit(&server, both());
+    hold.notify_one();
+    let pending = answer(in_flight).await;
+    assert_eq!(pending["state"], "pending_review");
+    assert_eq!(call(&two, "write_message", args.clone()).await, pending);
+    assert!(fake.sent().is_empty());
+    let preview = server.review().unwrap().unwrap();
+    let accepted = decide(&server, &preview, true).await.unwrap();
+    assert_eq!(accepted["state"], "succeeded");
+    assert_eq!(accepted["operation_id"], pending["operation_id"]);
+    edit(&server, input(json!({"review_exceptions":[]})));
+    assert_eq!(call(&two, "write_message", args.clone()).await, accepted);
+    http.abort();
+    server.shutdown().await.unwrap();
+    drop(server);
+    let restored = fake.manager(&dir);
+    let client = connect(&restored).await;
+    let retry = call(&client, "write_message", args).await;
+    assert_eq!(retry["operation_id"], pending["operation_id"]);
+    assert_eq!(retry["state"], "succeeded");
+    assert_eq!(fake.sent().len(), 1);
+    let menu = json!(restored.menu_permissions(Default::default()).unwrap());
+    assert_eq!(menu["review_exceptions"], json!([]));
+}
+
+#[tokio::test]
+async fn session_reports_only_account_actions_and_separates_general_from_linked_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    edit(&server, input(json!({"activity":"including_general"})));
+    grant(&server, Some(CHAT), &[Notification], false).await;
+    grant(&server, None, &[CreateChat], false).await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["notification","delete"]})),
+    );
+    let client = connect(&server).await;
+    let status = call(&client, "session_status", json!({})).await;
+    assert_eq!(
+        status["write_policies"],
+        json!({"create_chat":"approval_required","mark_notification_read":"blocked"})
+    );
+    assert!(status.get("skip_review").is_none() && status.get("review_exceptions").is_none());
+    let chat = call(&client, "get_conversation", json!({"conversation_id":CHAT})).await;
+    assert_eq!(chat["write_policies"]["mark_notification_read"], "direct");
+    edit(
+        &server,
+        input(json!({"grant":{"permission":"notification"}})),
+    );
+    let status = call(&client, "session_status", json!({})).await;
+    assert_eq!(status["write_policies"]["mark_notification_read"], "direct");
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn conversation_reports_effective_policy_for_each_action_without_a_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(
+        &server,
+        Some(CHAT),
+        &[Send, React, ReadState, Delete],
+        false,
+    )
+    .await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["add_reaction","reply","read_state","edit"]})),
+    );
+    let client = connect(&server).await;
+    let chat = call(&client, "get_conversation", json!({"conversation_id":CHAT})).await;
+    assert_eq!(
+        chat["write_policies"],
+        json!({
+            "new_chat_message":"approval_required","new_channel_post":"unsupported","reply":"direct",
+            "add_reaction":"direct","remove_reaction":"approval_required","edit_message":"blocked",
+            "delete_message":"approval_required","restore_message":"blocked","forward_messages":"blocked",
+            "upload_file":"blocked","save_message":"blocked","unsave_message":"blocked",
+            "pin_message":"blocked","unpin_message":"blocked","follow_thread":"unsupported",
+            "unfollow_thread":"unsupported","mark_read":"direct","mark_unread":"direct",
+            "mark_notification_read":"blocked","schedule_message":"blocked","update_scheduled":"blocked",
+            "cancel_scheduled":"blocked","set_channel_notifications":"unsupported"
+        })
+    );
+    assert!(chat.get("sending_policy").is_none());
+    assert!(chat.get("review_exceptions").is_none());
+    assert!(server.review().unwrap().is_none());
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn both_reply_tools_share_one_exception_but_cannot_share_a_retry_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    grant(&server, Some(CHANNEL), &[Send], false).await;
+    edit(&server, input(json!({"review_exceptions":["reply"]})));
+    let (one, two, http) = http_clients(&server).await;
+    for (id, root, message) in [
+        (CHAT, None, "m1"),
+        (CHANNEL, Some("post"), "post"),
+        (CHANNEL, Some("post"), "nested"),
+    ] {
+        let quoted = json!({"conversation_id":id,"thread_root_id":root,"reply_to_message_id":message,"text":"Hi","idempotency_key":message});
+        let sent = call(&one, "write_message", quoted.clone()).await;
+        assert_eq!(sent["state"], "succeeded", "{message}: {sent}");
+        assert_eq!(
+            call(&two, "write_message", quoted).await["operation_id"],
+            sent["operation_id"]
+        );
+        let mut reply = json!({"target":{"conversation_id":id,"thread_root_id":root,"message_id":message},"text":"Hi","idempotency_key":message});
+        assert_eq!(
+            call(&two, "reply_to_message", reply.clone()).await["code"],
+            "idempotency_conflict"
+        );
+        reply["idempotency_key"] = json!(format!("second-{message}"));
+        assert_eq!(
+            call(&two, "reply_to_message", reply).await["state"],
+            "succeeded"
+        );
+    }
+    let chat = json!({"conversation_id":CHAT,"text":"Hello","idempotency_key":"chat"});
+    let post = json!({"conversation_id":CHANNEL,"text":"Hello","idempotency_key":"channel"});
+    assert_eq!(
+        call(&one, "write_message", chat).await["state"],
+        "pending_review"
+    );
+    assert_eq!(
+        call(&two, "post_to_channel", post).await["state"],
+        "pending_review"
+    );
+    assert_eq!(fake.sent().len(), 6);
+    for (group, chat_state, post_state) in [
+        ("new_chat_message", "succeeded", "pending_review"),
+        ("new_channel_post", "pending_review", "succeeded"),
+    ] {
+        edit(&server, input(json!({"review_exceptions":[group]})));
+        let chat =
+            json!({"conversation_id":CHAT,"text":"New","idempotency_key":format!("{group}-chat")});
+        let post = json!({"conversation_id":CHANNEL,"text":"New","idempotency_key":format!("{group}-post")});
+        assert_eq!(call(&one, "write_message", chat).await["state"], chat_state);
+        assert_eq!(
+            call(&two, "post_to_channel", post).await["state"],
+            post_state
+        );
+    }
+    assert_eq!(fake.sent().len(), 8);
+    http.abort();
+}
+
+#[tokio::test]
 async fn message_tools_explain_submission_and_follow_up_in_the_mcp_contract() {
     let dir = tempfile::tempdir().unwrap();
     let server = Fake::default().signed_in(&dir).await;
@@ -55,7 +283,7 @@ async fn only_a_local_block_on_a_readable_target_explains_the_missing_proposal()
     let client = connect(&server).await;
     let args = json!({"conversation_id":CHAT,"text":"private body","idempotency_key":"blocked"});
     let chat = call(&client, "get_conversation", json!({"conversation_id":CHAT})).await;
-    assert_eq!(chat["sending_policy"], "direct");
+    assert_eq!(chat["write_policies"]["new_chat_message"], "direct");
     edit(
         &server,
         PermissionChange {
@@ -205,7 +433,7 @@ async fn pending_writes_explain_where_and_when_to_review_once_submitted() {
 }
 
 #[tokio::test]
-async fn sending_policy_tracks_the_destination_and_current_review_rule() {
+async fn lists_distinguish_new_messages_and_replies_in_each_destination() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
     let server = fake.writable(&dir).await;
@@ -217,9 +445,17 @@ async fn sending_policy_tracks_the_destination_and_current_review_rule() {
         },
     );
     grant(&server, Some(CHAT), &[Send], false).await;
+    edit(&server, input(json!({"review_exceptions":["reply"]})));
     let list = server.read(Read::Chats(List::default())).await.unwrap();
-    assert_eq!(list["chats"][0]["sending_policy"], "approval_required");
-    assert_eq!(list["chats"][1]["sending_policy"], "blocked");
+    assert_eq!(
+        list["chats"][0]["write_policies"],
+        json!({"new_chat_message":"approval_required","reply":"direct"})
+    );
+    assert_eq!(
+        list["chats"][1]["write_policies"],
+        json!({"new_chat_message":"blocked","reply":"blocked"})
+    );
+    assert!(list["chats"][0].get("sending_policy").is_none());
     let exact = |id: &str, check_self_only: bool| {
         Read::Conversation(
             serde_json::from_value(
@@ -229,12 +465,24 @@ async fn sending_policy_tracks_the_destination_and_current_review_rule() {
         )
     };
     assert_eq!(
-        server.read(exact(CHAT, false)).await.unwrap()["sending_policy"],
+        server.read(exact(CHAT, false)).await.unwrap()["write_policies"]["new_chat_message"],
         "approval_required"
     );
     let channels = server.read(Read::Channels(List::default())).await.unwrap();
-    assert_eq!(channels["channels"][0]["sending_policy"], "blocked");
+    assert_eq!(
+        channels["channels"][0]["write_policies"],
+        json!({"new_channel_post":"blocked","reply":"blocked"})
+    );
     grant(&server, Some(CHANNEL), &[Send], true).await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["reply","read_state"]})),
+    );
+    let channels = server.read(Read::Channels(List::default())).await.unwrap();
+    assert_eq!(
+        channels["channels"][0]["write_policies"],
+        json!({"new_channel_post":"approval_required","reply":"direct"})
+    );
     fake.answer(
         "/conversations/19%3Achannel",
         json!({"id":CHANNEL,"properties":{}}),
@@ -244,7 +492,14 @@ async fn sending_policy_tracks_the_destination_and_current_review_rule() {
         exact(CHANNEL, false),
         exact(CHAT, false),
     ] {
-        assert_eq!(server.read(read).await.unwrap()["sending_policy"], "direct");
+        let details = server.read(read).await.unwrap();
+        assert_eq!(details["write_policies"]["reply"], "direct");
+        let unread = if details["id"] == CHANNEL {
+            "unsupported"
+        } else {
+            "blocked"
+        };
+        assert_eq!(details["write_policies"]["mark_unread"], unread);
     }
     assert!(server.review().unwrap().is_none());
     assert!(fake.sent().is_empty());
@@ -270,7 +525,10 @@ async fn buffered_chats_use_current_send_access_and_continuous_read_access() {
         }))
         .await
         .unwrap();
-    assert_eq!(first["chats"][0]["sending_policy"], "blocked");
+    assert_eq!(
+        first["chats"][0]["write_policies"]["new_chat_message"],
+        "blocked"
+    );
     let next = Read::Chats(List {
         limit: Some(1),
         cursor: Some(first["next_cursor"].as_str().unwrap().into()),
@@ -279,7 +537,10 @@ async fn buffered_chats_use_current_send_access_and_continuous_read_access() {
     grant(&server, Some(OTHER), &[Send], true).await;
     let page = server.read(next.clone()).await.unwrap();
     assert_eq!(page["chats"][0]["id"], OTHER);
-    assert_eq!(page["chats"][0]["sending_policy"], "direct");
+    assert_eq!(
+        page["chats"][0]["write_policies"]["new_chat_message"],
+        "direct"
+    );
     edit(
         &server,
         PermissionChange {
@@ -298,7 +559,7 @@ async fn buffered_chats_use_current_send_access_and_continuous_read_access() {
 }
 
 #[tokio::test]
-async fn read_tools_describe_sending_even_without_any_send_grants() {
+async fn read_schemas_require_effective_policies_even_without_grants() {
     let dir = tempfile::tempdir().unwrap();
     let server = Fake::default().signed_in(&dir).await;
     let client = connect(&server).await;
@@ -308,6 +569,7 @@ async fn read_tools_describe_sending_even_without_any_send_grants() {
         ("list_chats", "chats"),
         ("list_channels", "channels"),
         ("get_conversation", ""),
+        ("session_status", ""),
     ] {
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         let schema = json!(tool.output_schema);
@@ -320,21 +582,31 @@ async fn read_tools_describe_sending_even_without_any_send_grants() {
             item["required"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("sending_policy"))
+                .contains(&json!("write_policies"))
         );
+        let object = &item["properties"]["write_policies"];
+        let required = object["required"].as_array().unwrap();
         assert_eq!(
-            item["properties"]["sending_policy"]["enum"],
-            json!(["blocked", "approval_required", "direct"])
+            required.len(),
+            if name == "get_conversation" { 23 } else { 2 }
         );
+        for key in required {
+            assert_eq!(
+                object["properties"][key.as_str().unwrap()]["enum"],
+                json!(["unsupported", "blocked", "approval_required", "direct"])
+            );
+        }
+        assert!(item["properties"].get("skip_review").is_none());
+        assert!(item["properties"].get("sending_policy").is_none());
         assert!(
             tool.description
                 .as_deref()
                 .unwrap()
-                .contains("sending_policy")
+                .contains("write_policies")
         );
     }
     let chat = call(&client, "get_conversation", json!({"conversation_id":CHAT})).await;
-    assert_eq!(chat["sending_policy"], "blocked");
+    assert_eq!(chat["write_policies"]["new_chat_message"], "blocked");
 }
 
 #[tokio::test]
@@ -374,6 +646,47 @@ async fn both_transports_limit_automatic_wait_retries_to_message_sends() {
         assert!(!description("get_conversation").contains("pending_review"));
     }
     listener.abort();
+}
+
+#[tokio::test]
+async fn both_clients_can_add_a_reaction_but_removal_waits_for_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&dir).await;
+    grant(&server, Some(CHAT), &[React], false).await;
+    edit(
+        &server,
+        input(json!({"review_exceptions":["add_reaction"]})),
+    );
+    let (one, two, http) = http_clients(&server).await;
+    let reaction = |key: &str| json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":key});
+    let added = call(&one, "add_reaction", reaction("add")).await;
+    assert_eq!(added["state"], "succeeded");
+    assert_eq!(
+        call(&two, "add_reaction", reaction("add")).await["operation_id"],
+        added["operation_id"]
+    );
+    let pending = call(&two, "remove_reaction", reaction("remove")).await;
+    assert_eq!(pending["state"], "pending_review");
+    edit(
+        &server,
+        input(json!({"review_exceptions":["remove_reaction"]})),
+    );
+    assert_eq!(
+        call(&one, "remove_reaction", reaction("remove")).await,
+        pending
+    );
+    assert_eq!(fake.sent().len(), 1);
+    let preview = server.review().unwrap().unwrap();
+    decide(&server, &preview, true).await.unwrap();
+    // Teams has two keys for 👍 ("like" and "yes"). Removal clears both.
+    let methods: Vec<_> = fake
+        .sent()
+        .into_iter()
+        .map(|request| request["method"].clone())
+        .collect();
+    assert_eq!(json!(methods), json!(["PUT", "DELETE", "DELETE"]));
+    http.abort();
 }
 
 #[tokio::test]

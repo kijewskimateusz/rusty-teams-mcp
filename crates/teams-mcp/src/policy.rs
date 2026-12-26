@@ -1,5 +1,4 @@
 //! Explicit owner grants, independent of the client's read grants.
-use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -26,13 +25,9 @@ impl Access {
     }
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SendingPolicy {
-    Blocked,
-    ApprovalRequired,
-    Direct,
-}
+mod writes;
+pub use writes::ReviewGroup;
+pub(crate) use writes::{Action, PolicyView, WritePolicy};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,16 +112,6 @@ impl Grant {
 }
 
 impl Settings {
-    pub(crate) fn sending_policy(&self, id: &str) -> SendingPolicy {
-        if !self.sends_to(id) {
-            SendingPolicy::Blocked
-        } else if self.skip_review {
-            SendingPolicy::Direct
-        } else {
-            SendingPolicy::ApprovalRequired
-        }
-    }
-
     pub fn sends_to(&self, id: &str) -> bool {
         allowed(self, id)
             && if crate::profile::valid_channel(id) {
@@ -153,7 +138,8 @@ impl Settings {
         self.send_chats = intersect(&self.send_chats, &current.send_chats);
         self.send_channels = intersect(&self.send_channels, &current.send_channels);
         self.saved &= current.saved;
-        self.skip_review &= current.skip_review;
+        self.review_exceptions
+            .retain(|group| current.review_exceptions.contains(group));
         self.activity = self.activity.min(current.activity);
         self.grants.retain(|grant| current.grants.contains(grant));
     }
@@ -167,7 +153,8 @@ impl Settings {
         crate::profile::validate_access(&self.send_chats, &self.send_channels)?;
         if intersect(&self.send_chats, &self.chats) != self.send_chats
             || intersect(&self.send_channels, &self.channels) != self.send_channels
-            || (self.identity.is_none() || self.mismatch) && (self.can_write() || self.skip_review)
+            || (self.identity.is_none() || self.mismatch)
+                && (self.can_write() || !self.review_exceptions.is_empty())
             || self.grants.len() > 256
             || self.grants.iter().any(|g| !g.applies(self))
         {

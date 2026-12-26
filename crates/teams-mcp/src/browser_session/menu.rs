@@ -816,8 +816,7 @@ async fn two_clients_share_verified_edits_and_only_effective_publishing_tools() 
     change(
         &manager,
         PermissionChange {
-            skip_review: Some(true),
-            confirmed: true,
+            review_exceptions: Some([crate::ReviewGroup::NewChatMessage].into()),
             ..Default::default()
         },
     )
@@ -846,7 +845,8 @@ async fn two_clients_share_verified_edits_and_only_effective_publishing_tools() 
             .structured_content
             .unwrap();
         assert_eq!(status["send_chats"], "all");
-        assert_eq!(status["skip_review"], true);
+        assert!(status.get("skip_review").is_none());
+        assert_eq!(status["write_policies"]["create_chat"], "blocked");
         assert!(!status.to_string().contains(&secret));
     }
     check_immediate_scopes(&manager, &[&one, &two]).await;
@@ -885,6 +885,53 @@ pub(super) fn narrow_restore_expand(manager: &Manager) {
 }
 
 #[tokio::test]
+async fn upgrade_preserves_the_global_choice_only_for_the_original_groups() {
+    for enabled in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let original = fake.signed_in(&dir).await;
+        let path = original.profile.file("json");
+        let mut profile = json!(original.settings());
+        original.shutdown().await.unwrap();
+        drop(original);
+        profile.as_object_mut().unwrap().remove("review_exceptions");
+        profile["skip_review"] = json!(enabled);
+        std::fs::write(path, profile.to_string()).unwrap();
+
+        let manager = fake.manager(&dir);
+        manager.read(Read::Me).await.unwrap();
+        let menu = json!(manager.menu_permissions(Default::default()).unwrap());
+        let expected = if enabled {
+            json!([
+                "new_chat_message",
+                "new_channel_post",
+                "reply",
+                "add_reaction",
+                "remove_reaction",
+                "edit",
+                "delete",
+                "restore",
+                "forward",
+                "upload",
+                "save",
+                "pin",
+                "follow",
+                "read_state",
+                "notification",
+                "schedule",
+                "channel_notifications",
+                "create_chat"
+            ])
+        } else {
+            json!([])
+        };
+        assert_eq!(menu["review_exceptions"], expected);
+        assert!(menu.get("skip_review").is_none());
+        assert_eq!(manager.status()["write"], false);
+    }
+}
+
+#[tokio::test]
 async fn migration_preserves_large_mixed_rules_and_narrowing_is_irreversible() {
     use super::history::CHANNEL;
     use std::fs;
@@ -895,7 +942,7 @@ async fn migration_preserves_large_mixed_rules_and_narrowing_is_irreversible() {
     let mut profile = serde_json::to_value(original.settings()).unwrap();
     original.shutdown().await.unwrap();
     drop(original);
-    for field in ["send_chats", "send_channels", "skip_review"] {
+    for field in ["send_chats", "send_channels", "review_exceptions"] {
         profile.as_object_mut().unwrap().remove(field);
     }
     profile["chats"] = json!("all");
@@ -912,7 +959,7 @@ async fn migration_preserves_large_mixed_rules_and_narrowing_is_irreversible() {
     let settings = manager.settings();
     assert_eq!(settings.send_chats, Access::Selected(ids.clone()));
     assert!(settings.sends_to(CHANNEL));
-    assert!(!settings.skip_review && !settings.sends_to(OTHER));
+    assert!(settings.review_exceptions.is_empty() && !settings.sends_to(OTHER));
     ids.pop_first();
     edit(
         &manager,
@@ -984,13 +1031,13 @@ async fn stale_or_failed_edits_keep_saved_settings_and_live_access_in_sync() {
         },
     );
     let revision = snapshot();
-    for (rev, confirmed) in [(old, true), (revision.clone(), false)] {
+    for (rev, saved) in [(old, None), (revision.clone(), Some(false))] {
         assert!(
             manager
                 .menu_permissions(PermissionChange {
                     revision: Some(rev),
-                    skip_review: Some(true),
-                    confirmed,
+                    review_exceptions: Some([crate::ReviewGroup::NewChatMessage].into()),
+                    saved,
                     ..Default::default()
                 })
                 .is_err()
@@ -1015,7 +1062,7 @@ async fn stale_or_failed_edits_keep_saved_settings_and_live_access_in_sync() {
     assert_eq!(snapshot(), revision);
     assert!(!changes.has_changed().unwrap());
     assert!(manager.settings() == manager.profile.load().unwrap());
-    assert!(!manager.settings().skip_review);
+    assert!(manager.settings().review_exceptions.is_empty());
 }
 
 struct Observer(tokio::sync::mpsc::UnboundedSender<()>);
@@ -1105,8 +1152,7 @@ async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change
     change(
         &manager,
         PermissionChange {
-            skip_review: Some(true),
-            confirmed: true,
+            review_exceptions: Some([crate::ReviewGroup::NewChatMessage].into()),
             ..Default::default()
         },
     )
@@ -1149,7 +1195,7 @@ async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change
     assert!(profile.load().unwrap().saved);
     owner.abort();
     let saved = profile.load().unwrap();
-    assert!(!saved.skip_review && saved.identity.is_some());
+    assert!(saved.review_exceptions.is_empty() && saved.identity.is_some());
 }
 
 #[tokio::test]

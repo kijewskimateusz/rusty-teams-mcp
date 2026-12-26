@@ -1,5 +1,36 @@
 import SwiftUI
 
+enum ReviewGroup: String, CaseIterable, Codable {
+    case newChatMessage = "new_chat_message", newChannelPost = "new_channel_post", reply
+    case addReaction = "add_reaction", removeReaction = "remove_reaction"
+    case edit, delete, restore, forward, upload, save, pin, follow
+    case readState = "read_state", notification, schedule
+    case channelNotifications = "channel_notifications", createChat = "create_chat"
+
+    var title: String {
+        switch self {
+        case .newChatMessage: "New chat messages"
+        case .newChannelPost: "New channel posts"
+        case .reply: "Chat and channel replies"
+        case .addReaction: "Add reactions"
+        case .removeReaction: "Remove reactions"
+        case .edit: "Edit messages"
+        case .delete: "Delete messages"
+        case .restore: "Restore messages"
+        case .forward: "Forward messages"
+        case .upload: "Post files"
+        case .save: "Save and unsave messages"
+        case .pin: "Pin and unpin messages"
+        case .follow: "Follow and unfollow threads"
+        case .readState: "Mark read and unread"
+        case .notification: "Mark Activity alerts read"
+        case .schedule: "Create, edit and cancel scheduled messages"
+        case .channelNotifications: "Change channel notifications"
+        case .createChat: "Create chats"
+        }
+    }
+}
+
 struct MenuPermissions: Decodable, Equatable {
     enum Scope: Codable, Equatable {
         case off, selected(Set<String>), all
@@ -47,14 +78,60 @@ struct MenuPermissions: Decodable, Equatable {
         var activity: Activity?
         var saved: Bool?
         var grant, revoke: Grant?
-        var skipReview, confirmed: Bool?
+        var reviewExceptions: Set<ReviewGroup>?
     }
 
     let revision: String
     let chats, channels, sendChats, sendChannels: Scope
     let activity: Activity
-    let saved, skipReview: Bool
+    let saved: Bool
+    let reviewExceptions, activeReviewGroups: Set<ReviewGroup>
     let grants: [Grant]
+
+    func changing(_ group: ReviewGroup, enabled: Bool) -> Changes {
+        var groups = reviewExceptions
+        if enabled { groups.insert(group) } else { groups.remove(group) }
+        return Changes(revision: revision, reviewExceptions: groups)
+    }
+
+    func automaticActions(for grant: Grant) -> [String] {
+        guard !grants.contains(grant) else { return [] }
+        if grant.permission == "react" {
+            return [ReviewGroup.addReaction, .removeReaction].filter(reviewExceptions.contains).map(\.title)
+        }
+        guard let group = ReviewGroup(rawValue: grant.permission), reviewExceptions.contains(group) else { return [] }
+        if let id = grant.conversationId {
+            let channel = id.hasSuffix("@thread.tacv2")
+            if group == .readState && channel { return ["Mark read"] }
+            if !(channel ? sendChannels : sendChats).allows(id) {
+                if group == .upload || group == .forward { return [] }
+                if group == .schedule { return ["Cancel scheduled messages"] }
+            }
+        }
+        return [group.title]
+    }
+
+    func automaticWithSend(in directory: ConversationDirectory, id: String? = nil) -> [String] {
+        let current = scope(directory, sending: true)
+        let read = scope(directory)
+        guard current != .all, read != .off else { return [] }
+        if let id, !read.allows(id) || current.allows(id) { return [] }
+        let newMessage: ReviewGroup = directory == .chats ? .newChatMessage : .newChannelPost
+        var actions: [String] = []
+        if reviewExceptions.contains(newMessage) { actions.append(newMessage.title) }
+        if reviewExceptions.contains(.reply) { actions.append(directory == .chats ? "Chat replies" : "Channel replies") }
+        for group in [ReviewGroup.forward, .upload, .schedule] where reviewExceptions.contains(group) {
+            let becomesAvailable = grants.contains { grant in
+                guard grant.permission == group.rawValue, let target = grant.conversationId,
+                      target.hasSuffix("@thread.tacv2") == (directory == .channels) else { return false }
+                return (id == nil || id == target) && read.allows(target) && !current.allows(target)
+            }
+            if becomesAvailable {
+                actions.append(group == .schedule ? "Create and edit scheduled messages" : group.title)
+            }
+        }
+        return actions
+    }
 
     func targets(in directory: ConversationDirectory) -> Set<String> {
         Set(grants.compactMap(\.conversationId).filter {
@@ -75,13 +152,13 @@ final class PermissionPage: ObservableObject {
     @Published private(set) var failed = false
     @Published var picker: ConversationSelection?
     @Published var actionTarget: ConversationChoice?
-    @Published var confirmation: String?
+    @Published var exceptionsExpanded = false
     private var directoryTask: Task<Void, Never>?
 
     func lock() {
         cancelPicker()
         original = nil
-        confirmation = nil
+        exceptionsExpanded = false
         open = false
     }
 
@@ -118,7 +195,6 @@ final class PermissionPage: ObservableObject {
 
     func load(_ model: MenuModel) async {
         guard model.current.canEdit else { lock(); return }
-        confirmation = nil
         failed = false
         original = try? await model.permissions(.init())
         failed = original == nil
@@ -129,7 +205,6 @@ final class PermissionPage: ObservableObject {
         guard let original, model.current.canEdit, model.busy == nil else { return }
         var update = changes
         update.revision = changes.revision ?? original.revision
-        confirmation = nil
         do {
             let saved = try await model.permissions(update)
             self.original = saved
@@ -196,24 +271,9 @@ extension Panel {
             }
             if let saved = permissions.original {
                 detail("Changes apply immediately to all MCP clients.")
-                if saved.skipReview { automaticWarning }
                 ScrollView {
                     VStack(spacing: 10) {
-                        card {
-                            permissionToggle("Skip individual approvals", saved.skipReview) { enabled in
-                                if enabled { permissions.confirmation = saved.revision }
-                                else { Task { await permissions.apply(.init(skipReview: false), model: model) } }
-                            }
-                            if let revision = permissions.confirmation {
-                                detail("All clients can make all current and future permitted changes without approval, including creating chats. This stays on across restarts.")
-                                HStack {
-                                    Button("Keep approvals") { permissions.confirmation = nil }
-                                    Button("Enable for all clients") {
-                                        Task { await permissions.apply(.init(revision: revision, skipReview: true, confirmed: true), model: model) }
-                                    }
-                                }
-                            }
-                        }
+                        reviewChoices(saved)
                         scopeCard(.chats, saved)
                         scopeCard(.channels, saved)
                         card {
@@ -243,13 +303,59 @@ extension Panel {
         .disabled(model.busy != nil || !model.current.canEdit)
     }
 
-    var automaticWarning: some View {
-        Text("New write grants let all clients act without approval.").foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
+    private func reviewChoices(_ saved: MenuPermissions) -> some View {
+        card {
+            DisclosureGroup(isExpanded: $permissions.exceptionsExpanded) {
+                VStack(alignment: .leading, spacing: 9) {
+                    detail("All clients can make selected changes without asking wherever you grant access.")
+                    Button("Require approval for all") {
+                        Task { await permissions.apply(.init(revision: saved.revision, reviewExceptions: []), model: model) }
+                    }.disabled(saved.reviewExceptions.isEmpty)
+                    ForEach(ReviewGroup.allCases, id: \.self) { group in
+                        if group == .newChatMessage || group == .addReaction || group == .edit { Divider() }
+                        let enabled = saved.reviewExceptions.contains(group)
+                        VStack(alignment: .leading, spacing: 2) {
+                            permissionToggle(group.title, enabled) { on in
+                                Task { await permissions.apply(saved.changing(group, enabled: on), model: model) }
+                            }
+                            if enabled && !saved.activeReviewGroups.contains(group) {
+                                detail("Inactive until you grant access")
+                            }
+                        }
+                    }
+                }.padding(.top, 6)
+            } label: {
+                HStack {
+                    Text("Review exceptions").fontWeight(.semibold)
+                    Spacer()
+                    Text("\(saved.reviewExceptions.count) of \(ReviewGroup.allCases.count)").foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private func permissionToggle(_ title: String, _ current: Bool, change: @escaping (Bool) -> Void) -> some View {
-        Toggle(title, isOn: Binding(get: { current }, set: change)).toggleStyle(.switch)
+        Toggle(isOn: Binding(get: { current }, set: change)) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }.toggleStyle(.switch)
+    }
+
+    @ViewBuilder func automaticWarning(_ actions: [String]) -> some View {
+        if !actions.isEmpty {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Enabling access lets all clients act without approval.").fontWeight(.medium)
+                    Text(actions.joined(separator: " · "))
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.system(size: 11))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private func scopeCard(_ directory: ConversationDirectory, _ saved: MenuPermissions) -> some View {
@@ -274,6 +380,9 @@ extension Panel {
                         .disabled(sending && (read == .off || (title == "All" && read != .all)))
                     }
                 }
+                if sending && read == .all {
+                    automaticWarning(saved.automaticWithSend(in: directory))
+                }
             }
             Button("Manage actions by conversation…") {
                 Task { await permissions.choose(directory, actions: true, model: model) }
@@ -283,8 +392,11 @@ extension Panel {
 
     func grantToggle(_ name: String, _ label: String, _ id: String?, _ saved: MenuPermissions) -> some View {
         let grant = MenuPermissions.Grant(permission: name, conversationId: id)
-        return permissionToggle(label, saved.grants.contains(grant)) { enabled in
-            Task { await permissions.apply(enabled ? .init(grant: grant) : .init(revoke: grant), model: model) }
+        return VStack(alignment: .leading, spacing: 3) {
+            permissionToggle(label, saved.grants.contains(grant)) { enabled in
+                Task { await permissions.apply(enabled ? .init(grant: grant) : .init(revoke: grant), model: model) }
+            }
+            automaticWarning(saved.automaticActions(for: grant))
         }
     }
 
@@ -294,7 +406,6 @@ extension Panel {
             Button("Back") { permissions.actionTarget = nil }.buttonStyle(.link)
             Text(verbatim: row.title ?? row.id).font(.headline).lineLimit(2).truncationMode(.middle)
             detail(row.id)
-            if saved.skipReview { automaticWarning }
             if !sending { detail("Forwarding, uploading and scheduling need Send. Saved grants stay on. You can still cancel scheduled messages with management access.") }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {

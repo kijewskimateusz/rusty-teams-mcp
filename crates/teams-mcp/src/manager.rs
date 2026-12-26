@@ -443,7 +443,7 @@ impl Manager {
             "write": local.settings.can_write(),
             "send_chats":label(&local.settings.send_chats),
             "send_channels":label(&local.settings.send_channels),
-            "skip_review":local.settings.skip_review,
+            "write_policies":crate::policy::PolicyView::Session.policies(&local.settings,None),
             "grants":local.settings.grants,
             "listening":local.window.as_ref().is_some_and(|w|!w.stop.is_cancelled()),
             "last_error": local.failure,
@@ -657,7 +657,7 @@ impl Manager {
         let mut continuous = settings;
         continuous.restrict_to(&access.lock().unwrap());
         page.restrict(&read, &continuous)?;
-        page.add_sending_policy(&read, &local.settings);
+        page.add_write_policies(&read, &local.settings);
         let data = local.cache.finish(&read, page)?;
         local.verified();
         Ok(data)
@@ -844,7 +844,7 @@ impl Manager {
             local.settings.grants.clear();
             local.settings.send_chats = Access::None;
             local.settings.send_channels = Access::None;
-            local.settings.skip_review = false;
+            local.settings.review_exceptions.clear();
             local.settings.activity = ActivityAccess::None;
             local.settings.saved = false;
             local.settings.mismatch = true;

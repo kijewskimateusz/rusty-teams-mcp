@@ -7,6 +7,10 @@ Related records cover [delivery checks](docs/decisions/0048-mcp-reviewed-writes.
 
 ---
 
+[Issue #36](ISSUE-36.md) replaces the global switch and `sending_policy`
+described below. See the [current client contract](crates/teams-mcp/README.md#can-i-send-a-message)
+for separate policies on new messages, posts and replies.
+
 ## User need
 
 I let my assistant read two chats, Planning and Announcements. I allow

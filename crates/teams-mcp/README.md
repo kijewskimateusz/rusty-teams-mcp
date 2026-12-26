@@ -76,13 +76,15 @@ have been removed. Existing HTTP users keep their port and token. Choose
 **Start Server** once after upgrading from a version without a startup
 preference. Use the menu for owner actions. Its helper is private to the app.
 
-Check **Permissions** before reconnecting clients. Switching to HTTP keeps
-your grants and the **Skip individual approvals** setting. If it is on, every
-client can perform permitted writes without a separate approval.
+Check **Permissions → Review exceptions** before reconnecting clients.
+Upgrading preserves your grants. If **Skip individual approvals** was on,
+all 18 original groups are selected, even those without access. If it was
+off or your profile predates that switch, every write needs approval.
+New groups start with review. An action added to a selected group inherits
+its exception wherever existing grants permit it.
 
-Older profiles without this setting start with individual approvals enabled.
-Legacy automatic exceptions are discarded. Shared sending rules (`send_mode`
-or `direct_send`) carry over to previously readable chats and channels.
+Older shared sending rules (`send_mode` or `direct_send`) carry over to
+previously readable chats and channels.
 Individual rules keep their exact destinations, including selections larger
 than 100. Other action grants do not add sending rights.
 
@@ -186,7 +188,9 @@ stale, check the reloaded settings. Verify the account again if prompted.
 
 `session_status` reports `chat_access`, `channel_access`, `send_chats`,
 `send_channels`, `activity_access`, `saved_access`, `grants`, `write` and
-`skip_review`. Clients receive `notifications/tools/list_changed` only if
+`write_policies`. The last field covers `create_chat` and `mark_notification_read`
+for general Activity alerts. `write` means at least one write is permitted.
+Clients receive `notifications/tools/list_changed` only if
 the advertised tools change. A search, cursor or wait can lose access during
 a request. New or restored access applies to fresh requests.
 
@@ -202,10 +206,10 @@ server releases results. Reading a page sends no read acknowledgement.
 |---|---|---|
 | `session_status` | `{}` | Local state, time of last verification, browser, access and latest error code |
 | `get_me` | `{}` | Account and home organization verified online |
-| `list_chats` | `{"limit":10,"unread_only":true}` | Permitted chats and their [sending policy](#can-i-send-a-message), including older pages beyond the first 200 |
+| `list_chats` | `{"limit":10,"unread_only":true}` | Permitted chats and their [policies for new messages and replies](#can-i-send-a-message), including older pages beyond the first 200 |
 | `list_teams` | `{"query":"Platform"}` | Teams containing at least one permitted channel |
-| `list_channels` | `{"team_id":"team"}` | Channels, team IDs, membership types and sending policy |
-| `get_conversation` | `{"conversation_id":"48:notes","include_members":true}` | Conversation metadata, sending policy and optionally up to 200 members |
+| `list_channels` | `{"team_id":"team"}` | Channels, team IDs, membership types and policies for new posts and replies |
+| `get_conversation` | `{"conversation_id":"48:notes","include_members":true}` | Conversation metadata, policies for all conversation actions and optionally up to 200 members |
 | `read_messages` | `{"conversation_id":"48:notes","limit":10}` | A chat page in chronological order, channel posts by activity, or a thread when `thread_root_id` is supplied |
 | `list_threads` | `{"conversation_id":"19:example@thread.tacv2"}` | Posts by thread activity, with preview counts |
 | `get_thread` | `{"conversation_id":"19:example@thread.tacv2","thread_root_id":"post"}` | A separate `root` and a page of `replies` |
@@ -268,7 +272,7 @@ another request has already restored the session. A final 429 returns
 
 Session loss stops event waits, clears readable pages and cursors, and
 expires unsent operations. Recoverable failures retain the profile, grants,
-global review setting and operation journal. Resuming the session never
+review exceptions and operation journal. Resuming the session never
 restores an expired approval.
 In `degraded`, existing pages, cursors and approvals keep their deadlines.
 Cache-only search returns `cache_unavailable` until a verified online
@@ -571,19 +575,33 @@ and its parent again. Only supported Teams-hosted images can be fetched.
 
 ## Can I send a message?
 
-For a permission question, use `get_conversation` with the exact ID or
-read `sending_policy` on a chat or channel in the list. This works even
-when the send tool is hidden. Checking the policy creates no proposal.
-Never try a write to discover access.
+For permission questions, read `write_policies`. This object replaces
+`sending_policy` and `session_status.skip_review`. It works even when a
+tool is hidden. Never try a write to discover access.
 
-| `sending_policy` | What to tell the user |
+| Request | Key to check |
 |---|---|
-| `blocked` | Sending is disabled here. There is no request to approve. The owner can change **Send** under **Permissions → Chats** or **Permissions → Channels**. |
-| `approval_required` | I can submit a message for your approval. |
-| `direct` | I can send immediately when you ask me to. |
+| `write_message` without a reply target | `new_chat_message` |
+| `post_to_channel` | `new_channel_post` |
+| `reply_to_message` or `write_message` with `reply_to_message_id` | `reply` in chats and channels |
+| Other actions | The tool name, such as `add_reaction` or `cancel_scheduled` |
 
-This describes a new `write_message`, `post_to_channel` or
-`reply_to_message` at the time of the read. An explicit send request
+Each chat or channel list entry has two keys. For example, a chat with
+`{"write_policies":{"new_chat_message":"approval_required","reply":"direct"}}`
+allows immediate replies while new messages need review.
+Use `get_conversation` with the exact ID for all 23 conversation actions,
+including `mark_notification_read` for alerts linked to that conversation.
+Use `session_status` for chat creation and general alerts.
+
+| Policy | Meaning for a new request |
+|---|---|
+| `unsupported` | This action does not apply here, such as marking a channel unread. |
+| `blocked` | Required local access is missing. Approval cannot grant it. For ordinary sends check **Send** under **Permissions**. |
+| `approval_required` | The assistant can submit a proposal for the owner's decision. |
+| `direct` | The assistant can proceed without individual approval. |
+
+An action can still depend on the target, version or source access.
+Check an existing operation with `get_operation`. An explicit send request
 needs no preliminary lookup or second confirmation in chat. Permissions
 can change before submission. An ordinary send cannot guarantee that
 the owner will be asked to approve it.
@@ -598,7 +616,7 @@ tool or turn a failed reply into a new post.
 ## Review a write
 
 For a personal note, allow both reading and sending to `48:notes`. Keep
-**Skip individual approvals** off for this example.
+the **New chat messages** exception off for this example.
 
 With the client connected, ask it to call `write_message`. This sample request
 will send a real note if you approve it on a live account.
@@ -778,19 +796,24 @@ If Teams withholds the original author or version, restoration may be unavailabl
 
 ### Change or revoke approval rules
 
-A verified owner can confirm **Skip individual approvals** in **Permissions**,
-even before granting any access. This applies to every client's current and
-future permitted writes, including actions such as creating chats. It grants
-no access. Cancel to leave the current setting unchanged. There are no timed
-or per-action exceptions.
+In **Permissions → Review exceptions**, the verified owner can choose
+which permitted changes all clients can make without asking. Each switch
+takes effect immediately. New chat messages, channel posts and replies
+have separate switches, as do adding and removing reactions. Other actions
+share a switch for each write permission. For example, one switch covers
+creating, editing and cancelling scheduled messages.
 
-The choice survives restart with the same account and home organization.
-An edit removing the last permitted write resets it. A saved upload grant
-alone cannot keep it enabled. Permission to cancel a schedule can. Read-only
-changes with no writes granted preserve an explicit choice.
+You can select a group before granting access. The menu marks the choice
+inactive and warns you before a grant will enable automatic changes.
+Selections survive restart. Removing the last place a group can be used
+clears its exception. Turning off Send can clear forwarding while leaving
+scheduling active because cancelling a draft still works. Losing the final
+permitted write clears the entire list, including inactive choices.
+Use **Require approval for all** to clear the list yourself.
 
-Enabling the exception leaves existing proposals pending. Disabling it puts
-automatic writes awaiting dispatch back into review. Existing one-use approvals
+Enabling an exception leaves existing proposals pending. Disabling it
+restores review for that group's automatic writes still being prepared
+or awaiting dispatch. Existing one-use approvals
 and deadlines remain valid for unchanged, authorized work. Revoking a required
 grant expires unsent work permanently. A later retry with the same key refers
 to that expired operation. Already dispatched writes can still finish.
@@ -799,8 +822,8 @@ to that expired operation. Already dispatched writes can still finish.
 
 Use **Permissions** to revoke individual grants. Confirm **Remove connection**
 to clear browser data, settings, grants, the operation journal and HTTP
-credentials on this Mac, including while offline. This resets the review
-exception. Teams content and the remote account are unchanged. Other programs
+credentials on this Mac, including while offline. This clears all review
+exceptions. Teams content and the remote account are unchanged. Other programs
 running as your OS user share the local trust boundary.
 
 ### Session and troubleshooting

@@ -55,7 +55,7 @@ pub struct Settings {
     pub grants: Vec<crate::policy::Grant>,
     pub send_chats: Access,
     pub send_channels: Access,
-    pub skip_review: bool,
+    pub review_exceptions: std::collections::BTreeSet<crate::policy::ReviewGroup>,
     pub mismatch: bool,
 }
 
@@ -90,13 +90,91 @@ pub enum OwnerCommand {
     Logout,
 }
 
+// Building a generic JSON object first would silently keep the last grant,
+// scope or review setting with a repeated key. Check before migrating.
+struct ProfileValue;
+
+impl<'de> serde::de::DeserializeSeed<'de> for ProfileValue {
+    type Value = serde_json::Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        decoder: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        decoder.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ProfileValue {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a profile value with unique object keys")
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(
+        self,
+        mut sequence: S,
+    ) -> std::result::Result<Self::Value, S::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(ProfileValue)? {
+            values.push(value);
+        }
+        Ok(serde_json::Value::Array(values))
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(
+        self,
+        mut map: M,
+    ) -> std::result::Result<Self::Value, M::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = map.next_key()? {
+            let value = map.next_value_seed(ProfileValue)?;
+            if fields.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate profile setting"));
+            }
+        }
+        Ok(serde_json::Value::Object(fields))
+    }
+}
+
 impl Settings {
     // Pre-menu profiles mix exact send grants and a shared sending mode.
     // The presence of the new required fields distinguishes a migrated profile.
     fn decode(bytes: &[u8]) -> Result<Self> {
         use serde_json::{Value, json};
         let bad = |_| Failure::ProfileUnavailable;
-        let mut data: Value = serde_json::from_slice(bytes).map_err(bad)?;
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let mut data =
+            serde::Deserializer::deserialize_map(&mut decoder, ProfileValue).map_err(bad)?;
+        decoder.end().map_err(bad)?;
+        if data.get("review_exceptions").is_some() {
+            return serde_json::from_value(data).map_err(bad);
+        }
         if data.get("skip_review").is_none() {
             let fields = data.as_object_mut().ok_or(Failure::ProfileUnavailable)?;
             if fields.contains_key("send_chats") || fields.contains_key("send_channels") {
@@ -145,8 +223,17 @@ impl Settings {
                 };
                 fields.insert(format!("send_{name}"), access);
             }
-            fields.insert("skip_review".into(), json!(false));
         }
+        let fields = data.as_object_mut().ok_or(Failure::ProfileUnavailable)?;
+        let enabled = match fields.remove("skip_review") {
+            Some(Value::Bool(value)) => value,
+            None => false,
+            _ => return Err(Failure::ProfileUnavailable),
+        };
+        fields.insert(
+            "review_exceptions".into(),
+            json!(crate::policy::ReviewGroup::from_global(enabled)),
+        );
         serde_json::from_value(data).map_err(bad)
     }
 

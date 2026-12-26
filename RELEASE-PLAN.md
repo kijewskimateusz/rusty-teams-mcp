@@ -122,8 +122,11 @@ Otwórz DMG i przeciągnij aplikację do Applications.
 Jeżeli klient uruchamiał serwer poleceniem, wyłącz ten wpis
 i ustaw [URL i nagłówek autoryzacji](README.md#streamable-http).
 Przy przejściu z poprzedniej wersji HTTP zachowaj adres i token.
-Po weryfikacji sprawdź **Permissions** i **Skip individual approvals**
-przed ponownym podłączeniem klientów. Jeśli serwer jest zatrzymany,
+Po weryfikacji sprawdź **Permissions → Review exceptions** przed ponownym
+podłączeniem klientów. Włączony wcześniej globalny wyjątek zaznacza
+18 dotychczasowych grup. Integracje używające `sending_policy` lub
+`skip_review` muszą przejść na [`write_policies`](crates/teams-mcp/README.md#can-i-send-a-message).
+Jeśli serwer jest zatrzymany,
 wybierz **Start Server**. Zachowaj istniejące połączenie z Teams.
 
 **Powrót do starszej wersji nie jest obsługiwany.** Przy zapisie ustawień
