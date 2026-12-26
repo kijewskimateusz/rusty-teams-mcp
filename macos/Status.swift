@@ -14,7 +14,7 @@ enum Session: String, Decodable {
 
 enum Action: String {
     case login = "menu-login"
-    case verify = "menu-verify"
+    case verify = "menu-resume"
     case stop = "menu-stop"
     case http = "menu-http"
     case remove = "menu-remove"
@@ -28,13 +28,13 @@ enum Action: String {
 struct SessionStatus: Decodable, Equatable {
     var server: Server
     let state: Session?
-    let lastVerifiedAt: Date?
     var lastError: String?
     var httpPort: UInt16?
     var startOnLaunch: Bool?
     var httpSettingsInvalid: Bool?
     var pendingMessages: Int?
     var verified: Bool?
+    var resuming: Bool?
     var ownerOnly: Bool?
     var canEdit: Bool { server != .unavailable && verified == true && (state == .ready || state == .degraded) }
     var isReady: Bool { server == .active && canEdit }
@@ -44,19 +44,23 @@ struct SessionStatus: Decodable, Equatable {
         server != .unavailable && httpSettingsInvalid != true && startOnLaunch != true
     }
 
-    static let unavailable = Self(server: .unavailable, state: nil, lastVerifiedAt: nil)
+    func connecting(during action: Action?) -> Bool {
+        action == .verify || action == .login || state == .authenticating || (!canEdit && resuming == true)
+    }
+
+    static let unavailable = Self(server: .unavailable, state: nil)
 
     static func decode(_ data: Data) throws -> Self {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .secondsSince1970
         var snapshot = try decoder.decode(Self.self, from: data)
+        guard snapshot.server != .unavailable, snapshot.state != nil else { return .unavailable }
         if snapshot.ownerOnly == true { snapshot.server = .inactive }
         return snapshot
     }
 
     var action: Action? {
-        guard server != .unavailable else { return nil }
+        guard server != .unavailable, !canEdit, resuming != true else { return nil }
         switch state {
         case .loginRequired: return .login
         case .ready, .degraded, .offline, .unverified, .identityUnverified: return .verify
@@ -65,7 +69,7 @@ struct SessionStatus: Decodable, Equatable {
     }
 }
 
-enum HelperError: Error { case invalidToken, decisionNotSubmitted }
+enum HelperError: Error { case invalidToken, decisionNotSubmitted, loginInProgress }
 
 enum StartError: String, Error, CaseIterable {
     case portInUse = "http_port_in_use"
@@ -78,6 +82,7 @@ enum StartError: String, Error, CaseIterable {
 final class Helper {
     let executable: URL
     private var running: (process: Process, task: Task<Data, Error>)?
+    private var disconnect: (process: Process, task: Task<Data, Error>)?
     private var probe: Process?
     // Closing this pipe releases the browser and the profile lock on app exit.
     private var server: Process?
@@ -93,15 +98,17 @@ final class Helper {
         if command == "menu-stop", let running, running.process.arguments?.first == "menu-setup" {
             _ = try? await running.task.value
         }
-        if command == "menu-quit", let running {
+        if command == "menu-quit" {
             cancelHelper()
-            _ = try? await running.task.value
+            _ = try? await running?.task.value
+            _ = try? await disconnect?.task.value
         }
         let process = Process()
         let pipe = Pipe()
         let inputPipe = input.map { _ in Pipe() }
         let starting = command == "menu-setup"
         let http = command == "menu-http"
+        let resume = command == "menu-resume"
         process.executableURL = executable
         process.arguments = arguments
         if starting {
@@ -111,8 +118,8 @@ final class Helper {
         } else {
             if let inputPipe { process.standardInput = inputPipe }
             else { process.standardInput = FileHandle.nullDevice }
-            // The start command only returns a bounded error code on stderr.
-            if http {
+            // These commands return only a bounded error code on stderr.
+            if http || resume {
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = pipe
             } else {
@@ -144,9 +151,11 @@ final class Helper {
         }
         // A local status check can run while an owner action waits on Teams.
         if command == "menu-status" { probe = process }
-        else if command != "menu-stop" { running = (process, task) }
+        else if command == "menu-stop" { disconnect = (process, task) }
+        else { running = (process, task) }
         defer {
             if probe === process { probe = nil }
+            if disconnect?.process === process { disconnect = nil }
             if running?.process === process { running = nil }
         }
         let result = try await withTaskCancellationHandler {
@@ -160,6 +169,7 @@ final class Helper {
             if http, let error = StartError.allCases.first(where: {
                 result == Data("teams-mcp: \($0.rawValue)\n".utf8)
             }) { throw error }
+            if resume && result == Data("teams-mcp: login_in_progress\n".utf8) { throw HelperError.loginInProgress }
             throw CocoaError(.executableLoad)
         }
         return result
@@ -167,6 +177,7 @@ final class Helper {
 
     func cancelHelper() {
         if let probe, probe.isRunning { probe.terminate() }
+        if let process = disconnect?.process, process.isRunning { process.terminate() }
         if let process = running?.process, process.isRunning { process.terminate() }
     }
 }
@@ -174,10 +185,19 @@ final class Helper {
 @MainActor
 final class MenuModel: ObservableObject {
     @Published private(set) var current = SessionStatus.unavailable
-    @Published private(set) var busy: Action?
+    @Published private(set) var busy: Action? {
+        didSet {
+            if busy == .login || busy == .remove { networkRetry = .idle }
+            if busy == nil { scheduleRetryIfNeeded() }
+        }
+    }
+    private enum NetworkRetry: Equatable { case idle, pending(UUID), attempting(UUID) }
+    private var networkRetry = NetworkRetry.idle
     @Published private var refreshTask: Task<Void, Never>?
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
+    @Published private(set) var disconnecting = false
+    @Published private(set) var stopFailed = false
     @Published private(set) var stopping = false
     enum Startup { case waiting, timedOut, settingsUnavailable, failed, unexpectedExit, cancelFailed }
 
@@ -201,7 +221,7 @@ final class MenuModel: ObservableObject {
     @Published var hasUnconfirmedDecision = false
     var refreshing: Bool { refreshTask != nil }
 
-    var sessionFailed: Bool { failedAction == .verify || failedAction == .login }
+    var connecting: Bool { current.connecting(during: busy) }
 
     func restoreOnLaunch(now: () -> ContinuousClock.Instant = { .now },
                          sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
@@ -216,7 +236,7 @@ final class MenuModel: ObservableObject {
             guard remaining > .zero else { break }
             do { try await sleep(min(.seconds(1), remaining)) }
             catch { return }
-            guard probingLaunchStatus, now() < deadline else { break }
+            guard probingLaunchStatus, startup != .settingsUnavailable, now() < deadline else { break }
             await refresh()
         }
         guard probingLaunchStatus, !Task.isCancelled else { return }
@@ -225,12 +245,12 @@ final class MenuModel: ObservableObject {
             if current.server == .unavailable || current.needsStartup { startup = .timedOut }
             return
         }
-        guard current.needsStartup else { return }
-        startup = .waiting
-        if current.canEdit {
-            await startIfRequested()
-        } else if current.action == .verify {
+        // The saved choice controls HTTP only. Teams can resume either way.
+        if current.needsStartup && startup == nil { startup = .waiting }
+        if current.action == .verify {
             await performAction(.verify)
+        } else if current.canEdit {
+            await startIfRequested()
         }
     }
 
@@ -243,7 +263,10 @@ final class MenuModel: ObservableObject {
         failedAction = nil
         attemptedPort = nil
         startError = nil
-        defer { cancellingStart = false }
+        defer {
+            cancellingStart = false
+            scheduleRetryIfNeeded()
+        }
         do {
             _ = try await request(["menu-stop"], nil)
         } catch {
@@ -254,8 +277,38 @@ final class MenuModel: ObservableObject {
     }
 
     func prepareForDisplay() async {
-        if busy == nil && failedAction != .http && failedAction != .stop { failedAction = nil }
+        if busy == nil && failedAction != .http && failedAction != .stop && failedAction != .verify { failedAction = nil }
         await refresh()
+    }
+
+    func networkChanged(online: Bool) {
+        networkRetry = online && !stopping && busy != .login && busy != .remove ? .pending(UUID()) : .idle
+        scheduleRetryIfNeeded()
+    }
+
+    private var canRunAction: Bool { busy == nil && !stopping && !cancellingStart }
+
+    // Keep one network transition until the menu action or client resume
+    // finishes. A local status read alone can never create a retry.
+    private func scheduleRetryIfNeeded() {
+        guard case .pending(let transition) = networkRetry, canRunAction else { return }
+        Task {
+            // Both a poll and an earlier recovery can predate this transition.
+            // Only a fresh result for the latest return can consume its retry.
+            await loadStatus()
+            // Finishing a client resume can trigger another status read.
+            // Check connectivity after the final wait before dispatch.
+            while let refreshTask { await refreshTask.value }
+            guard networkRetry == .pending(transition), canRunAction, current.resuming != true else { return }
+            guard current.state == .offline,
+                  current.lastError == "offline" || current.lastError == "request_timeout" else {
+                networkRetry = .idle
+                return
+            }
+            networkRetry = .attempting(transition)
+            await runAction(.verify)
+            if networkRetry == .attempting(transition) { networkRetry = .idle }
+        }
     }
 
     func refresh() async {
@@ -265,8 +318,16 @@ final class MenuModel: ObservableObject {
             await refreshTask.value
             return
         }
+        await loadStatus()
+    }
+
+    // Both Stop and the sign-in action need a snapshot taken after they
+    // finish. Serialize their final reads so an older result cannot win.
+    private func loadStatus() async {
+        while let refreshTask { await refreshTask.value }
+        guard !stopping else { return }
         let task = Task {
-            await loadStatus()
+            await readStatus()
             refreshTask = nil
         }
         refreshTask = task
@@ -285,7 +346,7 @@ final class MenuModel: ObservableObject {
         return try result.get()
     }
 
-    private func loadStatus() async {
+    private func readStatus() async {
         // A failed probe must not leave a previously green status on screen.
         let snapshot = (try? SessionStatus.decode(await request(["menu-status"], nil))) ?? .unavailable
         guard !stopping else { return }
@@ -293,11 +354,10 @@ final class MenuModel: ObservableObject {
             if snapshot.server == .inactive, snapshot.httpSettingsInvalid == true,
                startup == .waiting || (probingLaunchStatus && startup == nil) {
                 // A failed settings read interrupts automatic startup, even during verification.
-                probingLaunchStatus = false
                 startup = .settingsUnavailable
             } else if startup == .cancelFailed || startup == .timedOut || startup == .settingsUnavailable {
                 if snapshot.startupDisabled { startup = nil }
-            } else if wasRunning && snapshot.server == .inactive && busy != .stop && busy != .remove {
+            } else if wasRunning && snapshot.server == .inactive && !disconnecting && busy != .remove {
                 startup = .unexpectedExit
             }
             wasRunning = snapshot.server == .active
@@ -305,7 +365,10 @@ final class MenuModel: ObservableObject {
         }
         guard snapshot != current else { return }
         if startup == nil { failedAction = nil }
+        let finishedResume = current.resuming == true && snapshot.resuming != true
         current = snapshot
+        if snapshot.server != .active { stopFailed = false }
+        if finishedResume { scheduleRetryIfNeeded() }
         if !current.canEdit { confirmingRemoval = false }
         if !current.canEdit || current.httpSettingsInvalid != true { confirmingReset = false }
     }
@@ -324,13 +387,48 @@ final class MenuModel: ObservableObject {
         await runAction(.http, port: current.httpPort)
     }
 
+    var canStop: Bool {
+        current.server == .active && !stopping && !disconnecting &&
+            (busy == nil || busy == .login || busy == .verify)
+    }
+
+    private func disconnectClients() async {
+        guard canStop else { return }
+        disconnecting = true
+        stopFailed = false
+        if busy == nil { busy = .stop }
+        defer {
+            disconnecting = false
+            if busy == .stop { busy = nil }
+        }
+        let result = try? await request([Action.stop.rawValue], nil)
+        if result != nil { wasRunning = false }
+        await loadStatus()
+        stopFailed = result == nil && current.server == .active
+        if result != nil {
+            clearStartup()
+        } else if current.server != .active && !current.startupDisabled {
+            // HTTP can stop before saving the owner's choice fails.
+            startup = .cancelFailed
+            failedAction = .stop
+        }
+    }
+
+    private func clearStartup() {
+        startup = nil
+        attemptedPort = nil
+        startError = nil
+        urlChanged = false
+    }
+
     func performAction(_ action: Action, port: UInt16? = nil) async {
+        if action == .stop { return await disconnectClients() }
         await refreshTask?.value
         await runAction(action, port: port)
     }
 
-    private func runAction(_ action: Action, port: UInt16?) async {
-        guard busy == nil, !stopping, !cancellingStart else { return }
+    private func runAction(_ action: Action, port: UInt16? = nil) async {
+        guard canRunAction else { return }
         let previousPort = current.httpPort ?? Installation.port
         var arguments = [action.rawValue]
         switch action {
@@ -346,8 +444,6 @@ final class MenuModel: ObservableObject {
                   current.canEdit, current.server == .inactive else { return }
             confirmingReset = false
             arguments.append("--confirm")
-        case .stop:
-            guard current.server == .active else { return }
         case .login, .verify:
             guard current.action == action else { return }
             if action == .login && current.state == .loginRequired && browser != "chrome" {
@@ -357,19 +453,20 @@ final class MenuModel: ObservableObject {
             guard confirmingRemoval else { return }
             confirmingRemoval = false
             arguments.append("--confirm")
-        case .token, .permissions, .review, .decision:
+        case .stop, .token, .permissions, .review, .decision:
             return
         }
         // An owner action during the launch delay supersedes the pending probe.
         probingLaunchStatus = false
         failedAction = nil
         busy = action
-        defer { busy = nil }
+        defer { busy = disconnecting ? .stop : nil }
         let succeeded: Bool
         do {
             if action == .login || action == .verify {
                 if current.server == .inactive && current.ownerOnly != true {
                     _ = try await request(["menu-setup"], nil)
+                    guard !stopping else { return }
                 }
                 _ = try await requestWhilePolling(arguments, nil)
             } else {
@@ -379,12 +476,16 @@ final class MenuModel: ObservableObject {
         } catch let error as StartError {
             startError = error
             succeeded = false
+        } catch HelperError.loginInProgress {
+            // A client got the tab after our status check. No retry ran.
+            if case .attempting(let transition) = networkRetry { networkRetry = .pending(transition) }
+            succeeded = true
         } catch {
             succeeded = false
         }
         guard !stopping else { return }
         // Remember the acknowledged transition even if the next status read fails.
-        if succeeded && (action == .http || action == .stop || action == .remove) {
+        if succeeded && (action == .http || action == .remove) {
             wasRunning = action == .http
         }
         await loadStatus()
@@ -397,16 +498,8 @@ final class MenuModel: ObservableObject {
             } else {
                 startup = .failed
             }
-        case .stop, .remove, .resetHTTP:
-            if succeeded {
-                startup = nil
-                attemptedPort = nil
-                startError = nil
-                urlChanged = false
-            } else if action == .stop, current.server != .active, !current.startupDisabled {
-                // The helper closes the listener before saving the startup choice.
-                startup = .cancelFailed
-            }
+        case .remove, .resetHTTP:
+            if succeeded { clearStartup() }
         case .login, .verify:
             guard succeeded, startup == .waiting else { return }
             if current.server == .unavailable { await loadStatus() }
@@ -515,6 +608,7 @@ final class MenuModel: ObservableObject {
     func quitHelper() async throws {
         guard !stopping else { throw CocoaError(.fileReadUnknown) }
         probingLaunchStatus = false
+        networkRetry = .idle
         stopping = true
         defer { stopping = false }
         _ = try await request(["menu-quit"], nil)

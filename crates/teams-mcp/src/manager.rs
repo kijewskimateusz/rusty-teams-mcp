@@ -80,6 +80,8 @@ pub(crate) struct SessionStatus {
     pub owner_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verified: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resuming: bool,
     pub last_verified_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<Failure>,
@@ -97,12 +99,61 @@ type Pending = WeakShared<BoxFuture<'static, CallResult<Value>>>;
 /// across permission edits may resume when they get the tab.
 type SessionLoss = Arc<OnceLock<Failure>>;
 
+/// Only a full invalidation cancels the owner's session. A client disconnect
+/// cancels its requests while their last identity check may still finish.
+#[derive(Clone, Default)]
+struct Generation {
+    session: CancellationToken,
+    request: CancellationToken,
+}
+
+impl Generation {
+    // When the reply and Stop arrive together, discard the reply before
+    // the caller starts another lookup or identity check.
+    async fn client_data<T>(&self, fetch: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = self.request.cancelled() => None,
+            result = fetch => Some(result),
+        }
+    }
+
+    // Dropping the last client waiter cancels data access. The task still
+    // owns the tab until it finishes any identity check and parks the tab.
+    // Replacing the Teams session cancels the entire task.
+    async fn run_client<F>(mut self, work: impl FnOnce(Self) -> F) -> CallResult<Value>
+    where
+        F: Future<Output = CallResult<Value>> + Send + 'static,
+    {
+        self.request = self.request.child_token();
+        let _cancel = self.request.clone().drop_guard();
+        let session = self.session.clone();
+        let work = work(self);
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = session.cancelled() => Err(Failure::AccessDenied.into()),
+                result = work => result,
+            }
+        })
+        .await
+        .map_err(|_| Failure::RequestCancelled)?
+    }
+
+    fn for_owner(&self) -> Self {
+        Self {
+            session: self.session.clone(),
+            request: self.session.clone(),
+        }
+    }
+}
+
 struct Local {
     settings: Settings,
     phase: Phase,
     last_verified: Option<DateTime<Utc>>,
     failure: Option<Failure>,
-    generation: CancellationToken,
+    generation: Generation,
     loss: SessionLoss,
     reads: HashMap<Lookup, Pending>,
     requests: permissions::Requests,
@@ -125,7 +176,7 @@ impl Local {
             settings,
             last_verified: None,
             failure: None,
-            generation: CancellationToken::new(),
+            generation: Generation::default(),
             loss: SessionLoss::default(),
             reads: HashMap::new(),
             requests: vec![],
@@ -140,15 +191,21 @@ impl Local {
     }
 
     fn invalidate(&mut self) {
+        self.generation.session.cancel();
+        self.generation.session = CancellationToken::new();
         self.edit_id = uuid::Uuid::new_v4();
+        self.picker = Cache::default();
+        self.disconnect_clients();
+    }
+
+    fn disconnect_clients(&mut self) {
         self.queue.revoke();
-        self.generation.cancel();
+        self.generation.request.cancel();
         if let Some(window) = self.window.take() {
             window.stop.cancel();
         }
-        self.generation = CancellationToken::new();
+        self.generation.request = CancellationToken::new();
         self.reads.clear();
-        self.picker = Cache::default();
         // Keep only deletion markers across access changes within this account.
         self.cache.invalidate_changes(None);
     }
@@ -165,8 +222,8 @@ impl Local {
         self.failure = None;
     }
 
-    fn check(&self, generation: &CancellationToken) -> Result<()> {
-        if generation.is_cancelled() {
+    fn check(&self, generation: &Generation) -> Result<()> {
+        if generation.request.is_cancelled() {
             return Err(Failure::AccessDenied);
         }
         self.authorize(&Read::Me)
@@ -251,6 +308,9 @@ impl Active {
             && self.idle != idle
             && let Some(host) = &self.host
         {
+            // A cancelled freeze can still reach the browser. Always thaw it
+            // on the next read unless the previous thaw was acknowledged.
+            self.idle = true;
             host.idle(idle).await?;
             self.idle = idle;
         }
@@ -291,7 +351,7 @@ impl Stage {
     }
 
     pub(crate) fn loses_session(self, code: Failure) -> bool {
-        self == Self::Verification || code.ends_session()
+        (self == Self::Verification && code != Failure::RequestCancelled) || code.ends_session()
     }
 }
 
@@ -301,7 +361,7 @@ pub struct Manager {
     pub profile: Profile,
     launch: Arc<Launch>,
     local: Mutex<Local>,
-    active: AsyncMutex<Active>,
+    active: Arc<AsyncMutex<Active>>,
     listener: AsyncMutex<()>,
     owner: AsyncMutex<()>,
     login_cancel: Mutex<Option<CancellationToken>>,
@@ -321,7 +381,7 @@ impl Manager {
             profile,
             launch,
             local: Mutex::new(local),
-            active: AsyncMutex::default(),
+            active: Arc::default(),
             listener: AsyncMutex::new(()),
             owner: AsyncMutex::new(()),
             login_cancel: Mutex::new(None),
@@ -347,6 +407,16 @@ impl Manager {
             http_settings_invalid: false,
             owner_only: false,
             verified: local.verified_owner().is_ok(),
+            // A client can be rechecking a previously verified account when
+            // the network returns. The menu must wait for that result too.
+            resuming: matches!(
+                local.phase,
+                Phase::Unverified
+                    | Phase::Offline
+                    | Phase::IdentityUnverified
+                    | Phase::Ready
+                    | Phase::Degraded
+            ) && self.active.try_lock().is_err(),
             pending_messages: std::num::NonZeroUsize::new(local.queue.pending_messages()),
             state: local.phase,
             last_verified_at: local.last_verified.map(|date| date.timestamp()),
@@ -428,6 +498,40 @@ impl Manager {
         self.lookup(Lookup::Page(read)).await
     }
 
+    pub(crate) async fn resume_if_needed(self: &Arc<Self>) -> Result<()> {
+        // The menu snapshot can be stale. Never queue another attempt behind
+        // a client that is already using the tab to recover the session.
+        let Ok(mut active) = self.active.clone().try_lock_owned() else {
+            return Err(Failure::LoginInProgress);
+        };
+        let pending = {
+            let mut local = self.local.lock().unwrap();
+            local.authorize(&Read::Me)?;
+            let key = Lookup::Page(Read::Me);
+            if local.verified_owner().is_ok() {
+                return Ok(());
+            }
+            if local.reads.get(&key).and_then(Pending::upgrade).is_some() {
+                return Err(Failure::LoginInProgress);
+            }
+            // A concurrent get_me joins this attempt. Only the menu can keep
+            // it alive after the transport and its waiters have gone away.
+            let generation = local.generation.for_owner();
+            let access = local.track();
+            let manager = self.clone();
+            let pending = async move {
+                manager
+                    .execute(&mut active, Read::Me, generation, access)
+                    .await
+            }
+            .boxed()
+            .shared();
+            local.reads.insert(key, pending.downgrade().unwrap());
+            pending
+        };
+        pending.await.map(|_| ()).map_err(|error| error.code)
+    }
+
     pub async fn call_operation(
         self: &Arc<Self>,
         id: &str,
@@ -473,23 +577,22 @@ impl Manager {
             } else {
                 let manager = self.clone();
                 let expected = generation.clone();
-                let pending = match read.clone() {
+                let pending = match &read {
                     Lookup::Page(page) => {
-                        let (access, revoked) = local.track_read(&page);
+                        let (access, revoked) = local.track_read(page);
+                        let request = manager.client_read(read.clone(), expected, access);
                         async move {
                             tokio::select! {
                                 biased;
                                 _ = revoked.cancelled() => Err(Failure::AccessDenied.into()),
-                                result = manager.execute(page, expected, access) => result
+                                result = request => result
                             }
                         }
                         .boxed()
                     }
-                    Lookup::Operation(id) => {
-                        let access = local.track();
-                        async move { manager.execute_operation(&id, expected, access).await }
-                            .boxed()
-                    }
+                    Lookup::Operation(_) => manager
+                        .client_read(read.clone(), expected, local.track())
+                        .boxed(),
                 }
                 .shared();
                 local.reads.insert(read, pending.downgrade().unwrap());
@@ -499,21 +602,41 @@ impl Manager {
         };
         tokio::select! {
             biased;
-            _ = generation.cancelled() => Err(Failure::AccessDenied.into()),
+            _ = generation.request.cancelled() => Err(Failure::AccessDenied.into()),
             result = pending => result,
         }
     }
 
-    async fn execute(
-        &self,
-        read: Read,
-        generation: CancellationToken,
+    async fn client_read(
+        self: Arc<Self>,
+        read: Lookup,
+        generation: Generation,
         access: permissions::RequestAccess,
     ) -> CallResult<Value> {
-        let mut active = self.active.lock().await;
+        let mut active = self.active.clone().lock_owned().await;
+        generation
+            .run_client(move |generation| async move {
+                match read {
+                    Lookup::Page(page) => self.execute(&mut active, page, generation, access).await,
+                    Lookup::Operation(id) => {
+                        self.execute_operation(&mut active, &id, generation, access)
+                            .await
+                    }
+                }
+            })
+            .await
+    }
+
+    async fn execute(
+        &self,
+        active: &mut Active,
+        read: Read,
+        generation: Generation,
+        access: permissions::RequestAccess,
+    ) -> CallResult<Value> {
         let (settings, mut page) = {
             let local = self.local.lock().unwrap();
-            if generation.is_cancelled() {
+            if generation.request.is_cancelled() {
                 return Err(Failure::AccessDenied.into());
             }
             local.authorize(&read)?;
@@ -523,12 +646,12 @@ impl Manager {
             let page = local.cache.prepare(&read, &settings)?;
             (settings, page)
         };
-        self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
+        self.fetch_checked(active, &settings, &read, &mut page, &generation)
             .await?;
         let mut local = self.local.lock().unwrap();
         // Revocation and publishing a verified page must be atomic, even
         // if the owner immediately restores the same permissions.
-        if generation.is_cancelled() {
+        if generation.request.is_cancelled() {
             return Err(Failure::AccessDenied.into());
         }
         let mut continuous = settings;
@@ -548,7 +671,7 @@ impl Manager {
         settings: &Settings,
         read: &Read,
         page: &mut requests::Page,
-        generation: &CancellationToken,
+        generation: &Generation,
     ) -> CallResult<()> {
         let mut stage = Stage::Verification;
         let result = timeout(Duration::from_secs(100), async {
@@ -556,9 +679,11 @@ impl Manager {
                 .connect(active, settings, &mut stage, generation)
                 .await?;
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
-            Reader::new(session, &account, settings)
-                .fetch(read, page)
-                .await?;
+            let reader = Reader::new(session, &account, settings);
+            generation
+                .client_data(reader.fetch(read, page))
+                .await
+                .ok_or(Failure::RequestCancelled)??;
             if !matches!(read, Read::Me) {
                 stage.verify(settings, session).await?;
             }
@@ -574,16 +699,33 @@ impl Manager {
         active: &mut Active,
         settings: &Settings,
         stage: &mut Stage,
-        generation: &CancellationToken,
+        generation: &Generation,
     ) -> Result<Account> {
         if active.session.is_none() {
             active.stop().await?;
-            self.local.lock().unwrap().check(generation)?;
+            {
+                let local = self.local.lock().unwrap();
+                // Distinguish cancellation before launch from a provider's
+                // AccessDenied response during the actual identity check.
+                if generation.request.is_cancelled() {
+                    return Err(Failure::RequestCancelled);
+                }
+                local.authorize(&Read::Me)?;
+            }
             let host =
                 active.launch(self, settings.browser.ok_or(Failure::LoginRequired)?, false)?;
             let resume = Resume(active);
-            let session = web::connect(host, false).await?;
-            let account = stage.verify(settings, &session).await?;
+            // Until the first verification succeeds there is no session to
+            // retain. The last waiter still owns cancellation of this launch.
+            let (session, account) = generation
+                .request
+                .run_until_cancelled(async {
+                    let session = web::connect(host, false).await?;
+                    let account = stage.verify(settings, &session).await?;
+                    Ok::<_, Failure>((session, account))
+                })
+                .await
+                .ok_or(Failure::RequestCancelled)??;
             let mut local = self.local.lock().unwrap();
             local.check(generation)?;
             resume.0.session = Some(session);
@@ -592,6 +734,9 @@ impl Manager {
             return Ok(account);
         }
         active.idle(false).await?;
+        if generation.request.is_cancelled() {
+            return Err(Failure::RequestCancelled);
+        }
         let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
         stage.verify(settings, session).await
     }
@@ -601,10 +746,11 @@ impl Manager {
         active: &mut Active,
         stage: Stage,
         result: Result<T>,
-        generation: &CancellationToken,
+        generation: &Generation,
     ) -> CallResult<T> {
         if let Err(&code) = result.as_ref() {
-            if !generation.is_cancelled() && stage.loses_session(code) {
+            // A detached write may confirm session loss after its client left.
+            if !generation.session.is_cancelled() && stage.loses_session(code) {
                 let error = self
                     .discard_session(active, code)
                     .await
@@ -613,7 +759,7 @@ impl Manager {
                 return Err(CallError::lost(error));
             }
             let mut local = self.local.lock().unwrap();
-            if !generation.is_cancelled() {
+            if !generation.request.is_cancelled() {
                 match code {
                     Failure::Offline | Failure::RequestTimeout => {
                         local.degrade(code);
@@ -627,10 +773,19 @@ impl Manager {
                 }
             }
         }
+        // A cancelled request still needs to park its tab. If Stop arrives
+        // during a freeze, the next request can thaw the tab immediately.
+        let parked = tokio::select! {
+            biased;
+            result = active.idle(true) => result,
+            _ = generation.request.cancelled(), if !generation.request.is_cancelled() => {
+                return Err(Failure::AccessDenied.into());
+            }
+        };
         // Freezing is optional, but a closed browser invalidates the session.
-        if let Err(code) = active.idle(true).await
+        if let Err(code) = parked
             && code.ends_session()
-            && !generation.is_cancelled()
+            && !generation.session.is_cancelled()
         {
             let error = self
                 .discard_session(active, code)
@@ -639,7 +794,7 @@ impl Manager {
                 .unwrap_or(code);
             return Err(CallError::lost(error));
         }
-        if generation.is_cancelled() {
+        if generation.request.is_cancelled() {
             return Err(Failure::AccessDenied.into());
         }
         Ok(result?)
@@ -675,7 +830,9 @@ impl Manager {
         }
         local.cache.invalidate_changes(None);
         local.picker = Cache::default();
-        local.phase = if local.settings.identity.is_none() {
+        local.phase = if local.settings.identity.is_none()
+            || (local.phase == Phase::Authenticating && error == Failure::BrowserClosed)
+        {
             Phase::LoginRequired
         } else {
             Phase::after_loss(error)
@@ -796,8 +953,9 @@ impl Manager {
             OwnerCommand::Status
             | OwnerCommand::Verify
             | OwnerCommand::ResetHttp
-            | OwnerCommand::Quit
+            | OwnerCommand::Resume
             | OwnerCommand::Stop
+            | OwnerCommand::Quit
             | OwnerCommand::Permissions(_)
             | OwnerCommand::MenuDirectory(_)
             | OwnerCommand::HttpToken { .. }
@@ -849,7 +1007,7 @@ impl Manager {
             // Only return a credential that matches the running listener.
             let token = control.token(&self.profile, regenerate)?;
             if regenerate {
-                local.invalidate();
+                local.disconnect_clients();
             }
             return Ok(token);
         }
@@ -857,7 +1015,7 @@ impl Manager {
     }
 
     pub(crate) fn disconnect_clients(&self) {
-        self.local.lock().unwrap().invalidate();
+        self.local.lock().unwrap().disconnect_clients();
     }
 
     pub async fn shutdown(&self) -> Result<()> {

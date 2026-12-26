@@ -5,6 +5,9 @@ date: 2026-12-25
 
 # ADR 0083 — Remember the owner's choice to start the server
 
+[ADR 0086](0086-menu-silent-resume.md) extends silent verification to
+launches with server startup off. The saved choice still governs HTTP.
+
 ## Context
 
 With [HTTP as the only transport](0082-http-only.md), opening a client

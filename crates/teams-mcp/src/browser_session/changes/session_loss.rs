@@ -355,6 +355,103 @@ async fn saved(fake: &Fake, dir: &tempfile::TempDir) -> Arc<Manager> {
 }
 
 #[tokio::test]
+async fn menu_sees_a_client_rechecking_an_already_verified_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    fail(&fake, "/me?", 503);
+    let read = start_call(&client, "get_me", json!({})).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    let checking = json!(probe(&manager.profile).await.unwrap());
+    assert_eq!(checking["verified"], true);
+    assert_eq!(checking["resuming"], true);
+    hold.notify_one();
+    assert_eq!(answer(read).await["code"], "offline");
+    let failed = json!(probe(&manager.profile).await.unwrap());
+    assert_eq!(failed["last_error"], "offline");
+    assert!(failed.get("resuming").is_none());
+    owner.abort();
+}
+
+#[tokio::test]
+async fn menu_does_not_repeat_a_clients_silent_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = saved(&fake, &dir).await;
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let read = start_call(&client, "list_chats", json!({})).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    let snapshot = json!(probe(&manager.profile).await.unwrap());
+    assert_eq!(snapshot["resuming"], true);
+    assert_eq!(
+        call(&client, "session_status", json!({})).await["state"],
+        "unverified"
+    );
+    // A stale menu snapshot must not turn a skipped retry into a reported
+    // success or queue a second verification behind the client.
+    let skipped = tokio::time::timeout(
+        Duration::from_secs(2),
+        forward(&manager.profile, OwnerCommand::Resume),
+    )
+    .await
+    .unwrap();
+    assert_eq!(skipped, Err(Failure::LoginInProgress));
+    hold.notify_one();
+    assert!(answer(read).await["chats"].is_array());
+    let calls = fake.calls();
+    forward(&manager.profile, OwnerCommand::Resume)
+        .await
+        .unwrap();
+    assert_eq!(fake.calls(), calls);
+    let ready = json!(probe(&manager.profile).await.unwrap());
+    assert_eq!(ready["verified"], true);
+    assert!(ready.get("resuming").is_none());
+    owner.abort();
+}
+
+#[tokio::test]
+async fn get_me_shares_the_menus_silent_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = saved(&fake, &dir).await;
+    let owner = tokio::spawn(crate::control::serve(manager.clone()));
+    let client = connect(&manager).await;
+    for disconnect in [false, true] {
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+        fail(&fake, "/me?", 503);
+        let before = fake.calls();
+        let client_call = async {
+            fake.until(|script| script.hold_identity.is_none()).await;
+            let read = start_call(&client, "get_me", json!({})).await;
+            manager.wait_for_reads(2).await;
+            if disconnect {
+                manager.disconnect_clients();
+            }
+            hold.notify_one();
+            answer(read).await
+        };
+        let (menu, response) =
+            tokio::join!(forward(&manager.profile, OwnerCommand::Resume), client_call);
+        assert_eq!(menu, Err(Failure::Offline));
+        if disconnect {
+            assert_eq!(response["code"], "access_denied");
+        } else {
+            assert_eq!(response, json!({"code":"offline","session_lost":true}));
+        }
+        assert_eq!(fake.calls(), before + 1);
+    }
+    owner.abort();
+}
+
+#[tokio::test]
 async fn identical_image_directory_and_receipt_reads_share_verification() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -392,6 +489,126 @@ async fn identical_image_directory_and_receipt_reads_share_verification() {
     }
     assert_eq!(fake.0.lock().unwrap().launches, [true, false, false]);
     assert_eq!(fake.0.lock().unwrap().stopped, 3);
+}
+
+#[tokio::test]
+async fn disconnect_during_listener_verification_keeps_the_result_without_registering() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    {
+        let mut script = fake.0.lock().unwrap();
+        script.hold_identity = Some(hold.clone());
+        script.changed_tenant = true;
+    }
+    let wait = start_call(&client, "wait_for_event", json!({"conversation_id":CHAT})).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    manager.disconnect_clients();
+    hold.notify_one();
+    assert!(answer(wait).await.get("code").is_some());
+    assert_eq!(
+        call(&client, "session_status", json!({})).await["state"],
+        "identity_mismatch"
+    );
+    assert!(manager.menu_permissions(Default::default()).is_err());
+    assert_eq!(fake.0.lock().unwrap().starts, 0);
+}
+
+#[tokio::test]
+async fn disconnect_during_operation_lookup_parks_the_tab_without_replaying_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    let item = pending(&manager).await;
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let args = json!({"operation_id":item["operation_id"]});
+    let read = start_call(&client, "get_operation", args.clone()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    manager.disconnect_clients();
+    assert_eq!(answer(read).await["code"], "access_denied");
+    hold.notify_one();
+    fake.until(|script| script.idle.last() == Some(&true)).await;
+    assert_eq!(
+        call(&client, "get_operation", args).await["state"],
+        "expired"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn disconnect_cancels_the_optional_delivery_lookup_before_parking() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], true).await;
+    fake.service(|s| {
+        s.lose_reply = true;
+        s.hide_delivery = true;
+    });
+    let client = connect(&manager).await;
+    let args = json!({"conversation_id":CHAT,"text":"send once","idempotency_key":"once"});
+    let item = call(&client, "write_message", args.clone()).await;
+    assert_eq!(item["state"], "unknown");
+    fake.service(|s| s.hide_delivery = false);
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_message = Some(hold.clone());
+    let lookup = json!({"operation_id":item["operation_id"]});
+    let read = start_call(&client, "get_operation", lookup.clone()).await;
+    fake.until(|script| script.hold_message.is_none()).await;
+    manager.disconnect_clients();
+    assert_eq!(answer(read).await["code"], "access_denied");
+    fake.until(|script| script.idle.last() == Some(&true)).await;
+    hold.notify_one();
+    assert_eq!(
+        call(&client, "write_message", args).await["state"],
+        "unknown"
+    );
+    assert_eq!(
+        call(&client, "get_operation", lookup).await["state"],
+        "succeeded"
+    );
+    assert_eq!(fake.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_with_the_delivery_response_does_not_start_another_identity_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send], true).await;
+    fake.service(|s| {
+        s.lose_reply = true;
+        s.hide_delivery = true;
+    });
+    let client = connect(&manager).await;
+    let args = json!({"conversation_id":CHAT,"text":"send once","idempotency_key":"race"});
+    let item = call(&client, "write_message", args).await;
+    assert_eq!(item["state"], "unknown");
+    let checks = || {
+        fake.0
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|url| url.contains("/me?"))
+            .count()
+    };
+    let before = checks();
+    // Both the response and Stop are ready when the reader wakes up.
+    let owner = manager.clone();
+    fake.0.lock().unwrap().after_message = Some(Box::new(move || owner.disconnect_clients()));
+    let lookup = json!({"operation_id":item["operation_id"]});
+    assert_eq!(
+        call(&client, "get_operation", lookup).await["code"],
+        "access_denied"
+    );
+    fake.until(|script| script.idle.last() == Some(&true)).await;
+    assert_eq!(checks(), before + 1);
+    assert_eq!(fake.sent().len(), 1);
 }
 
 #[tokio::test]
@@ -535,6 +752,184 @@ async fn http_clients_share_one_resume_and_keep_their_own_errors() {
     assert_eq!(fake.0.lock().unwrap().stopped, 2);
     task.abort();
     manager.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_preserves_a_sign_in_challenge_during_the_final_check_after_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = saved(&fake, &dir).await;
+    let client = connect(&manager).await;
+    let messages = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_message = Some(messages.clone());
+    let read = start_call(&client, "read_messages", json!({"conversation_id":CHAT})).await;
+    fake.until(|script| script.hold_message.is_none()).await;
+    let check = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(check.clone());
+    for _ in 0..2 {
+        fail(&fake, "/me?", 401);
+    }
+    messages.notify_one();
+    fake.until(|script| script.hold_identity.is_none()).await;
+    manager.disconnect_clients();
+    assert_eq!(answer(read).await["code"], "access_denied");
+    check.notify_one();
+    // Allow the session's bounded refresh after the first 401 on the test clock.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while call(&client, "session_status", json!({})).await["state"] == "ready" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&client, "session_status", json!({})).await["state"],
+        "login_required"
+    );
+    assert!(manager.menu_permissions(Default::default()).is_err());
+}
+
+#[tokio::test]
+async fn last_cancelled_read_parks_the_tab_without_fetching_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let client = connect(&manager).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let read = start_call(&client, "read_messages", json!({"conversation_id":CHAT})).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
+    manager.disconnect_clients();
+    assert_eq!(answer(read).await["code"], "access_denied");
+    hold.notify_one();
+    fake.until(|script| script.idle.last() == Some(&true)).await;
+    assert_eq!(
+        call(&client, "session_status", json!({})).await["state"],
+        "ready"
+    );
+    let script = fake.0.lock().unwrap();
+    assert_eq!(script.idle, [true, false, true]);
+    assert_eq!(script.pages(), 0);
+}
+
+#[tokio::test]
+async fn disconnect_during_freeze_wakes_the_retained_tab_on_the_next_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    fake.0.lock().unwrap().hold_freeze = Some(Arc::new(Notify::new()));
+    let disconnect = async {
+        fake.until(|script| script.hold_freeze.is_none()).await;
+        manager.disconnect_clients();
+    };
+    let (result, ()) = tokio::join!(manager.read(Read::Me), disconnect);
+    assert_eq!(result, Err(Failure::AccessDenied));
+    tokio::time::timeout(Duration::from_secs(2), manager.read(Read::Me))
+        .await
+        .expect("an interrupted freeze must release the tab")
+        .unwrap();
+    let script = fake.0.lock().unwrap();
+    assert_eq!(script.idle, [true, false, true, false, true]);
+    assert_eq!(script.launches, [true]);
+}
+
+#[tokio::test]
+async fn disconnect_during_operation_freeze_releases_the_tab_for_the_next_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    let item = pending(&manager).await;
+    let client = connect(&manager).await;
+    fake.0.lock().unwrap().hold_freeze = Some(Arc::new(Notify::new()));
+    let args = json!({"operation_id":item["operation_id"]});
+    let read = start_call(&client, "get_operation", args).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    manager.disconnect_clients();
+    assert_eq!(answer(read).await["code"], "access_denied");
+    let next = connect(&manager).await;
+    let me = tokio::time::timeout(Duration::from_secs(2), call(&next, "get_me", json!({})))
+        .await
+        .expect("an interrupted freeze must release the tab");
+    assert_eq!(me["user_id"], "user-a");
+    assert_eq!(fake.0.lock().unwrap().launches, [true]);
+}
+
+#[tokio::test]
+async fn stop_after_approval_finishes_only_the_in_flight_identity_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    pending(&manager).await;
+    let preview = manager.review().unwrap().unwrap();
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let stop = async {
+        fake.until(|script| script.hold_identity.is_none()).await;
+        manager.disconnect_clients();
+        let before = fake.0.lock().unwrap().calls.len();
+        hold.notify_one();
+        before
+    };
+    let (result, before) = tokio::join!(decide(&manager, &preview, true), stop);
+    assert!(result.is_err());
+    assert!(fake.sent().is_empty());
+    assert!(manager.menu_permissions(Default::default()).is_ok());
+    let script = fake.0.lock().unwrap();
+    // The pending /me still needs its organization check. No inspection or
+    // second verification should run for an expired proposal.
+    let remaining = &script.calls[before..];
+    assert_eq!(remaining.len(), 1, "{remaining:?}");
+    assert!(remaining[0].ends_with("/users/tenants"));
+    assert_eq!(script.idle.last(), Some(&true));
+}
+
+#[tokio::test]
+async fn disconnect_during_write_recheck_cannot_hide_verification_failure() {
+    for failure in [
+        Failure::IdentityMismatch,
+        Failure::AccessDenied,
+        Failure::Offline,
+        Failure::BrowserClosed,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let manager = fake.writable(&dir).await;
+        pending(&manager).await;
+        let preview = manager.review().unwrap().unwrap();
+        let hold = Arc::new(Notify::new());
+        if failure == Failure::BrowserClosed {
+            fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
+        } else {
+            fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+            if failure == Failure::IdentityMismatch {
+                fake.0.lock().unwrap().changed_tenant = true;
+            } else if failure == Failure::AccessDenied {
+                fail(&fake, "/me?", 403);
+            } else {
+                fail(&fake, "/me?", 503);
+            }
+        }
+        let disconnect = async {
+            fake.until(|script| script.hold_identity.is_none() && script.hold_freeze.is_none())
+                .await;
+            fake.0.lock().unwrap().closed = failure == Failure::BrowserClosed;
+            manager.disconnect_clients();
+            hold.notify_one();
+        };
+        let (result, ()) = tokio::join!(decide(&manager, &preview, true), disconnect);
+        assert_eq!(result, Err(failure));
+        assert!(manager.menu_permissions(Default::default()).is_err());
+        if failure == Failure::IdentityMismatch {
+            assert_eq!(manager.status()["state"], "identity_mismatch");
+            assert!(manager.profile.load().unwrap().mismatch);
+        } else {
+            assert_eq!(manager.status()["state"], "offline");
+        }
+        assert_eq!(
+            fake.sent().len(),
+            usize::from(failure == Failure::BrowserClosed)
+        );
+    }
 }
 
 #[tokio::test]

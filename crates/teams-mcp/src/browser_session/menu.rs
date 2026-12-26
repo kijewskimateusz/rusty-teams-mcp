@@ -54,6 +54,84 @@ fn client() -> Client {
 }
 
 #[tokio::test]
+async fn pending_status_reports_the_current_transport_after_stop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let (port, owner) = launch(&manager).await;
+    let profile = &manager.profile;
+    let mut stream = tokio::net::UnixStream::connect(profile.file("sock"))
+        .await
+        .unwrap();
+    let status = serde_json::to_vec(&(profile.key().unwrap(), OwnerCommand::Status)).unwrap();
+    stream.write_all(&status).await.unwrap();
+    // The owner accepts this connection before the complete Stop request.
+    forward(profile, OwnerCommand::Stop).await.unwrap();
+    stream.write_all(b"\n").await.unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.unwrap();
+    let status: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(status["owner_only"], true);
+    assert_eq!(status["http_port"], port);
+    owner.abort();
+}
+
+#[tokio::test]
+async fn pending_token_rotation_replaces_credentials_of_the_restarted_server() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let manager = Fake::default().signed_in(&dir).await;
+    let (_, owner) = launch(&manager).await;
+    let profile = &manager.profile;
+    let previous = token(&manager, false).await;
+    let mut stream = tokio::net::UnixStream::connect(profile.file("sock"))
+        .await
+        .unwrap();
+    let rotate = OwnerCommand::HttpToken { regenerate: true };
+    stream
+        .write_all(&serde_json::to_vec(&(profile.key().unwrap(), rotate)).unwrap())
+        .await
+        .unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    forward(profile, OwnerCommand::Stop).await.unwrap();
+    forward(
+        profile,
+        OwnerCommand::Start {
+            port: port.try_into().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    let old = connect(port, &previous).await;
+    stream.write_all(b"\n").await.unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.unwrap();
+    let replacement = serde_json::from_slice::<Result<String>>(&reply)
+        .unwrap()
+        .unwrap();
+    let response = client()
+        .get(format!("http://127.0.0.1:{port}/mcp"))
+        .bearer_auth(previous)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(timeout(LIMIT, old.list_all_tools()).await.unwrap().is_err());
+    let mut next = connect(port, &replacement).await;
+    next.close().await.unwrap();
+    forward(profile, OwnerCommand::Stop).await.unwrap();
+    assert_eq!(
+        json!(crate::control::probe(profile).await.unwrap())["http_port"],
+        port
+    );
+    owner.abort();
+}
+
+#[tokio::test]
 async fn authenticate_every_method_and_invalidate_open_sessions_on_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let manager = Fake::default().signed_in(&dir).await;
@@ -243,10 +321,258 @@ pub(super) async fn connect(
     port: u16,
     secret: &str,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
+    let mut config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+            .auth_header(secret.to_owned());
+    // Observe the server closing an outstanding request without the client's reconnect loop.
+    config.retry_config = Arc::new(rmcp::transport::common::client_side_sse::NeverRetry::default());
     ClientConfig::default()
-        .serve(transport(port, secret))
+        .serve(StreamableHttpClientTransport::with_client(client(), config))
         .await
         .unwrap()
+}
+
+async fn stop_during_tenant_change(
+    fake: &Fake,
+    manager: &Manager,
+    port: u16,
+    request: CallToolRequestParams,
+) -> Arc<Notify> {
+    let client = connect(port, &token(manager, false).await).await;
+    let hold = Arc::new(Notify::new());
+    {
+        let mut script = fake.0.lock().unwrap();
+        script.hold_identity = Some(hold.clone());
+        script.changed_tenant = true;
+    }
+    let stop = async {
+        fake.until(|script| script.hold_identity.is_none()).await;
+        forward(&manager.profile, OwnerCommand::Stop).await.unwrap();
+    };
+    let (response, ()) = timeout(LIMIT, async {
+        tokio::join!(client.call_tool(request), stop)
+    })
+    .await
+    .unwrap();
+    assert!(response.is_err());
+    hold
+}
+
+#[tokio::test]
+async fn stop_during_a_client_identity_check_locks_the_retained_session_on_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let (port, owner) = launch(&manager).await;
+    let request = CallToolRequestParams::new("read_messages")
+        .with_arguments(json!({"conversation_id":CHAT}).as_object().unwrap().clone());
+    let hold = stop_during_tenant_change(&fake, &manager, port, request).await;
+    let profile = &manager.profile;
+    // Neither restarting HTTP nor rotating its token replaces the Teams session.
+    forward(
+        profile,
+        OwnerCommand::Start {
+            port: port.try_into().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    token(&manager, true).await;
+    hold.notify_one();
+    fake.until(|script| script.stopped == 1).await;
+    let snapshot = json!(crate::control::probe(profile).await.unwrap());
+    assert_eq!(snapshot["http_port"], port);
+    assert_eq!(snapshot["state"], "identity_mismatch");
+    assert!(
+        owner_request::<crate::PermissionSnapshot>(
+            profile,
+            &OwnerCommand::Permissions(Default::default())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(fake.0.lock().unwrap().pages(), 0);
+    owner.abort();
+}
+
+#[tokio::test]
+async fn stop_during_write_preparation_checks_identity_without_creating_a_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    changes::grant(&manager, Some(CHAT), &[crate::Permission::Send], false).await;
+    let (port, owner) = launch(&manager).await;
+    let args = json!({"conversation_id":CHAT,"text":"fixture","idempotency_key":"prepare"});
+    let request = CallToolRequestParams::new("write_message")
+        .with_arguments(args.as_object().unwrap().clone());
+    let hold = stop_during_tenant_change(&fake, &manager, port, request).await;
+    hold.notify_one();
+    fake.until(|script| script.stopped == 1).await;
+    let snapshot = json!(crate::control::probe(&manager.profile).await.unwrap());
+    assert_eq!(snapshot["state"], "identity_mismatch");
+    assert!(snapshot.get("pending_messages").is_none());
+    assert!(fake.sent().is_empty());
+    owner.abort();
+}
+
+#[tokio::test]
+async fn replacing_the_session_disregards_an_old_identity_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    let (port, owner) = launch(&manager).await;
+    let client = connect(port, &token(&manager, false).await).await;
+    let hold = Arc::new(Notify::new());
+    {
+        let mut script = fake.0.lock().unwrap();
+        script.changed_user = true;
+        script.hold_identity = Some(hold.clone());
+    }
+    let read = client.call_tool(CallToolRequestParams::new("get_me"));
+    let profile = &manager.profile;
+    let replace = async {
+        fake.until(|script| script.hold_identity.is_none()).await;
+        forward(profile, OwnerCommand::Stop).await.unwrap();
+        fake.0.lock().unwrap().changed_user = false;
+        forward(profile, login()).await.unwrap();
+    };
+    let (response, ()) = timeout(LIMIT, async { tokio::join!(read, replace) })
+        .await
+        .unwrap();
+    assert!(response.is_err());
+    hold.notify_one();
+    forward(profile, OwnerCommand::Verify).await.unwrap();
+    let status = json!(crate::control::probe(profile).await.unwrap());
+    assert_eq!(status["verified"], true);
+    owner.abort();
+}
+
+#[tokio::test]
+async fn stop_preserves_in_flight_owner_identity_checks() {
+    use crate::manager::directory::{Directory, DirectoryRequest};
+
+    for mismatch in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let manager = fake.signed_in(&dir).await;
+        let (_, owner) = launch(&manager).await;
+        let profile = &manager.profile;
+        let panel: crate::PermissionSnapshot =
+            owner_request(profile, &OwnerCommand::Permissions(Default::default()))
+                .await
+                .unwrap();
+        let query = OwnerCommand::MenuDirectory(DirectoryRequest {
+            revision: panel.revision,
+            directory: Directory::Chats,
+            cursor: None,
+        });
+        let hold = Arc::new(Notify::new());
+        {
+            let mut script = fake.0.lock().unwrap();
+            script.hold_identity = Some(hold.clone());
+            script.changed_tenant = mismatch;
+        }
+        let stop = async {
+            fake.until(|script| script.hold_identity.is_none()).await;
+            forward(profile, OwnerCommand::Stop).await.unwrap();
+            hold.notify_one();
+        };
+        let (result, ()) = tokio::join!(owner_request::<Value>(profile, &query), stop);
+        if mismatch {
+            assert_eq!(result, Err(Failure::IdentityMismatch));
+            assert_eq!(manager.status()["state"], "identity_mismatch");
+            assert_eq!(manager.status()["chat_access"], "none");
+            assert!(profile.load().unwrap().mismatch);
+        } else {
+            assert!(result.unwrap()["items"].is_array());
+            assert_eq!(manager.status()["state"], "ready");
+        }
+        owner.abort();
+    }
+}
+
+#[tokio::test]
+async fn stop_disconnects_http_clients_and_expires_work_but_keeps_teams_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    changes::grant(&manager, Some(CHAT), &[crate::Permission::Send], false).await;
+    let (port, owner) = launch(&manager).await;
+    let secret = token(&manager, false).await;
+    let one = connect(port, &secret).await;
+    let two = connect(port, &secret).await;
+    let args = json!({"conversation_id":CHAT,"text":"fixture","idempotency_key":"stop"});
+    let pending = one
+        .call_tool(
+            CallToolRequestParams::new("write_message")
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(pending["state"], "pending_review");
+    let profile = &manager.profile;
+    fake.0
+        .lock()
+        .unwrap()
+        .batches
+        .push_back(json!([{"channel":"status","kind":"connected"}]));
+    let wait = two.call_tool(CallToolRequestParams::new("wait_for_event"));
+    let stop = async {
+        fake.until(|script| script.takes > 0).await;
+        let calls = fake.calls();
+        forward(profile, OwnerCommand::Stop).await.unwrap();
+        assert_eq!(fake.calls(), calls);
+    };
+    let (result, ()) = timeout(LIMIT, async { tokio::join!(wait, stop) })
+        .await
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(manager.status()["listening"], false);
+    let snapshot = json!(crate::control::probe(profile).await.unwrap());
+    assert_eq!(snapshot["owner_only"], true);
+    assert_eq!(snapshot["verified"], true);
+    assert!(snapshot.get("pending_messages").is_none());
+    assert_eq!(snapshot["http_port"], port);
+    assert_eq!(fake.0.lock().unwrap().stopped, 0);
+    assert_eq!(token(&manager, false).await, secret);
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+    );
+    for peer in [&one, &two] {
+        assert!(
+            timeout(LIMIT, peer.list_all_tools())
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+    forward(
+        profile,
+        OwnerCommand::Start {
+            port: port.try_into().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut next = connect(port, &secret).await;
+    let check = json!({"operation_id":pending["operation_id"]});
+    let result = next
+        .call_tool(
+            CallToolRequestParams::new("get_operation")
+                .with_arguments(check.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(result["state"], "expired");
+    assert!(fake.sent().is_empty());
+    next.close().await.unwrap();
+    owner.abort();
 }
 
 #[tokio::test]
@@ -376,6 +702,44 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
     let restored = status().await;
     assert_eq!(restored["verified"], true);
     assert!(restored.get("pending_messages").is_none());
+    assert!(review().await.unwrap().is_none());
+    // An interactive challenge keeps this same HTTP client connected.
+    for _ in 0..2 {
+        fake.0
+            .lock()
+            .unwrap()
+            .answers
+            .push_back(("/v1.0/me?".into(), 401, json!({})));
+    }
+    let me = || message_client.call_tool(CallToolRequestParams::new("get_me"));
+    assert_eq!(
+        me().await.unwrap().structured_content.unwrap()["code"],
+        "login_required"
+    );
+    let challenge = status().await;
+    assert_eq!(challenge["state"], "login_required");
+    assert_eq!(challenge["http_port"], port);
+    fake.0.lock().unwrap().closed = true;
+    assert_eq!(forward(profile, login()).await, Err(Failure::BrowserClosed));
+    fake.0.lock().unwrap().closed = false;
+    let interrupted = status().await;
+    assert_eq!(interrupted["last_error"], "browser_closed");
+    assert_eq!(interrupted["state"], "login_required");
+    assert_eq!(
+        forward(profile, OwnerCommand::Resume).await,
+        Err(Failure::LoginRequired)
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        me().await.unwrap().structured_content.unwrap()["code"],
+        "login_required"
+    );
+    assert_eq!(fake.calls(), calls);
+    forward(profile, login()).await.unwrap();
+    assert_eq!(
+        me().await.unwrap().structured_content.unwrap()["user_id"],
+        "user-a"
+    );
     assert!(review().await.unwrap().is_none());
     message_client.close().await.unwrap();
     reaction_client.close().await.unwrap();
@@ -688,7 +1052,7 @@ async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change
             .is_err()
     );
     assert!(!profile.file("http.json").exists());
-    forward(profile, OwnerCommand::Verify).await.unwrap();
+    forward(profile, OwnerCommand::Resume).await.unwrap();
     let secret = token(&manager, false).await;
     let bound = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(
@@ -764,9 +1128,25 @@ async fn verify_while_stopped_then_connect_over_http_and_receive_one_list_change
     );
     assert!(other_rx.try_recv().is_err());
     check_immediate_scopes(&manager, &[&peer, &other]).await;
+    let panel: crate::PermissionSnapshot =
+        owner_request(profile, &OwnerCommand::Permissions(Default::default()))
+            .await
+            .unwrap();
     other.close().await.unwrap();
     peer.close().await.unwrap();
     assert!(!owner.is_finished());
+    // Disconnecting the last HTTP client preserves the listener and owner edits.
+    let mut next = connect(port, &secret).await;
+    next.close().await.unwrap();
+    let edit = OwnerCommand::Permissions(PermissionChange {
+        revision: Some(panel.revision),
+        saved: Some(true),
+        ..Default::default()
+    });
+    owner_request::<crate::PermissionSnapshot>(profile, &edit)
+        .await
+        .unwrap();
+    assert!(profile.load().unwrap().saved);
     owner.abort();
     let saved = profile.load().unwrap();
     assert!(!saved.skip_review && saved.identity.is_some());

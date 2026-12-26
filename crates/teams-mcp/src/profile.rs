@@ -72,6 +72,7 @@ pub struct WriteDecision {
 pub enum OwnerCommand {
     Status,
     Verify,
+    Resume,
     Stop,
     Quit,
     ResetHttp,

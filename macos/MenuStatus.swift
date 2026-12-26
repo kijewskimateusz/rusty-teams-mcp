@@ -6,7 +6,7 @@ struct MenuIndicator: Equatable {
     let pending: Bool
     let label: String
 
-    init(_ status: SessionStatus) {
+    init(_ status: SessionStatus, busy: Action? = nil) {
         let count = status.server == .active ? status.pendingMessages ?? 0 : 0
         ready = status.isReady
         pending = count > 0
@@ -21,12 +21,13 @@ struct MenuIndicator: Equatable {
         case .unavailable: detail = "Local status unavailable"
         case .inactive: detail = "Server stopped, \(requests)"
         case .active where ready: detail = "Ready, \(requests)"
+        case .active where status.connecting(during: busy):
+            detail = "Not ready, \(requests). Connecting."
         case .active:
             let reason = switch status.state {
             case .loginRequired: "Sign in to Teams."
-            case .authenticating: "Signing in."
             case .identityMismatch: "Account mismatch."
-            default: "Choose Check Session."
+            default: "Choose Retry."
             }
             detail = "Not ready, \(requests). \(reason)"
         }
@@ -85,11 +86,12 @@ final class MenuStatusMonitor {
     private var subscriptions = Set<AnyCancellable>()
 
     init(model: MenuModel, button: NSButton, workspace: NotificationCenter,
+         network: AnyPublisher<Bool, Never>,
          ticks: @escaping (TimeInterval) -> AnyPublisher<Void, Never> = { interval in
              Timer.publish(every: interval, on: .main, in: .common)
                  .autoconnect().map { _ in () }.eraseToAnyPublisher()
          }) {
-        model.$current
+        model.$current.combineLatest(model.$busy)
             .map(MenuIndicator.init)
             .removeDuplicates()
             .sink { [weak button] indicator in
@@ -107,8 +109,12 @@ final class MenuStatusMonitor {
             .map(ticks)
             .switchToLatest()
             .merge(with: wake)
-            .prepend(())
             .sink { Task { @MainActor in await model.refresh() } }
+            .store(in: &subscriptions)
+
+        Task { await model.restoreOnLaunch() }
+        network.removeDuplicates().dropFirst()
+            .sink { model.networkChanged(online: $0) }
             .store(in: &subscriptions)
     }
 }

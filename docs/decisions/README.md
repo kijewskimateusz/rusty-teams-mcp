@@ -63,7 +63,7 @@ from GitHub Actions to a local Mac.
 | [0038](0038-in-app-video-clips-use-libmpv.md) | In-app video clips use libmpv, loaded at runtime |
 | [0040](0040-chat-list-resync-follows-live-updates.md) | The chat list resync follows live updates |
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
-| [0043](0043-standalone-teams-mcp.md) | Stdio startup superseded by [0082](0082-http-only.md) — Run Teams MCP on demand over stdio |
+| [0043](0043-standalone-teams-mcp.md) | Stdio startup superseded by [0082](0082-http-only.md), verification extended by [0086](0086-menu-silent-resume.md) — Run Teams MCP on demand over stdio |
 | [0044](0044-mcp-browser-session.md) | Client-bound browser lifetime superseded by [0082](0082-http-only.md) — Use the signed-in Teams Web tab for MCP requests |
 | [0045](0045-isolated-browser-control.md) | Separate client profiles superseded by [0082](0082-http-only.md) — Keep browser control private to the MCP process |
 | [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
@@ -78,9 +78,9 @@ from GitHub Actions to a local Mac.
 | [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
 | [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
 | [0057](0057-release-draft-verification.md) | Superseded by [0068](0068-local-release.md) — Verify the tested archive before handing over a release draft |
-| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md), optional menu by [0082](0082-http-only.md) and launch verification by [0083](0083-server-startup.md) — Manage a local profile from the macOS menu bar |
+| [0058](0058-menu-bar.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md), optional menu by [0082](0082-http-only.md) and verification by [0083](0083-server-startup.md) and [0086](0086-menu-silent-resume.md) — Manage a local profile from the macOS menu bar |
 | [0059](0059-single-session.md) | Single-client limit superseded by [0082](0082-http-only.md) — Use one Teams session per installation |
-| [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md) and stdio attachment by [0082](0082-http-only.md) — Start one stdio session from the menu |
+| [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md), stdio attachment by [0082](0082-http-only.md) and date display by [0085](0085-menu-teams-session.md) — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Transport choice superseded by [0082](0082-http-only.md) and manual startup by [0083](0083-server-startup.md) — Offer Streamable HTTP on loopback |
 | [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
 | [0063](0063-menu-message-review.md) | Review deadline superseded by [0075](0075-wait-for-operation.md) and pending count by [0076](0076-menu-bar-readiness.md) — [0079](0079-choose-a-proposal.md) keeps private menu review and lets the owner choose any request and continue on acknowledgement. |
@@ -103,7 +103,9 @@ from GitHub Actions to a local Mac.
 | [0080](0080-pending-review-guidance.md) | Proposed for this fork — Tell assistants where to review any pending Teams change |
 | [0081](0081-message-approval-scope.md) | Proposed for this fork — Bind message approval to the conversation and authored content |
 | [0082](0082-http-only.md) | Proposed for this fork — Use local Streamable HTTP for every MCP client |
-| [0083](0083-server-startup.md) | Proposed for this fork — Remember the owner's choice to start the server |
+| [0083](0083-server-startup.md) | Verification extended by [0086](0086-menu-silent-resume.md) — Remember the owner's choice to start the server |
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
+| [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
+| [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

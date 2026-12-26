@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Manager, Stage};
+use super::{Generation, Manager, SessionLoss, Stage};
 use crate::error::{CallError, CallResult, Failure, Result};
 use crate::profile::{ActivityAccess, Settings, valid_channel};
 use crate::requests::{Read, allowed, valid_id};
@@ -456,7 +456,10 @@ impl Manager {
                 }
                 let window = Arc::new(Window::new());
                 local.window = Some(window.clone());
-                tokio::spawn(self.clone().observe(window, generation.clone()));
+                tokio::spawn(
+                    self.clone()
+                        .observe(window, generation.clone(), local.loss.clone()),
+                );
             };
             (
                 window.clone(),
@@ -469,7 +472,7 @@ impl Manager {
         };
         let result = tokio::select! {
             biased;
-            _ = generation.cancelled() => Err(Failure::AccessDenied),
+            _ = generation.request.cancelled() => Err(Failure::AccessDenied),
             result = window.wait(&input, &after, &access) => result,
         };
         drop(lease);
@@ -483,13 +486,13 @@ impl Manager {
         // Never expose buffered identifiers across a switch of account or grant.
         tokio::select! {
             biased;
-            _ = generation.cancelled() => return Err(Failure::AccessDenied.into()),
+            _ = generation.request.cancelled() => return Err(Failure::AccessDenied.into()),
             result = self.call_read(Read::Me) => result?,
         };
         if let Some(&error) = loss.get() {
             return Err(CallError::lost(error));
         }
-        if generation.is_cancelled() {
+        if generation.request.is_cancelled() {
             return Err(Failure::AccessDenied.into());
         }
         let settings = access.lock().unwrap();
@@ -507,18 +510,24 @@ impl Manager {
         Ok(answer)
     }
 
-    async fn observe(self: Arc<Self>, window: Arc<Window>, generation: CancellationToken) {
+    async fn observe(
+        self: Arc<Self>,
+        window: Arc<Window>,
+        generation: Generation,
+        loss: SessionLoss,
+    ) {
         let _slot = self.listener.lock().await;
         let mut listener = None;
         let result = tokio::select! {
             biased;
-            _ = window.stop.cancelled()=>Ok(()),
-            _ = generation.cancelled()=>Ok(()),
-            result = self.listen(&window,&generation,&mut listener)=>result,
+            _ = generation.session.cancelled() => Ok(()),
+            result = self.listen(&window, &generation, &mut listener) => result,
         };
         if let Err(error) = result {
             let mut active = self.active.lock().await;
-            if !window.stop.is_cancelled() {
+            // Stop can cancel the wait after the listener reported a lost tab
+            // but before we acquired it. Honor that loss only for its session.
+            if !window.stop.is_cancelled() || (error.ends_session() && loss.get().is_none()) {
                 let _ = self
                     .finish_request::<()>(&mut active, Stage::Feature, Err(error), &generation)
                     .await;
@@ -531,7 +540,11 @@ impl Manager {
         {
             let mut active = self.active.lock().await;
             active.listening = false;
-            let _ = active.idle(true).await;
+            // The listener has no caller left, but a closed browser while
+            // freezing the retained tab still invalidates the owner's session.
+            let _ = self
+                .finish_request(&mut active, Stage::Feature, Ok(()), &generation)
+                .await;
         }
         let mut local = self.local.lock().unwrap();
         if local
@@ -547,22 +560,28 @@ impl Manager {
     async fn listen(
         self: &Arc<Self>,
         window: &Window,
-        generation: &CancellationToken,
+        generation: &Generation,
         listener: &mut Option<Realtime>,
     ) -> Result<()> {
         {
             let mut active = self.active.lock().await;
-            if window.stop.is_cancelled() || generation.is_cancelled() {
+            if window.stop.is_cancelled() || generation.request.is_cancelled() {
                 return Ok(());
             }
             let settings = self.settings();
             let mut stage = Stage::Verification;
-            let result = tokio::time::timeout(
+            // Stop can cancel a fresh launch. On the retained tab let the
+            // identity check finish, then skip registration if nobody waits.
+            let launching = active.session.is_none();
+            let check = tokio::time::timeout(
                 Duration::from_secs(100),
                 self.connect(&mut active, &settings, &mut stage, generation),
-            )
-            .await
-            .unwrap_or(Err(Failure::RequestTimeout));
+            );
+            let result = tokio::select! {
+                biased;
+                _ = window.stop.cancelled(), if launching => return Ok(()),
+                result = check => result.unwrap_or(Err(Failure::RequestTimeout)),
+            };
             if let Err(error) = result {
                 return self
                     .finish_request(&mut active, stage, Err(error), generation)
@@ -578,11 +597,19 @@ impl Manager {
                 listen_only: true,
                 ..Default::default()
             };
-            *listener = Some(Realtime::start_with(session, config).await?);
+            *listener = tokio::select! {
+                biased;
+                _ = window.stop.cancelled() => return Ok(()),
+                result = Realtime::start_with(session, config) => Some(result?),
+            };
         }
         let realtime = listener.as_mut().unwrap();
-        while let Some(event) = realtime.recv_checked().await? {
-            if generation.is_cancelled() || window.stop.is_cancelled() {
+        while let Some(event) = tokio::select! {
+            biased;
+            _ = window.stop.cancelled() => return Ok(()),
+            event = realtime.recv_checked() => event?,
+        } {
+            if generation.request.is_cancelled() || window.stop.is_cancelled() {
                 return Ok(());
             }
             match event {
@@ -592,7 +619,7 @@ impl Manager {
                     }
                     StatusKind::MessageLoss | StatusKind::Disconnected => {
                         let mut local = self.local.lock().unwrap();
-                        if generation.is_cancelled() {
+                        if generation.request.is_cancelled() {
                             return Ok(());
                         }
                         local.cache.invalidate_changes(None);
@@ -635,7 +662,7 @@ impl Manager {
                     let Some(key) = Key::decode(event, &local.settings) else {
                         continue;
                     };
-                    if generation.is_cancelled() {
+                    if generation.request.is_cancelled() {
                         return Ok(());
                     }
                     if !window.journal.lock().unwrap().record(key.clone(), at) {

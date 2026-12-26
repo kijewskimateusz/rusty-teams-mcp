@@ -2,10 +2,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
 
 use super::journal::{Proposal, Record, State};
-use super::{Local, Manager, SessionLoss, Stage};
+use super::{Generation, Local, Manager, SessionLoss, Stage};
 use crate::error::{CallError, CallReason, CallResult, Failure, Result};
 use crate::operations::{Intent, Scope, hash};
 use crate::policy::Permission;
@@ -152,12 +151,33 @@ impl Manager {
                 local.track(),
             )
         };
+        let manager = self.clone();
+        generation
+            .run_client(move |generation| {
+                manager.prepare_submission(action, scope, settings, generation, loss, access)
+            })
+            .await
+    }
+
+    async fn prepare_submission(
+        self: Arc<Self>,
+        action: Intent,
+        scope: Scope,
+        settings: Settings,
+        generation: Generation,
+        loss: SessionLoss,
+        access: super::permissions::RequestAccess,
+    ) -> CallResult<Value> {
         let action = Arc::new(action);
         let serialized =
             serde_json::to_vec(action.as_ref()).map_err(|_| Failure::InvalidRequest)?;
         let bytes = serialized.len();
         let digest = hash(serialized);
-        let mut active = self.active.lock().await;
+        let mut active = generation
+            .request
+            .run_until_cancelled(self.active.lock())
+            .await
+            .ok_or(Failure::AccessDenied)?;
         if loss.get().is_some() {
             return Err(CallError::lost(Failure::WriteNotStarted));
         }
@@ -195,11 +215,17 @@ impl Manager {
             }
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
-            let prepared = reader.inspect(&action).await?;
+            let prepared = generation
+                .client_data(reader.inspect(&action))
+                .await
+                .ok_or(Failure::RequestCancelled)??;
             let review_names = if automatic {
                 Default::default()
             } else {
-                reader.review_names(&prepared.snapshot).await?
+                generation
+                    .client_data(reader.review_names(&prepared.snapshot))
+                    .await
+                    .ok_or(Failure::RequestCancelled)??
             };
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &scope)?;
@@ -336,7 +362,12 @@ impl Manager {
                 .await?;
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
-            let prepared = reader.inspect(&action).await?;
+            // Stop expires this queued approval. Keep the identity check that
+            // was already in flight, then skip any further inspection.
+            let prepared = generation
+                .client_data(reader.inspect(&action))
+                .await
+                .ok_or(Failure::ReviewExpired)??;
             let account = stage.verify(&settings, session).await?;
             account.check_sender(&action, &item.scope)?;
             if !prepared.matches_proposal(&account, &item.scope, snapshot) {
@@ -356,7 +387,7 @@ impl Manager {
             item = local
                 .queue
                 .finish_pending(&item.operation_id, State::Executing, None)?;
-            let dispatch = generation.child_token();
+            let dispatch = generation.request.child_token();
             local.dispatch = Some((item.scope.clone(), dispatch.clone()));
             Ok((account, prepared, dispatch))
         };
@@ -453,7 +484,7 @@ impl Manager {
     async fn checked_result(
         &self,
         reader: &Reader<'_>,
-        generation: &CancellationToken,
+        generation: &Generation,
         mut item: Record,
         stage: &mut Stage,
         outage: &mut Option<Failure>,
@@ -462,8 +493,12 @@ impl Manager {
         self.local.lock().unwrap().check(generation)?;
         let reconcile = item.state == State::Unknown || item.receipt.cache_pending;
         if reconcile {
-            if let Err(code) = timeout(Duration::from_secs(12), reader.confirm(&mut item))
+            // The delivery receipt is already recorded. Its optional lookup
+            // belongs to the client, unlike an identity check already in flight.
+            if let Err(code) = generation
+                .client_data(timeout(Duration::from_secs(12), reader.confirm(&mut item)))
                 .await
+                .ok_or(Failure::RequestCancelled)?
                 .unwrap_or(Err(Failure::RequestTimeout))
             {
                 if code.ends_session() {
@@ -496,7 +531,7 @@ impl Manager {
         active: &mut super::Active,
         result: Result<Value>,
         stage: Stage,
-        generation: &CancellationToken,
+        generation: &Generation,
         outage: Option<Failure>,
     ) -> CallResult<Value> {
         let value = self
@@ -514,11 +549,11 @@ impl Manager {
 
     pub(super) async fn execute_operation(
         &self,
+        active: &mut super::Active,
         id: &str,
-        generation: CancellationToken,
+        generation: Generation,
         access: super::permissions::RequestAccess,
     ) -> CallResult<Value> {
-        let mut active = self.active.lock().await;
         let (settings, scope) = {
             let local = self.local.lock().unwrap();
             local.check(&generation)?;
@@ -531,7 +566,7 @@ impl Manager {
         let result = async {
             let account = timeout(
                 READ_LIMIT,
-                self.connect(&mut active, &settings, &mut stage, &generation),
+                self.connect(active, &settings, &mut stage, &generation),
             )
             .await
             .map_err(|_| Failure::RequestTimeout)??;
@@ -548,7 +583,7 @@ impl Manager {
         }
         .await;
         let value = self
-            .finish_write_readback(&mut active, result, stage, &generation, outage)
+            .finish_write_readback(active, result, stage, &generation, outage)
             .await?;
         scope.authorize(&access.lock().unwrap())?;
         Ok(value)

@@ -8,6 +8,8 @@ superseded-by: 0076-menu-bar-readiness.md
 
 [ADR 0076](0076-menu-bar-readiness.md) supersedes the panel's refresh policy.
 [ADR 0082](0082-http-only.md) supersedes the stdio startup and attachment rules.
+[ADR 0085](0085-menu-teams-session.md) replaces the verification date with
+the current sign-in status.
 
 ## Context
 

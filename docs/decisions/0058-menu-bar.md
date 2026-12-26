@@ -11,7 +11,9 @@ local status with the panel closed. [ADR 0082](0082-http-only.md)
 requires the menu app to stay running, even with the panel closed.
 [ADR 0083](0083-server-startup.md)
 allows automatic verification at launch when the owner has enabled
-startup. Interactive sign-in still requires an owner action.
+startup. [ADR 0086](0086-menu-silent-resume.md) extends verification to
+launches with startup disabled and to network recovery. Interactive sign-in
+still requires an owner action.
 
 ## Context
 

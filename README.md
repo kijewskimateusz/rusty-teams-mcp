@@ -81,7 +81,7 @@ history. The app leaves your client settings untouched.
 
 ### Streamable HTTP
 
-1. Open Teams MCP and choose **Sign In…** or **Check Session**. Check
+1. Open Teams MCP. Wait for **Signed in** or choose **Sign In…**. Check
    the account and organization. Click **Start Server** and leave the
    menu app running.
 2. Open **Client Setup**. Use **Copy URL** and **Copy Token** in your
@@ -132,8 +132,10 @@ replace the secret header value. Start new agent sessions to use the changes.
 ## Sign in and read your own notes
 
 1. Open **Teams MCP** from the menu bar. Choose your browser and **Sign In…**.
-   Finish Microsoft sign-in for your work or school account. A saved session
-   can be verified with **Check Session**, even with the MCP server stopped.
+   Finish Microsoft sign-in for your work or school account. On later launches
+   the app tries to reconnect to Teams even when the server stays stopped.
+   If the connection fails, choose **Retry** under **Microsoft Teams**.
+   After a timeout or service outage the app retries once when the network returns.
 2. Open **Permissions → Chats → Read → Selected**. Check your personal
    notes (`48:notes`). The change applies immediately to every connected client.
 3. [Connect a client](#connect-a-client) and ask it to read your notes.
@@ -183,7 +185,9 @@ Activity, saved messages and event listeners can bring account-wide data
 into the server before it filters results. Keep the browser profile private.
 Anyone who can run commands as your macOS user can change permissions.
 
-**Stop Server** preserves your profile. Confirm **Remove connection** to clear
+**Stop Server** disconnects clients and keeps Teams signed in. You can still
+edit permissions. **Quit** also closes the browser and releases the profile.
+Confirm **Remove connection** to clear
 local browser data, settings, grants, the operation journal and HTTP token,
 even offline. Remote content and your Teams account remain intact.
 

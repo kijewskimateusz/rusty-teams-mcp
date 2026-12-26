@@ -10,7 +10,9 @@ same terms apply in the macOS menu and the MCP tools.
 - **Owner** — The local user who controls sign-in, permissions and write decisions through the macOS menu. Avoid “team owner” for this role.
 - **MCP client** — An application that calls the server's tools. A client can request a write but cannot grant itself access or approve a write through MCP.
 - **Teams session** — The isolated Teams Web sign-in for one account and organization. All connected **MCP clients** share it.
-- **Profile** — The installation's private local data for the **Teams session**, including browser data, settings, grants and the **operation journal**. Stopping the server keeps the profile, while logging out clears it.
+- **Profile** — The installation's private local data for the **Teams session**, including browser data, settings, grants and the **operation journal**. It survives server stops and app restarts until the **owner** confirms **Remove connection…**.
+- **Saved sign-in** — Sign-in information retained in the **profile** for the same account and home organization. It can support a **silent resume** but cannot establish a **verified session** on its own.
+- **Silent resume** — Restoring a **Teams session** from its **profile** by verifying the same account and home organization without asking the **owner** to sign in again.
 - **MCP session** — A protocol session between an **MCP client** and the server. Several independent MCP sessions can share one **Teams session** and the same **grants**.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.

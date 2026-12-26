@@ -81,9 +81,11 @@ struct Script {
     changed_user: bool,
     switch_during_read: bool,
     hold_identity: Option<Arc<Notify>>,
+    hold_freeze: Option<Arc<Notify>>,
     hold_upload: Option<Arc<Notify>>,
     hold_search: Option<Arc<Notify>>,
     hold_message: Option<Arc<Notify>>,
+    after_message: Option<Box<dyn FnOnce() + Send>>,
     hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
     answers: std::collections::VecDeque<(String, u16, Value)>,
@@ -305,7 +307,15 @@ impl Transport for Fake {
                     if let Some(hold) = hold {
                         hold.notified().await;
                     }
+                    let after_message = if value["results"][0]["body"]["messages"].is_array() {
+                        fake.0.lock().unwrap().after_message.take()
+                    } else {
+                        None
+                    };
                     command.respond(Ok(json!({"result":{"value":value}})));
+                    if let Some(after_message) = after_message {
+                        after_message();
+                    }
                 }
             });
             Ok(Some((channel.control, None)))
@@ -334,7 +344,21 @@ impl Host for Fake {
     }
     fn idle(&self, idle: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            self.0.lock().unwrap().idle.push(idle);
+            let hold = {
+                let mut script = self.0.lock().unwrap();
+                script.idle.push(idle);
+                if idle {
+                    script.hold_freeze.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(hold) = hold {
+                hold.notified().await;
+                if self.0.lock().unwrap().closed {
+                    return Err(Failure::BrowserClosed);
+                }
+            }
             Ok(())
         })
     }

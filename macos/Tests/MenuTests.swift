@@ -200,9 +200,11 @@ enum MenuTests {
                   ready: false, pending: false, "Server stopped, no pending requests")
         try check(Data(#"{"server":"active","owner_only":true,"state":"ready","verified":true}"#.utf8),
                   ready: false, pending: false, "Server stopped, no pending requests")
-        try check(unverifiedSignIn, ready: false, pending: false, "Not ready, no pending requests. Choose Check Session.")
+        try check(unverifiedSignIn, ready: false, pending: false, "Not ready, no pending requests. Choose Retry.")
+        try check(Data(#"{"server":"active","state":"offline","resuming":true}"#.utf8),
+                  ready: false, pending: false, "Not ready, no pending requests. Connecting.")
         try check(Data(#"{"server":"active","state":"degraded","pending_messages":1}"#.utf8),
-                  ready: false, pending: true, "Not ready, 1 pending request. Choose Check Session.")
+                  ready: false, pending: true, "Not ready, 1 pending request. Choose Retry.")
         try check(Data(#"{"server":"active","state":"degraded","verified":true}"#.utf8),
                   ready: true, pending: false, "Ready, no pending requests")
         try check(onePendingRequest, ready: true, pending: true, "Ready, 1 pending request")
@@ -221,13 +223,14 @@ enum MenuTests {
         let workspace = NotificationCenter()
         var interval: TimeInterval = 0
         let ticks = PassthroughSubject<Void, Never>()
-        let stopped = Data(#"{"server":"inactive","state":"unverified"}"#.utf8)
+        let stopped = Data(#"{"server":"inactive","state":"login_required"}"#.utf8)
         var reply = stopped
         let model = MenuModel { arguments, input in
             precondition(arguments == ["menu-status"] && input == nil)
             return reply
         }
-        let monitor = MenuStatusMonitor(model: model, button: button, workspace: workspace) { seconds in
+        let monitor = MenuStatusMonitor(model: model, button: button, workspace: workspace,
+                                        network: Empty().eraseToAnyPublisher()) { seconds in
             interval = seconds
             return ticks.eraseToAnyPublisher()
         }
@@ -235,7 +238,7 @@ enum MenuTests {
         checkIcon(button, ready: false, pending: false)
         reply = unverifiedSignIn
         ticks.send()
-        await waitFor { interval == 5 && button.toolTip?.contains("Check Session") == true }
+        await waitFor { interval == 5 && button.toolTip?.contains("Retry") == true }
         checkIcon(button, ready: false, pending: false)
         precondition(!model.canReview)
         reply = queued
@@ -251,7 +254,7 @@ enum MenuTests {
         precondition(interval == 2 && model.current.pendingMessages == 1)
         reply = Data(#"{"server":"active","state":"identity_unverified","pending_messages":1}"#.utf8)
         ticks.send()
-        await waitFor { button.toolTip?.contains("1 pending request. Choose Check Session.") == true }
+        await waitFor { button.toolTip?.contains("1 pending request. Choose Retry.") == true }
         precondition(!model.canReview)
         reply = queued
         ticks.send()
@@ -275,6 +278,214 @@ enum MenuTests {
         ticks.send()
         await waitFor { interval == 15 }
         withExtendedLifetime(monitor) {}
+    }
+
+    @MainActor static func testSilentResume() async {
+        let workspace = NotificationCenter()
+        let network = PassthroughSubject<Bool, Never>()
+        let ticks = PassthroughSubject<Void, Never>()
+        var snapshot = #"{"server":"inactive","state":"unverified"}"#
+        var attempts = 0, setups = 0, probes = 0
+        var pending: CheckedContinuation<Data, Never>?
+        let model = MenuModel { arguments, _ in
+            switch arguments {
+            case ["menu-status"]:
+                probes += 1
+                return Data(snapshot.utf8)
+            case ["menu-setup"]:
+                setups += 1
+                snapshot = #"{"server":"active","owner_only":true,"state":"unverified"}"#
+                return Data()
+            case ["menu-stop"]:
+                return await withCheckedContinuation { pending = $0 }
+            case ["menu-resume"]:
+                attempts += 1
+                return await withCheckedContinuation { pending = $0 }
+            default: preconditionFailure("Unexpected command during silent resume")
+            }
+        }
+        let monitor = MenuStatusMonitor(model: model, button: NSButton(), workspace: workspace,
+                                        network: network.eraseToAnyPublisher()) { _ in ticks.eraseToAnyPublisher() }
+        await waitFor { pending != nil }
+        precondition(!monitor.panelOpen && setups == 1 && attempts == 1)
+        monitor.panelOpen = true
+        await model.prepareForDisplay()
+        precondition(model.busy == .verify && model.current.server == .inactive)
+        precondition(model.sessionPresentation.0 == "Connecting…")
+        network.send(true)
+        network.send(false)
+        network.send(true)
+        snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"request_timeout"}"#
+        pending?.resume(returning: Data())
+        pending = nil
+        // Connectivity returned after this attempt began. Retry once after its timeout.
+        await waitFor { pending != nil && attempts == 2 }
+        network.send(true)
+        // A second transition does not justify another attempt once offline again.
+        network.send(false)
+        network.send(true)
+        network.send(false)
+        pending?.resume(returning: Data())
+        pending = nil
+        await waitFor { model.busy == nil }
+        await model.prepareForDisplay()
+        await model.refresh()
+        let before = probes
+        ticks.send()
+        await waitFor { probes > before && !model.refreshing }
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        await waitFor { probes > before + 1 && !model.refreshing }
+        precondition(model.current.action == .verify && attempts == 2)
+        precondition(model.sessionPresentation.0 == "Couldn't connect")
+
+        // An offline server can be stopped just as the network comes back.
+        snapshot = #"{"server":"active","http_port":40615,"state":"offline","last_error":"offline"}"#
+        await model.refresh()
+        let stop = Task { await model.performAction(.stop) }
+        await waitFor { pending != nil }
+        network.send(true)
+        network.send(true)
+        snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline"}"#
+        pending?.resume(returning: Data())
+        pending = nil
+        await stop.value
+        await waitFor { pending != nil }
+        // Successful verification consumes the pending recovery.
+        network.send(false)
+        network.send(true)
+        snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+        pending?.resume(returning: Data())
+        pending = nil
+        await waitFor { model.busy == nil && model.current.canEdit }
+        await model.refresh()
+        precondition(attempts == 3 && pending == nil)
+        precondition(model.current.server == .inactive && !model.current.isReady)
+        precondition(model.sessionPresentation.0 == "Signed in" && model.current.action == nil)
+        // A client may already be rechecking a verified session. The last
+        // successful result stays visible until this check actually fails.
+        snapshot = #"{"server":"active","http_port":40615,"state":"ready","verified":true,"resuming":true}"#
+        let beforeRecovery = probes
+        network.send(false)
+        network.send(true)
+        await waitFor { probes > beforeRecovery && !model.refreshing }
+        precondition(model.sessionPresentation.0 == "Signed in" && model.current.isReady)
+        precondition(model.current.action == nil && attempts == 3)
+        // A client-owned attempt failed after the network returned. The next
+        // local snapshot completes the pending retry without a new path event.
+        snapshot = #"{"server":"active","http_port":40615,"state":"offline","last_error":"offline"}"#
+        ticks.send()
+        await waitFor { pending != nil }
+        snapshot = #"{"server":"active","http_port":40615,"state":"login_required"}"#
+        pending?.resume(returning: Data())
+        pending = nil
+        await waitFor { model.busy == nil && model.current.action == .login }
+        let last = probes
+        network.send(false)
+        network.send(true)
+        await waitFor { probes > last && !model.refreshing }
+        precondition(attempts == 4 && setups == 1 && model.current.server == .active)
+        precondition(model.sessionPresentation.0 == "Sign-in required")
+        for error in ["browser_in_use", "browser_unavailable"] {
+            snapshot = #"{"server":"active","http_port":40615,"state":"offline","last_error":"\#(error)"}"#
+            let before = probes
+            network.send(false)
+            network.send(true)
+            await waitFor { probes > before && !model.refreshing }
+            await Task.yield()
+            precondition(attempts == 4 && model.current.action == .verify,
+                         "Local browser errors require a manual retry")
+        }
+        withExtendedLifetime(monitor) {}
+    }
+
+    @MainActor static func testNetworkRecoveryIgnoresAnOlderStatusRead(fromRecovery: Bool) async {
+        var oldProbe: CheckedContinuation<Data, Never>?
+        var snapshot: String?
+        var attempts = 0
+        let model = MenuModel { args, _ in
+            if args == ["menu-status"] {
+                if let snapshot { return Data(snapshot.utf8) }
+                return await withCheckedContinuation { oldProbe = $0 }
+            }
+            precondition(args == ["menu-resume"])
+            attempts += 1
+            return Data()
+        }
+        let poll = Task {
+            if fromRecovery { model.networkChanged(online: true) }
+            else { await model.refresh() }
+        }
+        await waitFor { oldProbe != nil }
+        snapshot = #"{"server":"active","state":"ready","verified":true,"resuming":true}"#
+        model.networkChanged(online: false)
+        model.networkChanged(online: true)
+        await Task.yield()
+        oldProbe?.resume(returning: Data(#"{"server":"active","state":"ready","verified":true}"#.utf8))
+        await poll.value
+        await waitFor { model.current.resuming == true && !model.refreshing }
+        precondition(attempts == 0)
+        snapshot = #"{"server":"active","state":"offline","last_error":"offline"}"#
+        await model.refresh()
+        await waitFor { attempts == 1 && model.busy == nil }
+    }
+
+    @MainActor static func testNetworkLossBeforeDeferredRetry() async {
+        let offline = Data(#"{"server":"active","state":"offline","last_error":"offline"}"#.utf8)
+        var snapshot = Data(#"{"server":"active","state":"ready","verified":true,"resuming":true}"#.utf8)
+        var waiting: CheckedContinuation<Data, Never>?
+        var online = true, attempted = false
+        let model = MenuModel { args, _ in
+            if args == ["menu-status"] {
+                if snapshot == offline && !attempted && online {
+                    return await withCheckedContinuation { waiting = $0 }
+                }
+                return snapshot
+            }
+            precondition(args == ["menu-resume"] && online, "Network lost before starting Retry")
+            attempted = true
+            return Data()
+        }
+        await model.refresh()
+        snapshot = offline
+        model.networkChanged(online: true)
+        await waitFor { waiting != nil }
+        waiting?.resume(returning: offline)
+        waiting = nil
+        // A follow-up status check can still be in flight as the client finishes.
+        await waitFor { waiting != nil || attempted }
+        if let waiting {
+            online = false
+            model.networkChanged(online: false)
+            waiting.resume(returning: offline)
+        }
+        await model.refresh()
+        await Task.yield()
+        precondition(online == attempted)
+    }
+
+    @MainActor static func testClientStartsBetweenProbeAndNetworkRetry() async {
+        let offline = #"{"server":"active","state":"offline","last_error":"offline"}"#
+        var snapshot = offline
+        var requests = 0
+        let model = MenuModel { args, _ in
+            if args == ["menu-status"] { return Data(snapshot.utf8) }
+            precondition(args == ["menu-resume"])
+            requests += 1
+            if requests == 1 {
+                snapshot = #"{"server":"active","state":"offline","resuming":true}"#
+                throw HelperError.loginInProgress
+            }
+            precondition(requests == 2, "Only one retry can run")
+            return Data()
+        }
+        await model.refresh()
+        model.networkChanged(online: true)
+        await waitFor { requests == 1 && model.busy == nil && model.current.resuming == true }
+        precondition(model.sessionPresentation.0 == "Connecting…")
+        snapshot = offline
+        await model.refresh()
+        await waitFor { requests == 2 && model.busy == nil }
+        precondition(model.sessionPresentation.0 == "Couldn't connect")
     }
 
     static let sampleMessage = Data(#"""
@@ -713,11 +924,82 @@ enum MenuTests {
         precondition(!page.open && page.preview == nil)
     }
 
+    @MainActor static func testStopWhileConnecting() async {
+        for action in [Action.verify, .login] {
+            let state = action == .login ? "login_required" : "offline"
+            var snapshot = #"{"server":"active","http_port":40615,"state":"\#(state)"}"#
+            var connecting: CheckedContinuation<Data, Never>?
+            let model = MenuModel { arguments, _ in
+                switch arguments.first {
+                case "menu-status": return Data(snapshot.utf8)
+                case action.rawValue:
+                    return await withCheckedContinuation { connecting = $0 }
+                case "menu-stop":
+                    snapshot = #"{"server":"active","owner_only":true,"state":"\#(state)"}"#
+                    return Data()
+                default: preconditionFailure("Unexpected owner action")
+                }
+            }
+            await model.refresh()
+            let attempt = Task { await model.performAction(action) }
+            await waitFor { connecting != nil }
+            await model.performAction(.stop)
+            precondition(model.current.server == .inactive && model.connecting)
+            snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            connecting?.resume(returning: Data())
+            await attempt.value
+            precondition(model.current.canEdit && !model.current.isReady && !model.connecting)
+        }
+    }
+
+    @MainActor static func testFailedStopWhileConnecting() async {
+        for stopFirst in [true, false] {
+            var snapshot = #"{"server":"active","http_port":40615,"state":"login_required"}"#
+            var login: CheckedContinuation<Data, Never>?
+            var stop: CheckedContinuation<Void, Never>?
+            let model = MenuModel { arguments, _ in
+                switch arguments.first {
+                case "menu-status": return Data(snapshot.utf8)
+                case "menu-login": return await withCheckedContinuation { login = $0 }
+                case "menu-stop":
+                    precondition(stop == nil, "Duplicate Stop")
+                    await withCheckedContinuation { stop = $0 }
+                    throw CocoaError(.executableLoad)
+                default: preconditionFailure("Unexpected owner action")
+                }
+            }
+            await model.refresh()
+            let attempt = Task { await model.performAction(.login) }
+            await waitFor { login != nil }
+            precondition(model.canStop)
+            let disconnect = Task { await model.performAction(.stop) }
+            await waitFor { stop != nil }
+            precondition(!model.canStop)
+            await model.performAction(.stop)
+            if stopFirst {
+                stop?.resume()
+                await disconnect.value
+                precondition(model.connecting && model.canStop)
+            }
+            snapshot = #"{"server":"active","http_port":40615,"state":"ready","verified":true}"#
+            login?.resume(returning: Data())
+            await attempt.value
+            if !stopFirst {
+                precondition(!model.canStop && !model.connecting)
+                stop?.resume()
+                await disconnect.value
+            }
+            precondition(model.canStop && model.current.isReady && model.stopFailed,
+                         "Sign-in must not hide a failed Stop")
+        }
+    }
+
     @MainActor static func testStatusDuringSlowActions() async throws {
-        for command in ["menu-verify", "menu-directory", "menu-login"] {
+        for command in ["menu-resume", "menu-directory", "menu-login"] {
             var pending: CheckedContinuation<Data, Never>?
             var status = command == "menu-login"
-                ? Data(#"{"server":"active","state":"login_required"}"#.utf8) : queued
+                ? Data(#"{"server":"active","state":"login_required"}"#.utf8)
+                : (command == "menu-resume" ? unverifiedSignIn : queued)
             let model = MenuModel { arguments, _ in
                 if arguments == ["menu-status"] { return status }
                 precondition(arguments == [command])
@@ -1010,9 +1292,11 @@ enum MenuTests {
 
     @MainActor static func testSessionChecks() async {
         let cases: [(String, String, String, Action?)] = [
-            ("degraded", "offline", "Some Teams features are unavailable", .verify),
-            ("identity_unverified", "identity_unverified", "Couldn’t verify your Teams account", .verify),
-            ("offline", "request_timeout", "Teams is temporarily unreachable", .verify),
+            ("degraded", "offline", "Some Teams features are unavailable.", nil),
+            ("identity_unverified", "identity_unverified", "We couldn't connect to Microsoft Teams. Try again later.", .verify),
+            ("offline", "request_timeout", "We couldn't connect to Microsoft Teams. Try again later.", .verify),
+            ("offline", "browser_unavailable", "Check that the selected browser is installed and opens, then try again.", .verify),
+            ("offline", "browser_in_use", "Close the browser using the Teams MCP profile, then try again.", .verify),
             ("login_required", "login_required", "Sign-in required", .login),
             ("identity_mismatch", "identity_mismatch", "Account mismatch", nil)
         ]
@@ -1024,7 +1308,7 @@ enum MenuTests {
                         precondition(server == "inactive")
                         return Data()
                     }
-                    if arguments == ["menu-verify"] {
+                    if arguments == ["menu-resume"] {
                         checked = true
                         return Data()
                     }
@@ -1036,7 +1320,7 @@ enum MenuTests {
                     return Data(#"{"server":"\#(server)","state":"\#(state)","last_error":"\#(reason)","verified":\#(verified)}"#.utf8)
                 }
                 await model.prepareForDisplay()
-                precondition(model.sessionPresentation.0 == "Unverified" && model.current.action == .verify)
+                precondition(model.sessionPresentation.0 == "Sign-in saved" && model.current.action == .verify)
                 await model.performAction(.verify)
                 let shown = model.sessionPresentation
                 precondition(shown.0 == message || shown.2 == message)
@@ -1091,6 +1375,11 @@ enum MenuTests {
         try await testHTTPHelperErrors()
         try testMenuIndicator()
         await testAutomaticStatus()
+        await testSilentResume()
+        await testNetworkRecoveryIgnoresAnOlderStatusRead(fromRecovery: false)
+        await testNetworkRecoveryIgnoresAnOlderStatusRead(fromRecovery: true)
+        await testNetworkLossBeforeDeferredRetry()
+        await testClientStartsBetweenProbeAndNetworkRetry()
         await testSessionChecks()
         try testClientSetup()
         try await testLockAndRecovery()
@@ -1106,6 +1395,8 @@ enum MenuTests {
         await testLostDecisionWhileOffline()
         await testCountDuringDecision(interrupted: false)
         await testCountDuringDecision(interrupted: true)
+        await testStopWhileConnecting()
+        await testFailedStopWhileConnecting()
         try await testStatusDuringSlowActions()
         try await testCountDuringClientSetup()
         try testPreviewContext()
@@ -1115,40 +1406,36 @@ enum MenuTests {
         let first = Data(#"{"server":"active","state":"login_required","last_verified_at":null}"#.utf8)
         let inactive = Data(#"{"server":"inactive","state":"login_required"}"#.utf8)
         let unverified = Data(#"{"server":"inactive","state":"unverified"}"#.utf8)
-        let verified = Data(#"{"server":"inactive","state":"unverified","last_verified_at":1797424200}"#.utf8)
+        let historical = Data(#"{"server":"inactive","state":"unverified","last_verified_at":1797424200}"#.utf8)
+        let verified = Data(#"{"server":"active","owner_only":true,"state":"ready","verified":true}"#.utf8)
         var calls: [String] = []
         var reply = active
-        var demoQueue: [Data] = []
         var fail = false
-        let model = MenuModel { arguments, input in
+        let model = MenuModel { arguments, _ in
             let command = arguments.joined(separator: " ")
             calls.append(command)
-            if command == "menu-review" { return try summaries(demoQueue.isEmpty ? [reply] : demoQueue) }
-            if command == "menu-preview", !demoQueue.isEmpty {
-                let id = try JSONDecoder().decode(String.self, from: input!)
-                return try demoQueue.first { try MessagePreview.decode($0)?.operationId == id }!
-            }
             if fail && command != "menu-status" { throw CocoaError(.executableLoad) }
             return reply
         }
         await model.prepareForDisplay()
         precondition(calls == ["menu-status"])
-        precondition(model.current.server == .active && model.current.action == .verify)
-        precondition(model.current.lastVerifiedAt?.timeIntervalSince1970 == 1797424200)
+        precondition(model.current.server == .active && model.current.action == nil)
+        precondition(model.sessionPresentation.0 == "Signed in" && model.sessionPresentation.2.isEmpty)
+        await model.performAction(.http, port: 40615)
         await model.performAction(.login)
         await model.performAction(.verify)
         try await model.quitHelper()
-        precondition(calls == ["menu-status", "menu-verify", "menu-status", "menu-quit"])
+        precondition(calls == ["menu-status", "menu-quit"])
         reply = unverified
         await model.prepareForDisplay()
-        precondition(model.current.lastVerifiedAt == nil)
-        reply = verified
+        precondition(!model.current.canEdit)
+        reply = historical
         await model.performAction(.verify)
         let checked = model.current
-        precondition(checked.lastVerifiedAt?.timeIntervalSince1970 == 1797424200)
+        precondition(!checked.canEdit && checked.action == .verify)
         await model.prepareForDisplay()
         precondition(model.current == checked)
-        let restarted = MenuModel { _, _ in verified }
+        let restarted = MenuModel { _, _ in historical }
         await restarted.prepareForDisplay()
         precondition(restarted.current == checked)
         var pending: CheckedContinuation<Data, Never>?
@@ -1158,18 +1445,18 @@ enum MenuTests {
         }
         let refresh = Task { await slow.refresh() }
         while pending == nil { await Task.yield() }
-        Task { pending?.resume(returning: verified) }
+        Task { pending?.resume(returning: historical) }
         await slow.prepareForDisplay()
         precondition(slow.current == checked && !slow.refreshing)
         await refresh.value
-        // A connection can change between two openings.
+        // A saved sign-in is distinct from an unsuccessful verification.
         reply = unverified
         await model.prepareForDisplay()
-        precondition(model.current.state == .unverified && model.current.lastVerifiedAt == nil)
+        precondition(model.current.state == .unverified && model.sessionPresentation.0 == "Sign-in saved")
         fail = true
         await model.performAction(.verify)
         await model.refresh()
-        precondition(model.current.lastVerifiedAt == nil)
+        precondition(!model.current.canEdit)
         precondition(model.current.action == .verify && model.failedAction == .verify)
         do {
             try await model.quitHelper()
@@ -1178,17 +1465,17 @@ enum MenuTests {
             precondition(!model.stopping)
         }
         await model.prepareForDisplay()
-        precondition(model.failedAction == nil)
+        precondition(model.sessionPresentation.0 == "Couldn't connect")
         await model.performAction(.verify)
         precondition(model.current.action == .verify)
         let count = calls.count
         await model.performAction(.login)
         precondition(calls.count == count)
         fail = false
-        reply = verified
+        reply = historical
         await model.performAction(.verify)
-        precondition(calls.suffix(3) == ["menu-setup", "menu-verify", "menu-status"])
-        precondition(model.current.lastVerifiedAt != nil && !model.current.canEdit)
+        precondition(calls.suffix(3) == ["menu-setup", "menu-resume", "menu-status"])
+        precondition(!model.current.canEdit)
         let before = calls.count
         await model.performAction(.http, port: 40615)
         await model.performAction(.remove)
@@ -1202,7 +1489,7 @@ enum MenuTests {
         precondition(model.current.server == .inactive && model.current.action == .login)
         try await model.quitHelper()
         precondition(calls.last == "menu-quit")
-        for invalid in ["[]", "malformed"] {
+        for invalid in ["[]", "malformed", #"{"server":"active","verified":true}"#] {
             reply = active
             await model.refresh()
             reply = Data(invalid.utf8)
@@ -1212,8 +1499,9 @@ enum MenuTests {
         let failedProbe = MenuModel { _, _ in throw CocoaError(.fileReadUnknown) }
         await failedProbe.refresh()
         precondition(failedProbe.current == .unavailable)
+        precondition(failedProbe.sessionPresentation.0 == "Local status unavailable")
         for state in [Session.identityMismatch, .authenticating] {
-            let item = SessionStatus(server: .active, state: state, lastVerifiedAt: nil)
+            let item = SessionStatus(server: .active, state: state)
             precondition(item.action == nil)
         }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--helper" {
@@ -1289,7 +1577,8 @@ enum MenuTests {
                 await panel.performAction(.verify)
                 precondition(panel.current.server == .inactive && panel.current.state == .offline)
                 precondition(["browser_in_use", "browser_unavailable"].contains(panel.current.lastError ?? ""))
-                precondition(panel.sessionPresentation.2 == "Teams is temporarily unreachable")
+                let hint = panel.current.lastError == "browser_in_use" ? "Teams MCP profile" : "selected browser"
+                precondition(panel.sessionPresentation.2.contains(hint))
                 precondition(panel.current.action == .verify && !panel.current.canEdit)
                 try await panel.quitHelper()
                 await panel.refresh()
@@ -1311,7 +1600,9 @@ enum MenuTests {
             try await restored.quitHelper()
             let next = MenuModel(request: helper.run)
             await next.restoreOnLaunch()
-            precondition(next.current.ownerOnly != true && next.current.state == .unverified)
+            precondition(next.current.ownerOnly == true && next.current.state == .offline)
+            precondition(next.current.server == .inactive && next.startup == nil)
+            try await next.quitHelper()
             let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: local)) as! [String: Any]
             precondition(settings["start_on_launch"] as? Bool == false)
             precondition(settings["token"] as? String == token && settings["port"] as? Int == 41134)
@@ -1331,13 +1622,30 @@ enum MenuTests {
                 ("permissions-enable", active, false), ("permissions-empty", active, false),
                 ("menu-login", first, false), ("inactive", inactive, false),
                 ("unverified", unverified, false), ("verified", verified, false),
+                ("connecting", Data(#"{"server":"active","owner_only":true,"state":"authenticating"}"#.utf8), false),
+                ("offline", Data(#"{"server":"active","http_port":40615,"state":"offline"}"#.utf8), false),
+                ("browser-busy", Data(#"{"server":"active","http_port":40615,"state":"offline","last_error":"browser_in_use"}"#.utf8), false),
+                ("browser-missing", Data(#"{"server":"active","owner_only":true,"state":"offline","last_error":"browser_unavailable"}"#.utf8), false),
                 ("mismatch", Data(#"{"server":"active","state":"identity_mismatch"}"#.utf8), false),
                 ("active", active, false), ("setup", verified, true), ("setup-active", active, true),
                 ("http", Data(#"{"server":"active","http_port":40615,"start_on_launch":true,"state":"ready","verified":true,"last_verified_at":1797424200}"#.utf8), true),
                 ("http-start", Data(#"{"server":"inactive","http_port":40615,"state":"unverified","last_verified_at":1797424200}"#.utf8), true),
                 ("setup-unavailable", Data(#"{"server":"unavailable"}"#.utf8), true)
             ] {
-                reply = data
+                // Views from a previous render can still observe status changes.
+                // Give each panel its own status and approval queue.
+                var reply = data
+                var demoQueue: [Data] = []
+                let model = MenuModel { arguments, input in
+                    switch arguments {
+                    case ["menu-status"]: return data
+                    case ["menu-review"]: return try summaries(demoQueue)
+                    case ["menu-preview"]:
+                        let id = try JSONDecoder().decode(String.self, from: input!)
+                        return try demoQueue.first { try MessagePreview.decode($0)?.operationId == id }!
+                    default: return reply
+                    }
+                }
                 await model.refresh()
                 let setup = ClientSetup(status: model.current)
                 setup.isExpanded = expanded
@@ -1363,18 +1671,17 @@ enum MenuTests {
                 }
                 let review = MessageReviewPage()
                 if name.hasPrefix("review") {
-                    demoQueue = []
                     if name.hasPrefix("review-queue") {
                         demoQueue = try [groupPreview(), sampleMessage, channelPreview()]
                     } else if name.hasPrefix("review-group") {
-                        reply = try groupPreview()
+                        demoQueue = [try groupPreview()]
                     } else if name == "review" {
-                        reply = sampleMessage
+                        demoQueue = [sampleMessage]
                     } else {
-                        reply = try channelPreview(long: name.hasPrefix("review-long"))
+                        demoQueue = [try channelPreview(long: name.hasPrefix("review-long"))]
                     }
                     await review.load(model)
-                    precondition(review.preview != nil)
+                    precondition(review.preview != nil, "Missing preview in \(name)")
                     if name.hasPrefix("review-queue") {
                         await review.select("proposal-1", model: model)
                         if name.hasSuffix("-collapsed") { await review.select("proposal-1", model: model) }
@@ -1606,7 +1913,7 @@ extension MenuTests {
                     }
                     return Data(state.utf8)
                 case "menu-setup": break
-                case "menu-verify": state = verified
+                case "menu-resume": state = verified
                 case "menu-http":
                     precondition(startRequested, "Late recovery started HTTP without the owner")
                     precondition(args.last == "41136", "Retry lost the port edited after the timeout")
@@ -1622,10 +1929,10 @@ extension MenuTests {
             let panel = Panel(model: model, setup: ClientSetup(model: model),
                               permissions: PermissionPage(), review: MessageReviewPage()) {}
             precondition(panel.showsCancelStart && panel.startButton?.enabled == false)
-            precondition(panel.serverStatus.2.contains("Check Session"))
+            precondition(panel.serverStatus.2.contains("Retry under Microsoft Teams"))
             state = saved.replacingOccurrences(of: "unverified", with: "identity_mismatch")
             await model.refresh()
-            precondition(!panel.serverStatus.2.contains("Check Session"), "No such action for an account mismatch")
+            precondition(!panel.serverStatus.2.contains("Retry under Microsoft Teams"), "No such action for an account mismatch")
             state = saved.replacingOccurrences(of: "unverified", with: "login_required")
             await model.refresh()
             precondition(panel.serverStatus.2.contains("Sign in"))
@@ -1653,6 +1960,23 @@ extension MenuTests {
     @MainActor static func testUnreadableLaunchSettings(saved: String, verified: String) async {
         let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
         let disabled = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        // A broken HTTP configuration still needs a verified owner to reset it.
+        var connected = false
+        let broken = MenuModel { args, _ in
+            switch args.first {
+            case "menu-status":
+                return Data((connected ? unreadable :
+                    #"{"server":"inactive","state":"unverified","http_settings_invalid":true}"#).utf8)
+            case "menu-setup": break
+            case "menu-resume": connected = true
+            default: preconditionFailure("Invalid settings must block HTTP")
+            }
+            return Data()
+        }
+        await broken.restoreOnLaunch()
+        precondition(broken.current.canEdit && broken.current.server == .inactive)
+        precondition(broken.startup == .settingsUnavailable)
+
         enum Outage { case atLaunch, duringDelay, afterVerification }
         for outage in [Outage.atLaunch, .duringDelay, .afterVerification] {
             for enabled in [true, false] {
@@ -1666,7 +1990,7 @@ extension MenuTests {
                     switch args.first {
                     case "menu-status": return Data(state.utf8)
                     case "menu-setup": break
-                    case "menu-verify": state = unreadable
+                    case "menu-resume": state = unreadable
                     case "menu-stop": state = disabled
                     default: preconditionFailure("Settings recovery must not start HTTP")
                     }
@@ -1703,7 +2027,7 @@ extension MenuTests {
                     probes += 1
                     return Data((unavailableAt.contains(probes) ? #"{"server":"unavailable"}"# : state).utf8)
                 case "menu-setup": break
-                case "menu-verify": state = verified
+                case "menu-resume": state = verified
                 case "menu-http":
                     precondition(state == verified && args == ["menu-http", "--port", "41134"])
                     starts += 1
@@ -1888,7 +2212,44 @@ extension MenuTests {
         precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
     }
 
+    @MainActor static func testNetworkReturnsDuringCancelStart() async {
+        var snapshot = #"{"server":"active","owner_only":true,"state":"unverified","start_on_launch":true,"http_port":41134}"#
+        var stop: CheckedContinuation<Void, Never>?
+        var attempts = 0
+        let model = MenuModel { args, _ in
+            switch args.first {
+            case "menu-status": return Data(snapshot.utf8)
+            case "menu-stop":
+                await withCheckedContinuation { stop = $0 }
+                snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline"}"#
+            case "menu-resume":
+                attempts += 1
+                if attempts == 1 {
+                    snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline","start_on_launch":true,"http_port":41134}"#
+                    throw CocoaError(.executableLoad)
+                }
+                snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            default: preconditionFailure("Cancelling startup must keep HTTP stopped")
+            }
+            return Data()
+        }
+        await model.restoreOnLaunch()
+        precondition(model.startup == .waiting)
+        let cancel = Task { await model.cancelStart() }
+        await waitFor { stop != nil }
+        model.networkChanged(online: true)
+        // Let local probes finish while saving the startup preference is still blocked.
+        await model.refresh()
+        await model.refresh()
+        precondition(attempts == 1)
+        stop?.resume()
+        await cancel.value
+        await waitFor { model.current.canEdit && model.busy == nil }
+        precondition(attempts == 2 && model.current.server == .inactive && model.startup == nil)
+    }
+
     @MainActor static func testLaunchAndRecovery() async {
+        await testNetworkReturnsDuringCancelStart()
         let saved = #"{"server":"inactive","state":"unverified","http_port":41134,"start_on_launch":true}"#
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
@@ -1907,9 +2268,9 @@ extension MenuTests {
         let model = MenuModel { args, _ in
             switch args.first {
             case "menu-setup", "menu-status": break
-            case "menu-verify":
+            case "menu-resume":
                 if offline {
-                    snapshot = #"{"server":"active","owner_only":true,"state":"offline","start_on_launch":true,"http_port":41134}"#
+                    snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline","start_on_launch":true,"http_port":41134}"#
                     throw CocoaError(.fileReadUnknown)
                 }
                 snapshot = verified
@@ -1925,8 +2286,9 @@ extension MenuTests {
         await model.restoreOnLaunch()
         precondition(model.startup == .waiting && starts == 0)
         offline = false
-        await model.performAction(.verify)
-        precondition(model.current.isReady && starts == 1)
+        model.networkChanged(online: true)
+        await waitFor { model.current.isReady && model.busy == nil }
+        precondition(starts == 1)
         snapshot = "invalid"
         await model.refresh()
         precondition(model.startup == nil)
@@ -1936,12 +2298,18 @@ extension MenuTests {
         precondition(model.startup == .unexpectedExit && starts == 1)
         await model.cancelStart()
         precondition(model.startup == nil && model.current.startOnLaunch != true)
+        // An upgrade with no startup preference still resumes Teams, once.
+        var upgradeCalls: [String] = []
         let upgraded = MenuModel { args, _ in
-            precondition(args == ["menu-status"])
+            upgradeCalls.append(args[0])
+            if args == ["menu-resume"] {
+                snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            }
             return Data(snapshot.utf8)
         }
         await upgraded.restoreOnLaunch()
-        precondition(upgraded.startup == nil)
+        precondition(upgradeCalls == ["menu-status", "menu-setup", "menu-resume", "menu-status"])
+        precondition(upgraded.startup == nil && upgraded.current.canEdit && upgraded.current.server == .inactive)
 
         var attempts: [String] = []
         snapshot = verified
@@ -1974,7 +2342,7 @@ extension MenuTests {
             switch args.first {
             case "menu-status": return Data((cancelled ? verified : saved).utf8)
             case "menu-setup": break
-            case "menu-verify": await withCheckedContinuation { check = $0 }
+            case "menu-resume": await withCheckedContinuation { check = $0 }
             case "menu-stop": cancelled = true
             default: preconditionFailure("A cancelled start ran")
             }

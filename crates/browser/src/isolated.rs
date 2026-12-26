@@ -98,22 +98,33 @@ impl Pipe {
         Ok(())
     }
 
-    async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
-        // An interrupted frame cannot safely be resumed by another caller.
-        let mut slot = self.0.lock().await;
+    async fn call(
+        &self,
+        method: &'static str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<Value> {
+        // Waiting callers can be cancelled. Once admitted, finish this frame
+        // before letting the next user of the retained tab touch the pipe.
+        let mut slot = self.0.clone().lock_owned().await;
         let mut connection = slot.take().ok_or_else(closed)?;
-        let answer = timeout(
-            connection.timeout,
-            connection.exchange(method, params, session),
-        )
+        let session = session.map(str::to_owned);
+        tokio::spawn(async move {
+            let answer = timeout(
+                connection.timeout,
+                connection.exchange(method, params, session.as_deref()),
+            )
+            .await
+            .map_err(|_| closed())??;
+            *slot = Some(connection);
+            if answer.is_null() {
+                Err(protocol())
+            } else {
+                Ok(answer)
+            }
+        })
         .await
-        .map_err(|_| closed())??;
-        *slot = Some(connection);
-        if answer.is_null() {
-            Err(protocol())
-        } else {
-            Ok(answer)
-        }
+        .map_err(|_| closed())?
     }
 }
 
@@ -405,6 +416,48 @@ mod tests {
                 assert_eq!(args.last(), Some(&"about:blank"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_caller_does_not_interrupt_the_next_browser_frame() {
+        let (parent, child) = UnixStream::pair().unwrap();
+        let pipe = Pipe::new(parent, false);
+        let mut browser = BufReader::new(child);
+        let first = tokio::spawn({
+            let pipe = pipe.clone();
+            async move {
+                pipe.call(
+                    "Page.setWebLifecycleState",
+                    json!({"state":"frozen"}),
+                    Some("tab"),
+                )
+                .await
+            }
+        });
+        let mut bytes = Vec::new();
+        browser.read_until(0, &mut bytes).await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        browser
+            .get_mut()
+            .write_all(b"{\"id\":1,\"result\":{}}\0")
+            .await
+            .unwrap();
+        let respond = async {
+            bytes.clear();
+            browser.read_until(0, &mut bytes).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes[..bytes.len() - 1]).unwrap()["id"],
+                2
+            );
+            browser
+                .get_mut()
+                .write_all(b"{\"id\":2,\"result\":{\"ok\":true}}\0")
+                .await
+                .unwrap();
+        };
+        let (answer, ()) = tokio::join!(pipe.call("Target.getTargets", json!({}), None), respond);
+        assert_eq!(answer.unwrap(), json!({"ok":true}));
     }
 
     #[tokio::test]

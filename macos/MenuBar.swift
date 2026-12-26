@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import Network
 import SwiftUI
 
 @MainActor
@@ -8,6 +10,8 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var item: NSStatusItem?
     private var monitor: MenuStatusMonitor?
+    private let network = NWPathMonitor()
+    private let connectivity = PassthroughSubject<Bool, Never>()
     private var opening: Task<Void, Never>?
 
     override init() {
@@ -22,8 +26,12 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let item = NSStatusBar.system.statusItem(withLength: 28)
         self.item = item
         guard let button = item.button else { return }
-        monitor = MenuStatusMonitor(model: model, button: button, workspace: NSWorkspace.shared.notificationCenter)
-        Task { await model.restoreOnLaunch() }
+        monitor = MenuStatusMonitor(model: model, button: button, workspace: NSWorkspace.shared.notificationCenter,
+                                    network: connectivity.eraseToAnyPublisher())
+        network.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in self?.connectivity.send(path.status == .satisfied) }
+        }
+        network.start(queue: .main)
         button.target = self
         button.action = #selector(toggle)
 
@@ -86,6 +94,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        network.cancel()
         monitor = nil
         opening?.cancel()
         helper.cancelHelper()

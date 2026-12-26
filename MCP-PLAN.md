@@ -70,14 +70,16 @@ Pierwotny kontrakt HTTP obejmował 14 narzędzi. Fork zachowuje obsługę czató
 - **Połączenie.** [Serwer](crates/teams-mcp/src/http.rs) nasłuchuje na `127.0.0.1`. Domyślny port to 40615, a dla Nightly 40616. Klient używa `/mcp` i nagłówka `Authorization: Bearer <token>`. Serwer sprawdza Host i podany Origin, wymaga jednego poprawnego nagłówka autoryzacji i ogranicza żądania do 24 MiB. Tylko `GET /healthz` zwraca statyczne `ok` bez tokenu.
 - **Migracja.** Klienci HTTP zachowują adres i token. W pozostałych klientach trzeba wyłączyć dawne polecenie i [ustawić URL oraz nagłówek](README.md#streamable-http). Aplikacja zachowuje profil, uprawnienia i dziennik operacji.
 - **[Uruchamianie](docs/decisions/0083-server-startup.md).** Domyślnie serwer jest wyłączony, również po aktualizacji bez zapisanej decyzji. Po udanym starcie aplikacja ponawia go przy kolejnym otwarciu po weryfikacji konta i organizacji. **Cancel Start** odwołuje oczekujący start. Błąd wymaga **Retry**. Port można zmienić w **Client Setup** po zatrzymaniu serwera. Zmiana zapisuje się po udanym starcie.
-- **Zakończenie.** **Stop Server** rozłącza klientów i wyłącza kolejne uruchomienia, zachowując logowanie. **Quit** zamyka też przeglądarkę i zachowuje wybór na kolejny start. Zamknięcie serwera, zmiana tokenu i utrata weryfikacji unieważniają niewysłane propozycje.
+- **Zakończenie.** **Stop Server** rozłącza klientów i wyłącza kolejne uruchomienia, [zachowując sesję Teams](docs/decisions/0085-menu-teams-session.md). Menu może dokończyć logowanie oraz rozpoczętą kontrolę tożsamości w tej samej sesji. Odrzuca dane anulowanego odczytu i usypia bezczynną kartę, gdy jest to bezpieczne. **Quit** zamyka też przeglądarkę i zachowuje wybór na kolejny start. Zamknięcie serwera, zmiana tokenu i utrata weryfikacji unieważniają niewysłane propozycje.
 
 ### Co uruchamia komunikację z Microsoftem
 
 | Wyzwalacz | Działanie serwera |
 |---|---|
 | Uzgodnienie protokołu, `tools/list`, `session_status` | Odczytać lokalną konfigurację. Nie otwierać przeglądarki, nie sprawdzać sesji zdalnie i nie uruchamiać synchronizacji. |
-| Uruchomienie aplikacji z aktywnym wznawianiem serwera, **Check Session**, **Sign In…** lub pierwsza dozwolona operacja wymagająca sieci | Otworzyć własny profil, potwierdzić konto i organizację. Przy braku sesji narzędzie zwraca `login_required`. Widoczne okno otwiera wyłącznie polecenie właściciela. |
+| Uruchomienie aplikacji | Raz spróbować wznowić zapisane logowanie, także przy zamkniętym panelu i wyłączonym automatycznym starcie serwera. |
+| Powrót sieci | Po przekroczeniu czasu lub awarii usługi ponowić próbę raz. Poczekać na trwającą weryfikację i pominąć próbę po sukcesie lub kolejnej utracie sieci. Problem lokalnej przeglądarki wymaga interwencji właściciela. |
+| **Retry** pod **Microsoft Teams**, **Sign In…** lub pierwsza dozwolona operacja wymagająca sieci | Otworzyć własny profil, potwierdzić konto i organizację. Przy braku sesji narzędzie zwraca `login_required`. Widoczne okno otwiera wyłącznie polecenie właściciela. |
 | Odczyt lub wyszukiwanie | Wysłać żądania HTTPS konieczne do rozpoznania celu i pobrania żądanej strony. Jawny tryb wyszukiwania `cache` korzysta wyłącznie z danych bieżącej sesji. Współdzielić trwające odczyty tego samego zakresu. Przy kolejnych wywołaniach wznawiać sesję tylko w razie potrzeby. |
 | Zapis | Po sprawdzeniu zakresu i zgody zweryfikować cel, wykonać operację i odczytać jej wynik. Nie wysyłać zaległych operacji przy starcie. |
 | `wait_for_event` | Tylko na wyraźne żądanie uruchomić ograniczony czasowo nasłuch zmian. Zwykły odczyt Aktywności działa niezależnie od niego. |
@@ -111,7 +113,7 @@ Samo otwarcie przeglądarki nie przesądza o tym, jak Entra zaklasyfikuje klient
 1. **Izolacja.** Przed otwarciem zasobów założyć blokadę sesji. Użyć prywatnego katalogu forka, np. `RustyTeamsMcp`, oddzielnego od [domyślnego katalogu Rusty Teams](crates/store/src/store.rs). Nigdy nie importować sesji z codziennej przeglądarki ani baz desktopu. Kanał sterowania przeglądarką ograniczyć do lokalnego hosta i sprawdzać własność procesu. W razie wątpliwości przerwać połączenie.
 2. **Obsługa właściciela.** Menu może utrzymać zweryfikowaną sesję bez aktywnego transportu MCP. Z procesem posiadającym blokadę profilu komunikuje się przez [prywatne gniazdo uniksowe](crates/teams-mcp/src/control.rs). Obie strony sprawdzają, czy procesy należą do tego samego użytkownika macOS. Ten kanał istnieje wyłącznie podczas pracy procesu. Nie obsługuje narzędzi MCP ani odczytu rozmów. Jedna próba logowania naraz. Anulowanie lub przekroczenie limitu czasu nie blokuje protokołu.
 3. **Weryfikacja.** Po [sprawdzeniu gotowości karty](crates/browser/src/sign_in_ready.rs) serwer tworzy `Session::with_transport`, potwierdza użytkownika zdalnym [`Graph::me()`](crates/graph/src/client.rs) i ustala jedną macierzystą organizację z [listy organizacji](crates/chatsvc/src/tenants.rs). Przy pierwszym logowaniu przypisuje do profilu parę identyfikatorów użytkownika i organizacji. Sprawdza ją przed pobraniem i po pobraniu każdej strony. Niezgodność oznacza `identity_mismatch`, unieważnienie zgód i blokadę do czasu lokalnego wylogowania.
-4. **Wznowienie.** Gdy pierwsze dozwolone żądanie wymaga sieci, wznowić sesję bez widocznego okna w tym samym profilu. Jeśli profil nie przeszedł jeszcze logowania, od razu zwrócić `login_required`. W danej chwili trwa jedna próba. Po utracie sesji inny dozwolony odczyt może wznowić sesję, a oczekujący zapis bez zarejestrowanej operacji otrzymuje `write_not_started`. Odnawiać dostęp do właściwej usługi w trakcie operacji, bez pętli podtrzymującej logowanie. Przy braku sesji podać instrukcję logowania. Nie pytać w MCP o hasło, kod MFA, cookie ani token.
+4. **Wznowienie.** Przy starcie menu, po powrocie sieci lub na żądanie zgodnie z [ADR 0086](docs/decisions/0086-menu-silent-resume.md) spróbować wznowić sesję bez widocznego okna w tym samym profilu. Jeśli profil nie przeszedł jeszcze logowania, od razu zwrócić `login_required`. W danej chwili trwa jedna próba. Po utracie sesji inny dozwolony odczyt może wznowić sesję, a oczekujący zapis bez zarejestrowanej operacji otrzymuje `write_not_started`. Odnawiać dostęp do właściwej usługi w trakcie operacji, bez pętli podtrzymującej logowanie. Przy braku sesji podać instrukcję logowania. Nie pytać w MCP o hasło, kod MFA, cookie ani token.
 5. **Bezczynność.** Przy braku odczytu, zapisu lub nasłuchu użyć [usypiania karty](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/app/src/linux_park.rs) tam, gdzie jest bezpieczne. Uwzględnić wyjątki dla proxy, organizacji gościnnych i Firefoksa z [ADR 0042](docs/decisions/0042-macos-parks-the-idle-teams-tab.md). Proces przeglądarki może pozostać w tle do zamknięcia aplikacji. Nie zamykać go podczas trwającego zapisu.
 6. **Wylogowanie.** Po potwierdzeniu przez właściciela odciąć dostęp, odwołać zgody, zamknąć strumienie, zatrzymać własną przeglądarkę i usunąć dane lokalnej sesji. Przy błędzie zachować znacznik niedokończonego wylogowania według [ADR 0029](docs/decisions/0029-sign-out-removes-the-account-on-restart.md). Wylogowanie lokalne nie gwarantuje wylogowania z innych aplikacji Microsoft.
 
@@ -119,7 +121,7 @@ Samo otwarcie przeglądarki nie przesądza o tym, jak Entra zaklasyfikuje klient
 
 Rusty Teams [ustawia 90 dni ważności](crates/session/src/msal_key.rs) dla sesyjnego pliku cookie zawierającego klucz pamięci podręcznej MSAL. Robi to również przy [zamykaniu przeglądarki](https://github.com/danieldaeschle/rusty-teams/blob/7210e57d4a73c4ba59b8cefe916f139445c51531/crates/browser/src/browser.rs). Ta wartość dotyczy lokalnego klucza i nie określa czasu dostępu do Microsoftu. **W forku pozostawić decyzję o trwałości sesji przeglądarce i Microsoftowi.** Wyłączyć modyfikację trwałości cookie zarówno w zadaniu okresowym, jak i przy zamykaniu przeglądarki. Uwzględnić [domyślne zachowanie MSAL.js](https://learn.microsoft.com/en-us/entra/msal/javascript/browser/caching) i wybór użytkownika podczas logowania.
 
-Jeśli wymagane jest logowanie przy każdym uruchomieniu, użytkownik wybiera **Sign In…** w menu przed połączeniem klientów. Aplikacja otwiera okno i utrzymuje tę samą instancję przeglądarki. [Osobny transport Chromium](crates/browser/src/isolated.rs) minimalizuje okno bez restartu. W miarę możliwości usypia kartę pomiędzy wywołaniami. Pomija usypianie przy wykryciu proxy MCAS. Zasady trwałości sesji pozostają po stronie Microsoftu i przeglądarki.
+Jeśli wymagane jest logowanie przy każdym uruchomieniu, użytkownik wybiera **Sign In…** w menu przed połączeniem klientów. Zamknięcie okna w trakcie MFA pozostawia bieżącą sesję w stanie `login_required`. Po udanym logowaniu aplikacja utrzymuje tę samą instancję przeglądarki. [Osobny transport Chromium](crates/browser/src/isolated.rs) minimalizuje okno bez restartu. W miarę możliwości usypia kartę pomiędzy wywołaniami. Pomija usypianie przy wykryciu proxy MCAS. Zasady trwałości sesji pozostają po stronie Microsoftu i przeglądarki.
 
 Domyślną przeglądarką jest Chrome. Właściciel może wybrać Chromium, Edge lub Brave przy tworzeniu profilu. Serwer [szuka wybranej aplikacji](crates/browser/src/discovery.rs) najpierw w `/Applications`, potem w `~/Applications`. Profil zachowuje ten wybór.
 
@@ -337,8 +339,8 @@ ani powiadomienia systemowe.
 Podpowiedź i etykieta VoiceOver podają po angielsku nazwę instalacji, stan
 gotowości i dokładną liczbę propozycji, bez treści i danych odbiorców.
 Panel pokazuje tę samą liczbę przy **Write Approvals**, gdy opcja jest dostępna.
-Gdy trzeba ponownie zweryfikować sesję, podpowiedź wskazuje **Check Session**
-(np. „Teams MCP — Not ready, 1 pending request. Choose Check Session.”).
+Po błędzie połączenia podpowiedź wskazuje **Retry**. Gdy Microsoft wymaga
+logowania, podpowiedź kieruje właściciela do logowania w Teams.
 Przy błędzie odczytu zamiast liczby pojawia się „Teams MCP — Local status unavailable”.
 
 #### Odświeżanie statusu
@@ -369,8 +371,24 @@ utraci dostęp do sesji, usuwa podgląd i dowód zatwierdzenia. Po odzyskaniu
 dostępu właściciel nadal może zobaczyć wynik decyzji w otwartym panelu.
 Zamknięcie panelu zmienia częstotliwość odczytów, a zakończenie aplikacji je zatrzymuje.
 Odczyt nie uruchamia serwera ani przeglądarki, nie łączy się z Microsoftem
-i nie pobiera podglądu. Po restarcie gotowość może potwierdzić **Check Session**
-lub dozwolone żądanie do Teams.
+i nie pobiera podglądu.
+
+#### Wznawianie sesji Teams
+
+Przy uruchomieniu aplikacja korzysta z już zweryfikowanej sesji albo raz
+próbuje wznowić zapisane logowanie w odizolowanym profilu. Panel może
+pozostać zamknięty. Po weryfikacji serwer uruchamia się tylko wtedy,
+gdy właściciel włączył tę opcję i nie anulował startu.
+
+Podczas próby panel pokazuje **Connecting…**. Po sukcesie pokazuje **Signed in**,
+również gdy po weryfikacji zawiedzie pojedyncza funkcja Teams.
+**Sign-in required** oznacza, że trzeba wybrać **Sign In…** i dokończyć
+logowanie w przeglądarce. Przy błędzie weryfikacji, np. awarii usługi,
+panel pokazuje **Couldn't connect** i przycisk **Retry**. Aplikacja próbuje
+ponownie po powrocie sieci. Jeśli sieć działa bez przerwy, sesję może
+wznowić także kolejne dozwolone żądanie do Teams lub restart aplikacji.
+Serwer HTTP pozostaje dostępny podczas ponownego logowania. Dostęp do
+danych Teams wraca po weryfikacji. Wygasłe zgody pozostają nieważne.
 
 #### Kryteria odbioru ikony
 

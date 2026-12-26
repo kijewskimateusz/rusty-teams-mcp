@@ -15,11 +15,13 @@ access limits and the behavior of each tool.
 - The [macOS menu](crates/teams-mcp/README.md#menu-bar) handles sign-in,
   verification, client setup, permissions, approvals and local removal.
   The app [remembers whether to start the server](docs/decisions/0083-server-startup.md)
-  after verifying Teams on each launch. Stopping preserves the profile.
+  after verification. It [resumes the saved sign-in](docs/decisions/0086-menu-silent-resume.md)
+  even with automatic startup off and [keeps Teams open](docs/decisions/0085-menu-teams-session.md)
+  when the owner stops the server.
 - The [menu bar icon](docs/decisions/0076-menu-bar-readiness.md) shows
   filled bubbles when the server is running with a verified Teams session.
   A dot flags [pending reviews](MCP-PLAN.md#gotowość-i-zatwierdzenia-na-pasku-menu)
-  even when the owner needs to check the session again. A crescent
+  even when the owner needs to reconnect or sign in again. A crescent
   identifies Nightly.
 - Chats, channel threads, Activity, message links and local, server and hybrid
   search are available. A client can request a temporary event listener.
