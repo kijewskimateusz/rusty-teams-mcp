@@ -633,10 +633,25 @@ warning stays visible even offline until you dismiss it or quit. Have your
 assistant check the original operation ID. A change in the count alone
 cannot confirm the decision.
 
-Chat messages, channel posts and replies must start sending within
-**five minutes of creation**. Approval queues the message without extending
-this deadline. Other writes have up to ten minutes or an earlier scheduled
-deadline.
+You have **five minutes from creation** to approve or reject any write.
+The menu and `review_before` show the same deadline. The server must
+record your decision before that instant. Approval gives the server
+**30 seconds** to start the write, including the final checks. For an
+automatic write, those 30 seconds start at creation. Once a write starts,
+it can finish its authorized steps after either deadline.
+
+Turning off **Skip individual approvals** returns unexpired automatic
+writes still in the queue to review. The original five minutes still
+apply. Turning the option back on leaves pending proposals in review.
+Neither change affects an individual approval or a write already underway.
+
+Scheduled changes must also beat the earlier of the original and proposed
+delivery times, where applicable. A valid request that becomes overdue
+during preparation gets an operation ID and expires without a prompt.
+For an `expired` result, `error` distinguishes a missed decision
+(`review_expired`), a missed start (`dispatch_expired`) and a draft
+that became due (`schedule_expired`). The last case doesn't tell you
+whether Teams delivered the original draft.
 
 For an ordinary send, check the selected chat or channel, reply target,
 message, mentions and images. A new group or channel member may see it.
@@ -665,16 +680,15 @@ returns `request_timeout` with a `reason` and no operation data.
 
 | `reason` | Next step |
 |---|---|
-| `wait_timeout` for `write_message`, `post_to_channel` or `reply_to_message` | Check the same ID again. The current call ran out of time. |
-| `wait_timeout` for any other write | Stop automatic checks on the first timeout. Report the outcome as unconfirmed and keep the ID for a later lookup without `wait_seconds`. |
-| `confirmation_timeout` | Stop waiting and explain that delivery is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
+| `wait_timeout` | The current call ran out of time. Check the same ID again for any write. |
+| `confirmation_timeout` | Stop automatic checks and explain that the outcome is unconfirmed. Keep the ID for a later lookup without `wait_seconds`. |
 
-Only the three message tools above have a shared confirmation deadline.
-Once sending starts, all clients share **five minutes** to confirm the
-outcome. Automatic waiting for these messages ends within ten minutes of
-creation, even if the server cannot verify a rejection or expiry. For
-other writes, the review deadline alone cannot bound the time needed to
-verify the outcome. A timeout or cancelled wait leaves the write alone.
+All clients share **60 seconds** to confirm the outcome from the start
+of execution, or from rejection or expiry if the write never starts.
+The initial automatic write call uses the same deadline. If it times
+out at that point, it includes the `operation_id` with
+`confirmation_timeout`. Further timed checks return the same timeout.
+A timeout or cancelled wait leaves the write alone.
 Never resend automatically. Continue tasks that depend on the write
 only after `succeeded`.
 

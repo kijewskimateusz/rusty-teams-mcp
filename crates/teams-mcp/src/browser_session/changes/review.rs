@@ -498,6 +498,7 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
         }))))
         .await
         .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
     let third = manager
         .submit(write("third", "Same message"))
         .await
@@ -505,7 +506,16 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
     let selected = first["operation_id"].as_str().unwrap();
     let stale = manager.preview(selected).unwrap().unwrap();
     let rows = manager.review_queue().unwrap();
-    assert_eq!(first["created_at"], third["created_at"]);
+    assert_eq!(first["created_at"], reaction["created_at"]);
+    for (row, item) in rows.iter().zip([&first, &reaction]) {
+        assert_eq!(row["expires"], first["review_before"]);
+        assert_eq!(item["review_before"], row["expires"]);
+        let id = item["operation_id"].as_str().unwrap();
+        assert_eq!(
+            manager.preview(id).unwrap().unwrap()["expires"],
+            row["expires"]
+        );
+    }
     assert_eq!(rows[0]["operation_id"], first["operation_id"]);
     assert_eq!(rows[1]["operation_id"], reaction["operation_id"]);
     assert_eq!(rows[2]["operation_id"], third["operation_id"]);
@@ -513,13 +523,21 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
     assert_eq!(rows[1]["kind"], "group");
     assert_eq!(rows[1]["tool"], "add_reaction");
     assert!(rows[1]["context"].as_str().unwrap().contains("👍"));
-    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::time::advance(Duration::from_secs(299)).await;
     assert!(manager.preview(selected).unwrap().is_none());
     let OwnerCommand::RecordDecision(input) = decision(&stale, true) else {
         unreachable!()
     };
     assert_eq!(manager.acknowledge(&input), Err(Failure::ReviewExpired));
-    assert_eq!(manager.review_queue().unwrap(), vec![rows[1].clone()]);
+    assert_eq!(manager.review_queue().unwrap(), vec![rows[2].clone()]);
+    for item in [first, reaction] {
+        let expired = manager
+            .operation(item["operation_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "review_expired");
+    }
     assert!(fake.sent().is_empty());
 }
 

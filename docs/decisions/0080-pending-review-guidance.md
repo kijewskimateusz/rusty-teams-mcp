@@ -1,10 +1,15 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-25
-superseded-by:
+superseded-by: 0087-write-deadlines.md
 ---
 
 # ADR 0080 — Tell assistants where to review any pending Teams change
+
+[ADR 0087](0087-write-deadlines.md) replaces the instruction to stop
+after the first `wait_timeout` for other writes. All writes share the
+same rules for timed checks. The review location, deadline and one-time
+prompt still apply to every pending proposal.
 
 ## Context
 

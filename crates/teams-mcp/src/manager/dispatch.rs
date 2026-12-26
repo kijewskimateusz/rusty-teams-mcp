@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
-use super::journal::{Proposal, Record, State};
+use super::journal::{Deadline, Proposal, Record, State};
 use super::{Generation, Local, Manager, SessionLoss, Stage};
 use crate::error::{CallError, CallReason, CallResult, Failure, Result};
 use crate::operations::{Intent, Scope, hash};
@@ -125,7 +125,7 @@ impl Manager {
             serde_json::json!({"state": record.state, "operation_id":record.operation_id});
         if record.state == State::Queued {
             let manager = self.clone();
-            tokio::spawn(async move { manager.execute_job(record, loss).await });
+            tokio::spawn(async move { manager.execute_job(record, loss, false).await });
         }
         Ok(acknowledgement)
     }
@@ -168,6 +168,7 @@ impl Manager {
         loss: SessionLoss,
         access: super::permissions::RequestAccess,
     ) -> CallResult<Value> {
+        let requested_at = self.local.lock().unwrap().queue.now();
         let action = Arc::new(action);
         let serialized =
             serde_json::to_vec(action.as_ref()).map_err(|_| Failure::InvalidRequest)?;
@@ -209,14 +210,14 @@ impl Manager {
                         .queue
                         .previous(&access.lock().unwrap(), action.key(), &digest)?
                 {
-                    return Ok((old, false));
+                    return Ok((old, None));
                 }
                 check_submission(&local)?;
             }
             let session = active.session.as_ref().ok_or(Failure::BrowserClosed)?;
             let reader = Reader::new(session, &account, &settings);
             let prepared = generation
-                .client_data(reader.inspect(&action))
+                .client_data(reader.inspect(&action, requested_at))
                 .await
                 .ok_or(Failure::RequestCancelled)??;
             let review_names = if automatic {
@@ -252,7 +253,12 @@ impl Manager {
                 bytes + size,
                 draft,
             )?;
-            Ok((item, true))
+            let deadlines = local
+                .queue
+                .pending
+                .get(&item.operation_id)
+                .map(|job| job.timer.subscribe());
+            Ok((item, deadlines))
         };
         let result = timeout(READ_LIMIT, reserve)
             .await
@@ -260,15 +266,18 @@ impl Manager {
         // Hand off a new job before yielding the tab or awaiting another RPC.
         // A retry can observe a queued job but can never start a second worker.
         let mut queued = None;
-        let result = result.map(|(item, fresh)| {
+        let result = result.map(|(item, deadlines)| {
             let view = item.view();
-            if fresh {
-                self.expire_later(item.clone());
+            if let Some(deadlines) = deadlines {
+                self.expire_later(deadlines.clone());
                 if item.state == State::Queued {
                     let manager = self.clone();
-                    queued = Some(tokio::spawn(async move {
-                        manager.execute_job(item, loss).await
-                    }));
+                    let loss = loss.clone();
+                    queued = Some((
+                        item.operation_id.clone(),
+                        deadlines,
+                        tokio::spawn(async move { manager.execute_job(item, loss, true).await }),
+                    ));
                 }
             }
             view
@@ -289,7 +298,33 @@ impl Manager {
         }
         drop(active);
         match queued {
-            Some(task) => task.await.map_err(|_| Failure::OperationUnavailable)?,
+            Some((id, deadlines, task)) => {
+                let response = async {
+                    let result = task.await.map_err(|_| Failure::OperationUnavailable)?;
+                    if matches!(&result, Err(error) if !error.session_lost && error.code == Failure::ReviewExpired)
+                    {
+                        scope.authorize(&access.lock().unwrap())?;
+                        return self.call_operation(&id, None).await;
+                    }
+                    result
+                };
+                // Dropping the handle detaches the write. Only the client stops waiting.
+                tokio::select! {
+                    biased;
+                    _ = self.confirmation_cutoff(deadlines) => {
+                        let local = self.local.lock().unwrap();
+                        if let Some(&error) = loss.get() {
+                            return Err(CallError::lost(error));
+                        }
+                        local.check(&generation)?;
+                        local.check_scope(&scope, &access.lock().unwrap())?;
+                        let mut error = super::operation_wait::timed_out(CallReason::ConfirmationTimeout);
+                        error.operation_id = Some(id.clone());
+                        Err(error)
+                    }
+                    result = response => result,
+                }
+            }
             None => {
                 scope.authorize(&access.lock().unwrap())?;
                 Ok(result)
@@ -297,21 +332,45 @@ impl Manager {
         }
     }
 
-    fn expire_later(self: &Arc<Self>, item: Record) {
-        // Expire the body even if the owner never opens review.
+    async fn confirmation_cutoff(&self, mut deadlines: tokio::sync::watch::Receiver<Deadline>) {
+        loop {
+            let phase = *deadlines.borrow_and_update();
+            if let Deadline::Confirmation(end) = phase {
+                let now = self.local.lock().unwrap().queue.now();
+                if end > now {
+                    tokio::time::sleep((end - now).to_std().unwrap_or_default()).await;
+                }
+                return;
+            }
+            if deadlines.changed().await.is_err() {
+                // A session or access change dropped the job. Let its worker report the error.
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    fn expire_later(self: &Arc<Self>, mut deadlines: tokio::sync::watch::Receiver<Deadline>) {
         let manager = Arc::downgrade(self);
-        let wait = (item.deadline - self.local.lock().unwrap().queue.now())
-            .to_std()
-            .unwrap_or_default();
-        let deadline = tokio::time::Instant::now() + wait;
         tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            if let Some(manager) = manager.upgrade() {
-                let mut local = manager.local.lock().unwrap();
-                if local.queue.pending.contains_key(&item.operation_id) {
-                    let _ = local
-                        .queue
-                        .finish_pending(&item.operation_id, State::Expired, None);
+            loop {
+                // A decision or policy change can move the deadline in either direction.
+                let wait = {
+                    let Some(manager) = manager.upgrade() else {
+                        return;
+                    };
+                    let mut local = manager.local.lock().unwrap();
+                    let Deadline::Pending(deadline) = *deadlines.borrow_and_update() else {
+                        return;
+                    };
+                    if deadline <= local.queue.now() {
+                        let _ = local.queue.expire();
+                        return;
+                    }
+                    (deadline - local.queue.now()).to_std().unwrap_or_default()
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {},
+                    changed = deadlines.changed() => if changed.is_err() { return },
                 }
             }
         });
@@ -324,12 +383,17 @@ impl Manager {
             return Ok(item.view());
         }
         let manager = self.clone();
-        tokio::spawn(async move { manager.execute_job(item, loss).await })
+        tokio::spawn(async move { manager.execute_job(item, loss, false).await })
             .await
             .map_err(|_| Failure::OperationUnavailable)?
     }
 
-    async fn execute_job(&self, mut item: Record, loss: SessionLoss) -> CallResult<Value> {
+    async fn execute_job(
+        &self,
+        mut item: Record,
+        loss: SessionLoss,
+        automatic: bool,
+    ) -> CallResult<Value> {
         let mut active = self.active.lock().await;
         if loss.get().is_some() {
             return Err(CallError::lost(Failure::ReviewExpired));
@@ -339,7 +403,7 @@ impl Manager {
             let Some(job) = local.queue.pending.get(&item.operation_id) else {
                 return Err(Failure::ReviewExpired.into());
             };
-            if job.record.state != State::Queued {
+            if !job.queued_for(automatic) {
                 return Ok(job.record.view());
             }
             if let Err(err) = local.check_scope(&item.scope, &local.settings) {
@@ -365,7 +429,7 @@ impl Manager {
             // Stop expires this queued approval. Keep the identity check that
             // was already in flight, then skip any further inspection.
             let prepared = generation
-                .client_data(reader.inspect(&action))
+                .client_data(reader.inspect(&action, item.created_at))
                 .await
                 .ok_or(Failure::ReviewExpired)??;
             let account = stage.verify(&settings, session).await?;
@@ -380,7 +444,7 @@ impl Manager {
                 .queue
                 .pending
                 .get(&item.operation_id)
-                .is_some_and(|job| job.record.state == State::Queued)
+                .is_some_and(|job| job.queued_for(automatic))
             {
                 return Err(Failure::ReviewExpired);
             }
@@ -396,11 +460,32 @@ impl Manager {
             .unwrap_or(Err(Failure::RequestTimeout));
         let (account, prepared, dispatch) = match result {
             Ok(data) => data,
-            Err(error) => {
+            Err(mut error) => {
                 if !stage.loses_session(error) {
                     let mut local = self.local.lock().unwrap();
+                    // A late inspection may fail after the queue has already expired the job.
+                    // Return that operation through the normal verified lookup.
+                    if matches!(
+                        error,
+                        Failure::NotFound | Failure::TargetChanged | Failure::VersionConflict
+                    ) && local.queue.now() >= item.deadline
+                    {
+                        local.queue.expire()?;
+                        if local
+                            .queue
+                            .get(&local.settings, &item.operation_id)
+                            .is_ok_and(|record| {
+                                matches!(
+                                    record.error,
+                                    Some(Failure::DispatchExpired | Failure::ScheduleExpired)
+                                )
+                            })
+                        {
+                            error = Failure::ReviewExpired;
+                        }
+                    }
                     if let Some(job) = local.queue.pending.get(&item.operation_id) {
-                        if job.record.state == State::PendingReview {
+                        if !job.queued_for(automatic) {
                             return Ok(job.record.view());
                         }
                         let state = if matches!(
@@ -442,7 +527,7 @@ impl Manager {
                 item.state = match error {
                     // File uploads can require another account check after the upload.
                     _ if stage == Stage::Verification => State::Unknown,
-                    Failure::ReviewExpired => State::Expired,
+                    Failure::ReviewExpired | Failure::ScheduleExpired => State::Expired,
                     Failure::AccessDenied
                     | Failure::InvalidRequest
                     | Failure::RateLimited

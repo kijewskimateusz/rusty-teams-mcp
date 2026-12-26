@@ -44,8 +44,10 @@ same terms apply in the macOS menu and the MCP tools.
 - **Pending review** (`pending_review`) — The state of an **operation** awaiting the **owner**'s decision before it can proceed. Closing the preview or ending the requesting client's **MCP session** leaves the **proposal** and its **review deadline** unchanged.
 - **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
-- **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.
-- **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.
+- **Queued** (`queued`) — An **operation** awaiting execution after **approval** or under the **global review exception**. It can still expire before it starts.
+- **Review deadline** — The time before which the **owner** must approve or decline a **proposal**. A proposal still awaiting a decision at that time expires.
+- **Dispatch deadline** — The time before which a **queued** operation must start. A timely **approval** can allow a start after the **review deadline**.
+- **Confirmation deadline** — The time when the assistant stops actively waiting for a verified outcome of an **operation**. The operation can continue and the assistant can check its outcome later using the same operation ID.
 - **Global review exception** — The verified owner's confirmed choice to skip individual approvals across clients for all current and future permitted writes. This choice grants no access.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets and outcomes used to recognize retries across restarts. It excludes message bodies, attachments and credentials.

@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-fn timed_out(reason: CallReason) -> CallError {
+pub(super) fn timed_out(reason: CallReason) -> CallError {
     CallError {
         code: Failure::RequestTimeout,
         session_lost: false,
         reason: Some(reason),
+        operation_id: None,
     }
 }
 
@@ -41,14 +42,14 @@ impl Manager {
             )
         };
         let reviewing = matches!(initial.state, State::PendingReview | State::Queued);
-        let phase_end = if reviewing {
-            Some(initial.deadline)
+        let deadline = if reviewing {
+            initial.deadline
         } else {
             initial.automatic_wait_deadline()
-        }
-        .map(|deadline| Instant::now() + (deadline - now).to_std().unwrap_or_default());
-        let end = phase_end.map_or(call_end, |deadline| deadline.min(call_end));
-        let timeout_reason = if !reviewing && phase_end == Some(end) {
+        };
+        let phase_end = Instant::now() + (deadline - now).to_std().unwrap_or_default();
+        let end = phase_end.min(call_end);
+        let timeout_reason = if !reviewing && phase_end == end {
             CallReason::ConfirmationTimeout
         } else {
             CallReason::WaitTimeout
@@ -80,7 +81,7 @@ impl Manager {
                     }
                     continue;
                 }
-                if verified && phase_end != Some(end) {
+                if verified && phase_end != end {
                     return Ok(item.view());
                 }
             }

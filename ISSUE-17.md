@@ -5,6 +5,10 @@ Related records cover [delivery checks](docs/decisions/0048-mcp-reviewed-writes.
 [sending policy](docs/decisions/0074-message-sending-policy.md) and
 [waiting for the outcome](docs/decisions/0075-wait-for-operation.md).
 
+[#38](ISSUE-38.md) and [ADR 0087](docs/decisions/0087-write-deadlines.md)
+replace the timing examples below. The per-call limit, operation ID and
+verification rules still apply.
+
 ---
 
 ## User need

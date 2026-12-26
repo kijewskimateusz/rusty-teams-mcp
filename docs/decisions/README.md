@@ -95,17 +95,18 @@ from GitHub Actions to a local Mac.
 | [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
 | [0073](0073-local-issue-guidance.md) | Reference format superseded by [0077](0077-commit-and-pr-references.md) — Guide issue linking in the pull request workflow |
 | [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message. [0080](0080-pending-review-guidance.md) extends review guidance to all writes. Sending policy stays specific to messages. |
-| [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID. [0080](0080-pending-review-guidance.md) extends review guidance and [0081](0081-message-approval-scope.md) clarifies approval scope. Message deadlines stay the same. |
+| [0075](0075-wait-for-operation.md) | Wait for a message outcome by operation ID. [0080](0080-pending-review-guidance.md) extends review guidance and [0081](0081-message-approval-scope.md) clarifies approval scope. [0087](0087-write-deadlines.md) replaces the deadlines and keeps individual status checks. |
 | [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
 | [0077](0077-commit-and-pr-references.md) | Superseded by [0078](0078-commit-issue-references.md) — Carry issue references from commits into pull requests |
 | [0078](0078-commit-issue-references.md) | Proposed for this fork — Reference GitHub issues in commit messages |
 | [0079](0079-choose-a-proposal.md) | Proposed for this fork — Let the owner choose which Teams change to review |
-| [0080](0080-pending-review-guidance.md) | Proposed for this fork — Tell assistants where to review any pending Teams change |
+| [0080](0080-pending-review-guidance.md) | Tell assistants where to review any pending Teams change. [0087](0087-write-deadlines.md) replaces the retry rule and keeps the review prompt. |
 | [0081](0081-message-approval-scope.md) | Proposed for this fork — Bind message approval to the conversation and authored content |
 | [0082](0082-http-only.md) | Proposed for this fork — Use local Streamable HTTP for every MCP client |
 | [0083](0083-server-startup.md) | Verification extended by [0086](0086-menu-silent-resume.md) — Remember the owner's choice to start the server |
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 | [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
 | [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
+| [0087](0087-write-deadlines.md) | Proposed for this fork — Separate the owner's decision from dispatch and confirmation |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).
