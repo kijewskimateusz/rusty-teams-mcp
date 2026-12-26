@@ -97,7 +97,6 @@ extension Panel {
                 Spacer()
                 Text(picker.actions ? "Conversation actions" : (picker.sending ? "Send to" : "Read") + " " + picker.directory.rawValue).font(.headline)
             }
-            if permissions.original?.skipReview == true { automaticWarning }
             if !picker.actions && permissions.original?.scope(picker.directory, sending: picker.sending) == .all {
                 detail("All still applies. Checking one conversation limits access to it immediately.")
             }
@@ -161,6 +160,9 @@ extension Panel {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: row.title ?? row.id).lineLimit(1).truncationMode(.middle)
                 Text(verbatim: row.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                if picker.sending, !checked, let saved = permissions.original {
+                    automaticWarning(saved.automaticWithSend(in: picker.directory, id: row.id))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

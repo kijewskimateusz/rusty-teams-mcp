@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-16
-superseded-by:
+superseded-by: 0095-review-exceptions.md
 ---
 
 # ADR 0053 — Keep scheduled delivery in Teams and scope channel notifications
@@ -9,6 +9,11 @@ superseded-by:
 [ADR 0094](0094-write-deadlines.md) caps review and dispatch at the earliest
 applicable delivery time and covers expiry during preparation. The address,
 version and delivery checks below still apply. Teams still delivers the draft.
+
+[ADR 0095](0095-review-exceptions.md) replaces the time limit on automatic
+review exceptions with one standing choice for creating, updating and
+cancelling scheduled messages. Draft access, version checks, Teams
+delivery and the separate notification settings remain unchanged.
 
 ## Context
 

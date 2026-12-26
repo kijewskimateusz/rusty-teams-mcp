@@ -239,10 +239,10 @@ impl Manager {
         self.local.lock().unwrap().check(&generation)?;
         let automatic = {
             let settings = access.lock().unwrap();
-            scope
+            let group_exception = scope
                 .authorize(&settings)
                 .map_err(|code| submission_error(code, &scope, &settings))?;
-            action.can_skip_review(&settings)
+            action.can_skip_review(group_exception)
         };
         let mut stage = Stage::Verification;
         let mut reason = None;

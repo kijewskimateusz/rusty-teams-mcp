@@ -15,6 +15,11 @@ and retry matching keep the rules below.
 for both explicit and default review. The approval requirement and retry
 matching rules stay the same.
 
+[ADR 0095](0095-review-exceptions.md) replaces the global switch with
+action groups. An explicit request for approval still overrides the
+group's exception. [ADR 0097](0097-write-policies.md) changes how clients
+read that default and leaves the submission and retry rules intact.
+
 ## Context
 
 The [sending policy](0074-message-sending-policy.md) can change between

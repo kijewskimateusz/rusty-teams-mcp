@@ -1,6 +1,7 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-24
+superseded-by: 0095-review-exceptions.md
 ---
 
 # ADR 0074 — Distinguish sending policy from the outcome of a message
@@ -16,6 +17,14 @@ still describes the default for a new send. A blocked send stays blocked.
 [ADR 0091](0091-review-feedback.md) requires individual approval for a
 revision requested when declining a message. The policy for ordinary
 new messages and the access checks stay the same.
+
+[ADR 0095](0095-review-exceptions.md) supersedes the assumption that one
+policy covers both new messages and replies in a conversation.
+[ADR 0097](0097-write-policies.md) replaces `sending_policy` with
+`write_policies` and adds `unsupported` for inapplicable actions. The
+three outcomes for supported sends, current access checks and distinction
+between a new request and an existing operation still apply. The
+explanation of blocked ordinary sends remains specific to those sends.
 
 ## Context
 

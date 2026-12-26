@@ -505,7 +505,12 @@ async fn interrupted_browser_resume_locks_edits_but_preserves_owner_consent() {
     let manager = fake.manager(&dir);
     fake.0.lock().unwrap().closed = true;
     assert_eq!(manager.read(Read::Me).await, Err(Failure::BrowserClosed));
-    assert!(manager.settings().skip_review);
+    assert!(
+        manager
+            .settings()
+            .review_exceptions
+            .contains(&crate::ReviewGroup::Forward)
+    );
 
     fake.0.lock().unwrap().closed = false;
     let request = forward("after-resume", CHANNEL, CHAT, &["10"], None);
@@ -529,7 +534,12 @@ async fn an_offline_read_discards_pending_writes_before_resume() {
         .answers
         .push_back(("/v1.0/me?".into(), 503, Value::Null));
     assert_eq!(manager.read(Read::Me).await, Err(Failure::Offline));
-    assert!(manager.settings().skip_review);
+    assert!(
+        manager
+            .settings()
+            .review_exceptions
+            .contains(&crate::ReviewGroup::Forward)
+    );
     manager.read(Read::Me).await.unwrap();
     assert_eq!(
         decide(&manager, &ticket, true).await,
@@ -549,7 +559,12 @@ async fn expired_login_after_a_forward_preserves_consent_and_receipt() {
     let action = |key| forward(key, CHANNEL, CHAT, &["10"], None);
     let receipt = manager.submit(action("once")).await.unwrap();
     assert_eq!(receipt["state"], "succeeded");
-    assert!(manager.settings().skip_review);
+    assert!(
+        manager
+            .settings()
+            .review_exceptions
+            .contains(&crate::ReviewGroup::Forward)
+    );
 
     // Both the first identity check and the ordinary session retry require sign-in.
     for _ in 0..2 {
@@ -564,7 +579,12 @@ async fn expired_login_after_a_forward_preserves_consent_and_receipt() {
     })));
     assert_eq!(manager.read(read).await, Err(Failure::LoginRequired));
     assert_eq!(manager.status()["state"], "login_required");
-    assert!(manager.settings().skip_review);
+    assert!(
+        manager
+            .settings()
+            .review_exceptions
+            .contains(&crate::ReviewGroup::Forward)
+    );
     assert_eq!(
         manager.submit(action("once")).await,
         Err(Failure::LoginRequired)
@@ -814,7 +834,7 @@ async fn disjoint_send_and_upload_grants_never_create_a_file() {
             ..Default::default()
         },
     );
-    assert!(!manager.settings().skip_review);
+    assert!(manager.settings().review_exceptions.is_empty());
     assert!(
         manager
             .settings()

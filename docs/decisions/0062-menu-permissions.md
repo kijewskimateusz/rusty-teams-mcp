@@ -1,6 +1,7 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-17
+superseded-by: 0095-review-exceptions.md
 ---
 
 # ADR 0062 — Manage access and direct sending from the menu
@@ -9,6 +10,12 @@ date: 2026-12-17
 for one chat message, channel post or reply even when direct sending is
 enabled. The owner's setting and grants stay unchanged. Read and send
 access are still checked at submission and dispatch.
+
+[ADR 0095](0095-review-exceptions.md) replaces the single send exception
+with separate choices for new chat messages, channel posts and replies.
+It resets choices on loss of the last permitted action in a group and
+leaves unrelated work in place when permissions change.
+The private owner channel, revision checks and grant checks remain in force.
 
 ## Context
 

@@ -357,9 +357,8 @@ impl Queue {
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
             let missed = job.missed_deadline(now);
-            if missed.is_some()
-                || settings.is_none_or(|current| job.record.scope.authorize(current).is_err())
-            {
+            let exception = settings.and_then(|current| job.record.scope.authorize(current).ok());
+            if missed.is_some() || exception.is_none() {
                 job.record.state = State::Expired;
                 job.record.error = missed;
                 let end = now.min(job.record.deadline) + CONFIRMATION;
@@ -368,7 +367,7 @@ impl Queue {
                 changes.push(job.record.clone());
                 return false;
             }
-            if settings.is_some_and(|current| !current.skip_review)
+            if exception == Some(false)
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
@@ -441,8 +440,7 @@ impl Queue {
         draft: Option<DraftProof>,
     ) -> Result<Record> {
         let scope = action.scope();
-        scope.authorize(settings)?;
-        let automatic = action.can_skip_review(settings);
+        let automatic = action.can_skip_review(scope.authorize(settings)?);
         let now = self.now();
         let mut schedule_cutoff = None;
         if let Some(proof) = &draft {
@@ -712,12 +710,24 @@ mod tests {
         let manual = queue
             .decide(&manual.operation_id, &proof, true, None)
             .unwrap();
-        settings.skip_review = true;
+        settings
+            .review_exceptions
+            .insert(crate::policy::ReviewGroup::NewChatMessage);
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
         assert_eq!(auto.state, State::Queued);
         for enabled in [false, true] {
-            settings.skip_review = enabled;
+            // Removing only new messages must restore review even with replies still automatic.
+            settings.review_exceptions.insert(crate::ReviewGroup::Reply);
+            if enabled {
+                settings
+                    .review_exceptions
+                    .insert(crate::ReviewGroup::NewChatMessage);
+            } else {
+                settings
+                    .review_exceptions
+                    .remove(&crate::ReviewGroup::NewChatMessage);
+            }
             queue.restrict(&settings);
             for (record, state) in [
                 (&manual, State::Queued),
@@ -801,7 +811,9 @@ mod tests {
     #[test]
     fn deadline_is_checked_on_use_for_automatic_and_manual_writes() {
         let (_temp, _profile, mut settings, mut queue) = fixture();
-        settings.skip_review = true;
+        settings
+            .review_exceptions
+            .insert(crate::policy::ReviewGroup::NewChatMessage);
         let automatic = reserve(&mut queue, &settings, "auto");
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
@@ -809,7 +821,7 @@ mod tests {
             automatic.created_at + Duration::seconds(30)
         );
         let past = Utc::now() - Duration::seconds(1);
-        settings.skip_review = false;
+        settings.review_exceptions.clear();
         queue
             .pending
             .get_mut(&automatic.operation_id)
