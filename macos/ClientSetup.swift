@@ -61,15 +61,11 @@ final class ClientSetup: ObservableObject {
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
         let attemptedPort = model?.attemptedPort
-        // A timeout or unexpected exit offers Retry even without a previous port attempt.
-        let pendingStart = model?.startup != nil || attemptedPort != nil
         let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
         guard status.canEdit, status.httpSettingsInvalid != true else {
-            // A temporary settings read failure can also follow a successful cancellation.
-            if status.server != .unavailable && status.httpSettingsInvalid != true && !pendingStart {
-                interruptedPortEdit = nil
-            } else if previous.server == .inactive, setupWasAvailable,
-                      portText != Self.portText(for: previous, attemptedPort: attemptedPort) {
+            // Settings and Teams verification can recover in separate status updates.
+            if previous.server == .inactive, setupWasAvailable,
+               portText != Self.portText(for: previous, attemptedPort: attemptedPort) {
                 interruptedPortEdit = portText
             }
             isExpanded = false
