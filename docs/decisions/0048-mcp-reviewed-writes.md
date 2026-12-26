@@ -12,10 +12,6 @@ text may change during review. The address, one-to-one recipient, authored
 content, account, permissions and explicit mentions remain bound to the
 proposal. Other writes retain their existing checks.
 
-[ADR 0087](0087-explicit-message-review.md) includes an explicit request
-for message review in retry matching. Ordinary requests keep their
-existing digests. Only the owner can approve a proposal.
-
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

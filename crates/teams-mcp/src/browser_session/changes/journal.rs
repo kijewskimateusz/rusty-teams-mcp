@@ -82,74 +82,15 @@ async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection 
 }
 
 #[tokio::test]
-async fn restart_expires_explicit_review_and_only_a_new_approval_can_send() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
-    grant(&manager, Some(CHAT), &[Send], true).await;
-    let proposal = |key: &str| {
-        request(
-            "write_message",
-            json!({
-                "conversation_id": CHAT, "text": "Review", "idempotency_key": key, "require_approval": true
-            }),
-        )
-    };
-    let first = proposal("first");
-    let pending = with_server(manager, async |client, _| call(client, &first).await).await;
-    assert_eq!(pending["state"], "pending_review");
-
-    let restored = fake.manager(&dir);
-    restored.call_read(Read::Me).await.unwrap();
-    with_server(restored, async |client, profile| {
-        let expired = call(client, &first).await;
-        assert_eq!(expired["operation_id"], pending["operation_id"]);
-        assert_eq!(expired["state"], "expired");
-        assert_eq!(call(client, &status(&pending)).await, expired);
-        assert!(review(profile, OwnerCommand::Review).await.is_none());
-
-        let again = proposal("again");
-        let next = call(client, &again).await;
-        assert_eq!(next["state"], "pending_review");
-        assert_ne!(next["operation_id"], pending["operation_id"]);
-        let ticket = review(profile, OwnerCommand::Review).await.unwrap();
-        assert_eq!(ticket["operation_id"], next["operation_id"]);
-        assert!(fake.sent().is_empty());
-        fake.service(|s| {
-            s.lose_reply = true;
-            s.hide_delivery = true;
-        });
-        let interrupted = review(profile, approval(&ticket)).await.unwrap();
-        assert_eq!(interrupted["state"], "unknown");
-        assert_eq!(call(client, &status(&next)).await["state"], "unknown");
-        assert_eq!(call(client, &again).await["state"], "unknown");
-        fake.service(|s| s.hide_delivery = false);
-        assert_eq!(call(client, &status(&next)).await["state"], "succeeded");
-        assert_eq!(fake.sent().len(), 1);
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal() {
-    for (retry_first, explicit) in [(false, false), (true, false), (true, true)] {
+    for retry_first in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
         let manager = fake.writable(&dir).await;
-        grant(&manager, Some(CHAT), &[Send], explicit).await;
-        grant(&manager, Some(CHANNEL), &[Send], explicit).await;
+        grant(&manager, Some(CHAT), &[Send], false).await;
+        grant(&manager, Some(CHANNEL), &[Send], false).await;
         let (requests, expired) = with_server(manager, async |client, profile| {
-            let message = |key: &str, text: &str| {
-                let mut req = send(key, text);
-                if explicit {
-                    req.arguments
-                        .as_mut()
-                        .unwrap()
-                        .insert("require_approval".into(), json!(true));
-                }
-                req
-            };
-            let retry = message("original", "proposal");
+            let retry = send("original", "proposal");
             let proposal = call(client, &retry).await;
             assert_eq!(proposal["state"], "pending_review");
             let status = status(&proposal);
@@ -169,7 +110,7 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
                 [status, retry]
             };
             let [first, second] = &requests;
-            for req in [first, second, &message("fresh", "blocked")] {
+            for req in [first, second, &send("fresh", "blocked")] {
                 assert_eq!(
                     call(client, req).await,
                     json!({"code":"journal_unavailable","session_lost":false})
@@ -186,7 +127,7 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             );
             assert_eq!(call(client, second).await, expired);
             assert_eq!(
-                call(client, &message("original", "changed")).await["code"],
+                call(client, &send("original", "changed")).await["code"],
                 "idempotency_conflict"
             );
             assert!(review(profile, OwnerCommand::Review).await.is_none());

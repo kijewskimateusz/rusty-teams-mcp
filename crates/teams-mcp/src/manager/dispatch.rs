@@ -186,8 +186,7 @@ impl Manager {
             let settings = access.lock().unwrap();
             scope
                 .authorize(&settings)
-                .map_err(|code| submission_error(code, &scope, &settings))?;
-            action.can_skip_review(&settings)
+                .map_err(|code| submission_error(code, &scope, &settings))?
         };
         let mut stage = Stage::Verification;
         let mut reason = None;
