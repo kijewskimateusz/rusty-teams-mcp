@@ -47,6 +47,8 @@ access limits and the behavior of each tool.
   writes. Upgrades preserve grants and the owner's global review setting.
   [Legacy profiles](crates/teams-mcp/README.md#upgrading-permissions) without
   that setting require individual review.
+- Users can [require approval for one message](crates/teams-mcp/README.md#require-approval-for-one-message)
+  without changing the default for other messages or clients.
 - Revocation ends dependent work before dispatch. Unrelated requests retain
   their deadlines. Expanding access applies to new requests.
 
