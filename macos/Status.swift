@@ -263,7 +263,10 @@ final class MenuModel: ObservableObject {
         failedAction = nil
         attemptedPort = nil
         startError = nil
-        defer { cancellingStart = false }
+        defer {
+            cancellingStart = false
+            scheduleRetryIfNeeded()
+        }
         do {
             _ = try await request(["menu-stop"], nil)
         } catch {
@@ -283,10 +286,12 @@ final class MenuModel: ObservableObject {
         scheduleRetryIfNeeded()
     }
 
+    private var canRunAction: Bool { busy == nil && !stopping && !cancellingStart }
+
     // Keep one network transition until the menu action or client resume
     // finishes. A local status read alone can never create a retry.
     private func scheduleRetryIfNeeded() {
-        guard case .pending(let transition) = networkRetry, busy == nil, !stopping else { return }
+        guard case .pending(let transition) = networkRetry, canRunAction else { return }
         Task {
             // Both a poll and an earlier recovery can predate this transition.
             // Only a fresh result for the latest return can consume its retry.
@@ -294,8 +299,7 @@ final class MenuModel: ObservableObject {
             // Finishing a client resume can trigger another status read.
             // Check connectivity after the final wait before dispatch.
             while let refreshTask { await refreshTask.value }
-            guard networkRetry == .pending(transition), busy == nil,
-                  !stopping, current.resuming != true else { return }
+            guard networkRetry == .pending(transition), canRunAction, current.resuming != true else { return }
             guard current.state == .offline,
                   current.lastError == "offline" || current.lastError == "request_timeout" else {
                 networkRetry = .idle
@@ -424,7 +428,7 @@ final class MenuModel: ObservableObject {
     }
 
     private func runAction(_ action: Action, port: UInt16? = nil) async {
-        guard busy == nil, !stopping, !cancellingStart else { return }
+        guard canRunAction else { return }
         let previousPort = current.httpPort ?? Installation.port
         var arguments = [action.rawValue]
         switch action {

@@ -2212,7 +2212,44 @@ extension MenuTests {
         precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
     }
 
+    @MainActor static func testNetworkReturnsDuringCancelStart() async {
+        var snapshot = #"{"server":"active","owner_only":true,"state":"unverified","start_on_launch":true,"http_port":41134}"#
+        var stop: CheckedContinuation<Void, Never>?
+        var attempts = 0
+        let model = MenuModel { args, _ in
+            switch args.first {
+            case "menu-status": return Data(snapshot.utf8)
+            case "menu-stop":
+                await withCheckedContinuation { stop = $0 }
+                snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline"}"#
+            case "menu-resume":
+                attempts += 1
+                if attempts == 1 {
+                    snapshot = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline","start_on_launch":true,"http_port":41134}"#
+                    throw CocoaError(.executableLoad)
+                }
+                snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            default: preconditionFailure("Cancelling startup must keep HTTP stopped")
+            }
+            return Data()
+        }
+        await model.restoreOnLaunch()
+        precondition(model.startup == .waiting)
+        let cancel = Task { await model.cancelStart() }
+        await waitFor { stop != nil }
+        model.networkChanged(online: true)
+        // Let local probes finish while saving the startup preference is still blocked.
+        await model.refresh()
+        await model.refresh()
+        precondition(attempts == 1)
+        stop?.resume()
+        await cancel.value
+        await waitFor { model.current.canEdit && model.busy == nil }
+        precondition(attempts == 2 && model.current.server == .inactive && model.startup == nil)
+    }
+
     @MainActor static func testLaunchAndRecovery() async {
+        await testNetworkReturnsDuringCancelStart()
         let saved = #"{"server":"inactive","state":"unverified","http_port":41134,"start_on_launch":true}"#
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
