@@ -103,9 +103,10 @@ from GitHub Actions to a local Mac.
 | [0080](0080-pending-review-guidance.md) | Proposed for this fork — Tell assistants where to review any pending Teams change |
 | [0081](0081-message-approval-scope.md) | Proposed for this fork — Bind message approval to the conversation and authored content |
 | [0082](0082-http-only.md) | Proposed for this fork — Use local Streamable HTTP for every MCP client |
-| [0083](0083-server-startup.md) | Verification extended by [0086](0086-menu-silent-resume.md) — Remember the owner's choice to start the server |
+| [0083](0083-server-startup.md) | Remember the owner's choice to start the server — [0086](0086-menu-silent-resume.md) extends verification. [0090](0090-cancel-start-port.md) restores the saved port on cancellation and keeps the startup preference rules. |
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 | [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
 | [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
+| [0090](0090-cancel-start-port.md) | Proposed for this fork — Restore the saved port when the owner cancels startup |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

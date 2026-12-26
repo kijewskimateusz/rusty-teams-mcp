@@ -21,6 +21,8 @@ same terms apply in the macOS menu and the MCP tools.
 - **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
 - **Server startup preference** — The **owner**'s saved choice to start the server after Teams verification on each app launch or to leave it stopped. The preference can be on while the server is still waiting for a **verified session**.
 - **HTTP settings** — The local port, client token and **server startup preference** for one installation. The **owner** can reset them while keeping the **Teams session**, **grants** and **operation journal**.
+- **Saved port** — The local port in an installation's **HTTP settings**. It can differ from the **attempted port** and from the number the **owner** is editing.
+- **Attempted port** — The port the server most recently tried to listen on. A failed start leaves the **saved port** unchanged.
 - **Readiness** — Teams MCP is ready when the MCP server is running and the **Teams session** is verified. The **owner** can have a **verified session** while the server is stopped.
 
 ### Conversations and activity

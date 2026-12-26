@@ -7,6 +7,9 @@ date: 2026-12-25
 
 [ADR 0086](0086-menu-silent-resume.md) extends silent verification to
 launches with server startup off. The saved choice still governs HTTP.
+[ADR 0090](0090-cancel-start-port.md) extends **Cancel Start** to restore
+the saved port in the open panel. The rules for retrying a start and
+saving the startup preference still apply.
 
 ## Context
 
