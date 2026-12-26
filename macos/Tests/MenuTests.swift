@@ -1782,9 +1782,8 @@ extension MenuTests {
         }
     }
 
-    @MainActor static func testReopenDuringStart(verified: String, unreadableAfterSave: Bool) async {
+    @MainActor static func testReopenDuringStart(verified: String, interruptions: [String]) async {
         let stopped = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
-        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
         var pending: CheckedContinuation<Void, Never>?
         var saving: CheckedContinuation<Void, Never>?
         var ports: [String] = []
@@ -1793,7 +1792,7 @@ extension MenuTests {
             if arguments == ["menu-status"] { return Data(state.utf8) }
             if arguments == ["menu-stop"] {
                 await withCheckedContinuation { saving = $0 }
-                state = unreadableAfterSave ? unreadable : stopped
+                state = interruptions.first ?? stopped
                 return Data()
             }
             precondition(arguments.first == "menu-http")
@@ -1836,10 +1835,11 @@ extension MenuTests {
         saving?.resume()
         await cancel.value
         open.sync(from: beforeSave, to: model.current, model: model)
-        if unreadableAfterSave {
-            precondition(open.url == nil)
+        for next in (interruptions + [stopped]).dropFirst() {
+            precondition(!open.isExpanded)
+            if model.current.httpSettingsInvalid == true { precondition(open.url == nil) }
             let interrupted = model.current
-            state = stopped
+            state = next
             await model.refresh()
             open.sync(from: interrupted, to: model.current, model: model)
         }
@@ -2390,8 +2390,11 @@ extension MenuTests {
         await testManualStartAfterTimeout(saved: saved, verified: verified, running: running)
         await testUnreadableLaunchSettings(saved: saved, verified: verified)
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
-        await testReopenDuringStart(verified: verified, unreadableAfterSave: false)
-        await testReopenDuringStart(verified: verified, unreadableAfterSave: true)
+        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+        let unverified = #"{"server":"inactive","state":"unverified","http_port":41134}"#
+        for interruptions in [[], [unreadable], [unverified], [unreadable, unverified]] {
+            await testReopenDuringStart(verified: verified, interruptions: interruptions)
+        }
         await testStartFailureMessages(verified: verified)
         await testPortConflictAfterDelayedVerification(saved: saved, verified: verified, running: running)
         await testPortRetryAfterStatusFailure(saved: saved, verified: verified, running: running)
