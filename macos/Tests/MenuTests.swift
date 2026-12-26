@@ -1782,20 +1782,22 @@ extension MenuTests {
         }
     }
 
-    @MainActor static func testReopenDuringStart(verified: String) async {
+    @MainActor static func testReopenDuringStart(verified: String, unreadableAfterSave: Bool) async {
+        let stopped = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
         var pending: CheckedContinuation<Void, Never>?
         var saving: CheckedContinuation<Void, Never>?
         var ports: [String] = []
         var state = verified
-        let model = MenuModel { args, _ in
-            if args == ["menu-status"] { return Data(state.utf8) }
-            if args == ["menu-stop"] {
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] { return Data(state.utf8) }
+            if arguments == ["menu-stop"] {
                 await withCheckedContinuation { saving = $0 }
-                state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+                state = unreadableAfterSave ? unreadable : stopped
                 return Data()
             }
-            precondition(args.first == "menu-http")
-            ports.append(args.last!)
+            precondition(arguments.first == "menu-http")
+            ports.append(arguments.last!)
             if ports.count == 1 {
                 await withCheckedContinuation { pending = $0 }
                 throw StartError.portInUse
@@ -1834,7 +1836,16 @@ extension MenuTests {
         saving?.resume()
         await cancel.value
         open.sync(from: beforeSave, to: model.current, model: model)
+        if unreadableAfterSave {
+            precondition(open.url == nil)
+            let interrupted = model.current
+            state = stopped
+            await model.refresh()
+            open.sync(from: interrupted, to: model.current, model: model)
+        }
         precondition(open.port == 41137, "A late save must preserve a new port edit")
+        open.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41137/mcp")
         let cancelled = await reopen()
         precondition(cancelled.port == 41134)
     }
@@ -1843,8 +1854,8 @@ extension MenuTests {
         var status = saved
         var verification: CheckedContinuation<Void, Never>?
         var attempts: [String] = []
-        let model = MenuModel { args, _ in
-            switch args.first {
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
             case "menu-status": return Data(status.utf8)
             case "menu-setup": break
             case "menu-resume":
@@ -1852,10 +1863,10 @@ extension MenuTests {
                 await withCheckedContinuation { verification = $0 }
                 status = verified
             case "menu-http":
-                precondition(status == verified && args.count == 3 && args[1] == "--port")
-                attempts.append(args[2])
+                precondition(status == verified && arguments.count == 3 && arguments[1] == "--port")
+                attempts.append(arguments[2])
                 if attempts.count == 1 { throw StartError.portInUse }
-                precondition(args[2] == "41135")
+                precondition(arguments[2] == "41135")
                 status = running.replacingOccurrences(of: "41134", with: "41135")
             default: preconditionFailure("Unexpected startup command")
             }
@@ -2232,8 +2243,8 @@ extension MenuTests {
 
     @MainActor static func testCancelDiscardsInterruptedPortEdit(verified: String) async {
         var state = verified
-        let model = MenuModel { args, _ in
-            switch args.first {
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
             case "menu-status": return Data(state.utf8)
             case "menu-http": throw StartError.portInUse
             case "menu-stop": throw CocoaError(.fileReadNoPermission)
@@ -2379,7 +2390,8 @@ extension MenuTests {
         await testManualStartAfterTimeout(saved: saved, verified: verified, running: running)
         await testUnreadableLaunchSettings(saved: saved, verified: verified)
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
-        await testReopenDuringStart(verified: verified)
+        await testReopenDuringStart(verified: verified, unreadableAfterSave: false)
+        await testReopenDuringStart(verified: verified, unreadableAfterSave: true)
         await testStartFailureMessages(verified: verified)
         await testPortConflictAfterDelayedVerification(saved: saved, verified: verified, running: running)
         await testPortRetryAfterStatusFailure(saved: saved, verified: verified, running: running)
@@ -2421,11 +2433,11 @@ extension MenuTests {
         precondition(model.startup == nil && model.current.startOnLaunch != true)
         // An upgrade with no startup preference still resumes Teams, once.
         var upgradeCalls: [String] = []
-        let upgraded = MenuModel { args, _ in
-            upgradeCalls.append(args[0])
-            if args == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
-            if args == ["menu-stop"] { return Data() }
-            if args == ["menu-resume"] {
+        let upgraded = MenuModel { arguments, _ in
+            upgradeCalls.append(arguments[0])
+            if arguments == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
+            if arguments == ["menu-stop"] { return Data() }
+            if arguments == ["menu-resume"] {
                 snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
             }
             return Data(snapshot.utf8)
