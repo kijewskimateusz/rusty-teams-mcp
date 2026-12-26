@@ -34,6 +34,7 @@ pub(super) struct Service {
     hide_delivery: bool,
     channel_post_id: Option<&'static str>,
     reject_write: Option<u16>,
+    reject_target: Option<u16>,
     existing_direct: bool,
     untitled_chat_type: Option<&'static str>,
     read_notice: bool,
@@ -227,6 +228,9 @@ impl Service {
                     post["from"]["user"]["id"] = json!("user-a");
                 }
                 return response(200, post);
+            }
+            if let Some(code) = self.reject_target {
+                return response(code, json!({}));
             }
             if self.hide_delivery && msg.starts_with("sent") {
                 return response(404, json!({}));
@@ -476,7 +480,7 @@ async fn rejection_and_revocation_never_send() {
     assert!(fake.sent().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_auto_writes_and_lost_response_reconcile_only_by_client_id() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();
@@ -492,7 +496,19 @@ async fn concurrent_auto_writes_and_lost_response_reconcile_only_by_client_id() 
     assert_eq!(initial["operation_id"], b.unwrap()["operation_id"]);
     assert_eq!(initial["state"], "unknown");
     assert_eq!(fake.sent().len(), 1);
+    skip(&manager, false);
+    assert!(manager.review_queue().unwrap().is_empty());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let client = client::connect(&manager).await;
+    let timed = client::call(
+        &client,
+        "get_operation",
+        json!({"operation_id":initial["operation_id"],"wait_seconds":30}),
+    )
+    .await;
+    assert_eq!(timed["reason"], "confirmation_timeout");
     assert_eq!(manager.submit(action()).await.unwrap()["state"], "unknown");
+    drop(client);
     manager.shutdown().await.unwrap();
     drop(manager);
     let restarted = fake.manager(&dir);

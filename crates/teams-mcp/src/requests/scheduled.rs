@@ -30,7 +30,7 @@ pub struct NotificationSettings {
     pub conversation_id: String,
 }
 
-pub(super) fn status(entry: &DraftEntry) -> &'static str {
+pub(super) fn status(entry: &DraftEntry, now: chrono::DateTime<Utc>) -> &'static str {
     let d = &entry.draft;
     match d
         .delivery_state
@@ -39,7 +39,7 @@ pub(super) fn status(entry: &DraftEntry) -> &'static str {
         .as_deref()
     {
         Some("failed") => "failed",
-        None | Some("" | "pending" | "scheduled") if d.send_at > Utc::now() => "scheduled",
+        None | Some("" | "pending" | "scheduled") if d.send_at > now => "scheduled",
         _ => "unknown",
     }
 }
@@ -108,7 +108,7 @@ impl Reader<'_> {
                 page.warn("unusable_draft");
                 continue;
             }
-            let state = status(&entry);
+            let state = status(&entry, Utc::now());
             let text = store::plain_text(&d.html);
             let truncated = text.chars().nth(28000).is_some();
             page.push(json!({"conversation_id":id, "thread_root_id":root, "draft_id":d.id,

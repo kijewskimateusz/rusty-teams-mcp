@@ -16,8 +16,7 @@ fn thread(scope: &Scope) -> Result<String> {
         .map_err(|_| Failure::InvalidRequest)
 }
 
-fn check_time(at: DateTime<Utc>) -> Result<()> {
-    let now = Utc::now();
+fn check_time(at: DateTime<Utc>, now: DateTime<Utc>) -> Result<()> {
     if at <= now || at > now + Duration::days(7) {
         return Err(Failure::InvalidRequest);
     }
@@ -55,6 +54,7 @@ impl Reader<'_> {
         action: &Intent,
         scope: &Scope,
         p: &mut Prepared,
+        requested_at: DateTime<Utc>,
     ) -> Result<()> {
         let inner_thread_id = thread(scope)?;
         let d = if let Intent::ScheduleMessage(input) = action {
@@ -83,7 +83,7 @@ impl Reader<'_> {
             if candidates.next().is_some() || !valid_id(&entry.draft.client_message_id) {
                 return Err(Failure::TargetChanged);
             }
-            if entry.revision != *expected || status(&entry) != "scheduled" {
+            if entry.revision != *expected || status(&entry, requested_at) != "scheduled" {
                 return Err(Failure::VersionConflict);
             }
             let mut d = entry.draft;
@@ -103,7 +103,9 @@ impl Reader<'_> {
             }
             d
         };
-        check_time(d.send_at)?;
+        // A valid request can become overdue while the server inspects its target.
+        // The journal records that expiry and retains the idempotency key.
+        check_time(d.send_at, requested_at)?;
         if !matches!(action, Intent::CancelScheduled(_)) && d.html.trim().is_empty() {
             return Err(Failure::UnsupportedContent);
         }
@@ -123,13 +125,15 @@ impl Reader<'_> {
         let mut d = p.draft.clone().ok_or(Failure::InvalidRequest)?;
         let service = ScheduledDrafts::new(self.session);
         still_allowed(record, generation)?;
-        check_time(d.send_at)?;
-        if p.snapshot["current_send_at"]
-            .as_str()
-            .is_some_and(|s| !schedule_time(s).is_ok_and(|t| t > Utc::now()))
+        let now = Utc::now();
+        if d.send_at <= now
+            || p.snapshot["current_send_at"]
+                .as_str()
+                .is_some_and(|s| !schedule_time(s).is_ok_and(|t| t > now))
         {
-            return Err(Failure::ReviewExpired);
+            return Err(Failure::ScheduleExpired);
         }
+        check_time(d.send_at, now)?;
         if matches!(action, Intent::CancelScheduled(_)) {
             service.cancel(&d.id).await?;
             return Ok(Receipt::default());
@@ -182,7 +186,7 @@ impl Reader<'_> {
             || d.inner_thread_id != target
             || d.send_at != proof.send_at
             || fingerprint(d, proof.draft_id.is_some()) != proof.fingerprint
-            || status(&entry) != "scheduled"
+            || status(&entry, Utc::now()) != "scheduled"
         {
             return Err(Failure::DeliveryUnknown);
         }

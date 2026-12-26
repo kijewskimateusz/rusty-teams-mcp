@@ -314,7 +314,11 @@ impl Reader<'_> {
         ))
     }
 
-    pub async fn inspect(&self, action: &Intent) -> Result<Prepared> {
+    pub async fn inspect(
+        &self,
+        action: &Intent,
+        requested_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Prepared> {
         use Intent::*;
         let scope = action.scope();
         scope.authorize(self.settings)?;
@@ -561,7 +565,8 @@ impl Reader<'_> {
             {
                 return Err(Failure::TargetChanged);
             }
-            self.prepare_schedule(action, &scope, &mut p).await?;
+            self.prepare_schedule(action, &scope, &mut p, requested_at)
+                .await?;
         }
         p.snapshot["recipients"] = json!(members);
         Ok(p)

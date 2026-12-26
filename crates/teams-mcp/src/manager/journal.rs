@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use crate::error::{Failure, Result};
 use crate::operations::{Intent, Scope, hash};
-use crate::policy::Permission;
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
@@ -23,10 +22,11 @@ const MAX_PENDING: usize = 16;
 const MAX_COMMENTS: usize = 1024;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 const RETENTION_DAYS: i64 = 7;
-const MESSAGE_REVIEW: Duration = Duration::minutes(5);
-const MESSAGE_CONFIRMATION: Duration = Duration::minutes(5);
-const OTHER_REVIEW: Duration = Duration::minutes(10);
-const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,'$.state','expired')
+const REVIEW: Duration = Duration::minutes(5);
+const DISPATCH: Duration = Duration::seconds(30);
+const CONFIRMATION: Duration = Duration::seconds(60);
+const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,
+    '$.state','expired','$.confirmation_deadline',?1)
     WHERE json_extract(record,'$.state') IN ('pending_review','queued')";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -94,16 +94,12 @@ pub struct Record {
 }
 
 impl Record {
-    pub(super) fn automatic_wait_deadline(&self) -> Option<DateTime<Utc>> {
-        if self.scope.permission != Permission::Send {
-            return None;
-        }
-        // Even a rejection or expiry needs verification before it can be disclosed.
-        // Without a dispatch time, use the outer limit from message creation.
-        Some(
-            self.confirmation_deadline
-                .unwrap_or(self.created_at + MESSAGE_REVIEW + MESSAGE_CONFIRMATION),
-        )
+    pub(super) fn automatic_wait_deadline(&self) -> DateTime<Utc> {
+        // Older records may only carry the last deadline before execution.
+        let latest = self.deadline + CONFIRMATION;
+        // Recovery can discover an already overdue proposal.
+        self.confirmation_deadline
+            .map_or(latest, |end| end.min(latest))
     }
 
     pub(super) fn entered_review(&self) -> bool {
@@ -188,7 +184,15 @@ pub struct Proposal {
     pub activity: Value,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Deadline {
+    Pending(DateTime<Utc>),
+    Confirmation(DateTime<Utc>),
+}
+
 pub struct Pending {
+    schedule_cutoff: Option<DateTime<Utc>>,
+    pub(super) timer: tokio::sync::watch::Sender<Deadline>,
     arrival: u64,
     pub action: Arc<Intent>,
     pub record: Record,
@@ -200,6 +204,12 @@ pub struct Pending {
     bytes: usize,
 }
 
+impl Pending {
+    pub(super) fn queued_for(&self, automatic: bool) -> bool {
+        self.record.state == State::Queued && self.automatic.is_some() == automatic
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     arrivals: u64,
@@ -209,7 +219,7 @@ pub struct Queue {
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
     clock: std::sync::OnceLock<(DateTime<Utc>, tokio::time::Instant)>,
-    retry_expiry: bool,
+    retry_expiry: Option<DateTime<Utc>>,
     pub pending: BTreeMap<String, Pending>,
     retry_changes: BTreeMap<String, Record>,
 }
@@ -237,9 +247,9 @@ impl Queue {
 
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
         if let Some(db) = &self.db {
-            if self.retry_expiry {
-                db.execute(EXPIRE_UNSENT, [])?;
-                self.retry_expiry = false;
+            if let Some(end) = self.retry_expiry {
+                db.execute(EXPIRE_UNSENT, [end.to_rfc3339()])?;
+                self.retry_expiry = None;
             }
             while let Some((id, item)) = self.retry_changes.first_key_value() {
                 self.persist(item)?;
@@ -267,22 +277,22 @@ impl Queue {
         )?;
         // Never reconstruct a job. A crash may have happened after the remote commit.
         db.execute_batch(
-            "UPDATE operations SET record=json_set(record,'$.state',
-            CASE json_extract(record,'$.state') WHEN 'executing' THEN 'unknown' ELSE 'expired' END)
-            WHERE json_extract(record,'$.state') IN ('executing','queued','pending_review')",
+            "UPDATE operations SET record=json_set(record,'$.state','unknown')
+             WHERE json_extract(record,'$.state')='executing'",
         )?;
+        db.execute(EXPIRE_UNSENT, [(self.now() + CONFIRMATION).to_rfc3339()])?;
         self.db = Some(db);
         self.expire()
     }
 
     fn db(&self) -> Result<&Connection> {
-        if self.retry_expiry || !self.retry_changes.is_empty() {
+        if self.retry_expiry.is_some() || !self.retry_changes.is_empty() {
             return Err(Failure::JournalUnavailable);
         }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
     }
 
-    fn expire(&mut self) -> Result<()> {
+    pub(super) fn expire(&mut self) -> Result<()> {
         let now = self.now();
         let stale: Vec<_> = self
             .pending
@@ -308,10 +318,14 @@ impl Queue {
         self.retry_changes.clear();
         // Block lookups and reservations until expiry succeeds. A live dispatch
         // still needs the connection to record its receipt.
+        let end = self
+            .retry_expiry
+            .unwrap_or_else(|| self.now() + CONFIRMATION);
         self.retry_expiry = self
             .db
             .as_ref()
-            .is_some_and(|db| db.execute(EXPIRE_UNSENT, []).is_err());
+            .filter(|db| db.execute(EXPIRE_UNSENT, [end.to_rfc3339()]).is_err())
+            .map(|_| end);
     }
 
     // Keep unrelated proposals alive even if persisting a revocation fails.
@@ -319,18 +333,26 @@ impl Queue {
     pub fn restrict(&mut self, settings: &Settings) {
         self.restrict_feedback(settings);
         self.changes.send_replace(());
+        let now = self.now();
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
             if job.record.scope.authorize(settings).is_err() {
                 job.record.state = State::Expired;
+                let end = now.min(job.record.deadline) + CONFIRMATION;
+                job.record.confirmation_deadline = Some(end);
+                job.timer.send_replace(Deadline::Confirmation(end));
                 changes.push(job.record.clone());
                 return false;
             }
-            if !settings.skip_review
+            if !settings.skip_review && now < job.record.deadline
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
                 job.record.state = State::PendingReview;
+                let review = job.record.created_at + REVIEW;
+                job.record.deadline = job.schedule_cutoff.map_or(review, |at| at.min(review));
+                job.timer
+                    .send_replace(Deadline::Pending(job.record.deadline));
                 changes.push(job.record.clone());
             }
             true
@@ -394,20 +416,20 @@ impl Queue {
         scope.authorize(settings)?;
         let automatic = action.can_skip_review(settings);
         let now = self.now();
-        let mut deadline = now
-            + if scope.permission == Permission::Send {
-                MESSAGE_REVIEW
-            } else {
-                OTHER_REVIEW
-            };
+        let mut schedule_cutoff = None;
         if let Some(proof) = &draft {
-            deadline = deadline.min(proof.send_at);
+            let mut cutoff = proof.send_at;
             // Moving a draft later still has to beat the original delivery time.
             if let Some(current) = proposal.target["destination"]["current_send_at"].as_str() {
-                deadline = deadline.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
+                cutoff = cutoff.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
             }
+            schedule_cutoff = Some(cutoff);
         }
-        let state = if automatic {
+        let deadline = now + if automatic { DISPATCH } else { REVIEW };
+        let deadline = schedule_cutoff.map_or(deadline, |at| at.min(deadline));
+        let state = if deadline <= now {
+            State::Expired
+        } else if automatic {
             State::Queued
         } else {
             State::PendingReview
@@ -419,10 +441,10 @@ impl Queue {
             state,
             created_at: now,
             deadline,
-            confirmation_deadline: None,
+            confirmation_deadline: (state == State::Expired).then_some(deadline + CONFIRMATION),
             expires: now + Duration::days(RETENTION_DAYS),
             client_id: chatsvc::new_client_message_id(),
-            error: None,
+            error: (state == State::Expired).then_some(Failure::ScheduleExpired),
             receipt: Receipt::default(),
             draft,
             digest,
@@ -438,10 +460,15 @@ impl Queue {
                 encode(&item)?
             ],
         )?;
+        if state == State::Expired {
+            return Ok(item);
+        }
         self.arrivals += 1;
         self.pending.insert(
             item.operation_id.clone(),
             Pending {
+                schedule_cutoff,
+                timer: tokio::sync::watch::Sender::new(Deadline::Pending(deadline)),
                 arrival: self.arrivals,
                 action,
                 proposal,
@@ -513,11 +540,15 @@ impl Queue {
             return Err(Failure::ReviewExpired);
         }
         self.expire()?;
-        let job = self
-            .pending
-            .get_mut(id)
+        self.pending
+            .get(id)
             .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
             .ok_or(Failure::ReviewExpired)?;
+        let now = self.now();
+        let job = self.pending.get_mut(id).unwrap();
+        if now >= job.record.deadline {
+            return Err(Failure::ReviewExpired);
+        }
         let key = job.feedback_key.take();
         job.record.review_decision = Some(if approve {
             ReviewDecision::Approved
@@ -526,6 +557,9 @@ impl Queue {
         });
         let item = if approve {
             job.record.state = State::Queued;
+            let dispatch = now + DISPATCH;
+            job.record.deadline = job.schedule_cutoff.map_or(dispatch, |at| at.min(dispatch));
+            job.timer.send_replace(Deadline::Pending(job.record.deadline));
             let item = job.record.clone();
             self.save(&item)?;
             item
@@ -553,17 +587,24 @@ impl Queue {
         {
             return Err(Failure::ReviewExpired);
         }
-        let mut item = self
-            .pending
-            .remove(id)
-            .ok_or(Failure::ReviewExpired)?
-            .record;
+        let job = self.pending.remove(id).ok_or(Failure::ReviewExpired)?;
+        let mut item = job.record;
+        item.error = if state == State::Expired && now >= item.deadline {
+            Some(if job.schedule_cutoff == Some(item.deadline) {
+                Failure::ScheduleExpired
+            } else if item.state == State::Queued {
+                Failure::DispatchExpired
+            } else {
+                Failure::ReviewExpired
+            })
+        } else {
+            error
+        };
         item.state = state;
-        if state == State::Executing && item.scope.permission == Permission::Send {
-            item.confirmation_deadline = Some(now + MESSAGE_CONFIRMATION);
-        }
-        item.error = error;
+        let confirm_by = now.min(item.deadline) + CONFIRMATION;
+        item.confirmation_deadline = Some(confirm_by);
         self.save(&item)?;
+        job.timer.send_replace(Deadline::Confirmation(confirm_by));
         Ok(item)
     }
 }
@@ -618,9 +659,7 @@ mod tests {
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
-        queue
-            .decide(&manual.operation_id, &proof, true, None)
-            .unwrap();
+        let manual = queue.decide(&manual.operation_id, &proof, true, None).unwrap();
         settings.skip_review = true;
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
@@ -635,7 +674,12 @@ mod tests {
             ] {
                 let item = queue.get(&settings, &record.operation_id).unwrap();
                 assert_eq!(item.state, state);
-                assert_eq!(item.deadline, record.deadline);
+                let expected = if record.operation_id == auto.operation_id {
+                    record.created_at + Duration::minutes(5)
+                } else {
+                    record.deadline
+                };
+                assert_eq!(item.deadline, expected);
             }
         }
         assert!(
@@ -710,7 +754,7 @@ mod tests {
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
             automatic.deadline,
-            automatic.created_at + Duration::minutes(5)
+            automatic.created_at + Duration::seconds(30)
         );
         let past = Utc::now() - Duration::seconds(1);
         settings.skip_review = false;
