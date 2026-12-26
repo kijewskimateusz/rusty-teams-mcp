@@ -42,6 +42,55 @@ fn spawn(server: &Arc<Manager>, input: Value) -> tokio::task::JoinHandle<Result<
 }
 
 #[tokio::test]
+async fn disconnect_locks_permissions_if_the_browser_closes_during_listener_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    fake.push(json!([status("connected")]));
+    let wait = spawn(&manager, json!({"conversation_id":CHAT}));
+    fake.until(|script| script.takes > 0).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
+    manager.disconnect_clients();
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    fake.0.lock().unwrap().closed = true;
+    hold.notify_one();
+    assert!(wait.await.unwrap().is_err());
+    fake.until(|script| script.stopped == 1).await;
+    assert_eq!(manager.status()["state"], "offline");
+    assert!(manager.menu_permissions(Default::default()).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_keeps_a_tab_loss_already_reported_by_the_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.signed_in(&dir).await;
+    fake.push(json!([status("connected")]));
+    let wait = spawn(&manager, json!({"conversation_id":CHAT}));
+    fake.until(|script| script.takes > 0).await;
+    // Keep the tab locked during a retry while the observer reports its loss.
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/me?".into(), 429, json!({})));
+    let read = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.read(Read::Me).await }
+    });
+    fake.until(|script| script.answers.is_empty()).await;
+    fake.push(Value::Null);
+    fake.until(|script| script.stops == 1).await;
+    assert!(!read.is_finished());
+    manager.disconnect_clients();
+    assert_eq!(read.await.unwrap(), Err(Failure::AccessDenied));
+    assert!(wait.await.unwrap().is_err());
+    assert_eq!(manager.status()["state"], "offline");
+    assert!(manager.menu_permissions(Default::default()).is_err());
+}
+
+#[tokio::test]
 async fn concurrent_waits_share_one_connection_keep_reads_available_and_stop_after_last_cancel() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();

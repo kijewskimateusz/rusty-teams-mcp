@@ -113,9 +113,9 @@ struct Panel: View {
         if status.server == .unavailable { return ("Unavailable", .secondary, "Can’t read local status.") }
         if model.cancellingStart { return ("Cancelling…", .blue, "Saving your choice.") }
         if model.busy == .http { return ("Starting…", .blue, "Connecting on this Mac.") }
-        if model.busy == .stop { return ("Stopping…", .blue, "Closing client connections.") }
+        if model.disconnecting { return ("Stopping…", .blue, "Closing client connections.") }
         if status.server == .active {
-            if model.failedAction == .stop { return ("Running", .orange, "Couldn’t stop the server. Try again.") }
+            if model.stopFailed { return ("Running", .orange, "Couldn’t stop the server. Try again.") }
             let url = status.httpPort.map { "http://127.0.0.1:\($0)/mcp" } ?? "Streamable HTTP on this Mac."
             return ("Running", .green, setup.isExpanded ? "Stop the server to change its port." : url)
         }
@@ -128,8 +128,8 @@ struct Panel: View {
         case .timedOut, .settingsUnavailable:
             let reason = model.startup == .timedOut ? "Automatic startup timed out." : "HTTP settings were unavailable at startup."
             let hint = switch status.action {
-            case .verify where status.canEdit: "Choose Retry to start the server."
-            case .verify: "Choose Check Session, then Retry."
+            case nil where status.canEdit: "Choose Retry to start the server."
+            case .verify: "Choose Retry under Microsoft Teams, then retry the server."
             case .login: "Sign in, then choose Retry."
             default: "Check the Teams status above."
             }
@@ -195,7 +195,7 @@ struct Panel: View {
                     Spacer()
                     if current.server == .active {
                         Button("Stop Server") { Task { await model.performAction(.stop) } }
-                            .disabled(model.busy != nil)
+                            .disabled(!model.canStop)
                             .help("Disconnect all clients and leave the server off on the next launch")
                     } else {
                         if showsCancelStart {
@@ -243,8 +243,8 @@ struct Panel: View {
         let status = model.sessionPresentation
         return card {
             row("Microsoft Teams", status.0, status.1)
-            detail(status.2)
-            if model.current.state == .loginRequired {
+            if !status.2.isEmpty { detail(status.2) }
+            if !model.connecting && model.current.action == .login {
                 Picker("Browser", selection: $model.browser) {
                     Text("Chrome").tag("chrome")
                     Text("Chromium").tag("chromium")
@@ -252,7 +252,7 @@ struct Panel: View {
                     Text("Brave").tag("brave")
                 }.controlSize(.small)
             }
-            if let action = model.current.action {
+            if !model.connecting, let action = model.current.action {
                 HStack {
                     Spacer()
                     actionButton(action)
@@ -265,11 +265,11 @@ struct Panel: View {
     }
 
     private func actionButton(_ action: Action) -> some View {
-        Button(action == .login ? "Sign In…" : "Check Session") {
+        Button(action == .login ? "Sign In…" : "Retry") {
             Task { await model.performAction(action) }
         }
         .help(action == .login ? "Open Microsoft sign-in in your browser" :
-                "Verify your account and organization with Microsoft")
+                "Try connecting again with the saved sign-in")
     }
 
     func menuLink(_ title: String, icon: String, count: Int? = nil,
@@ -326,39 +326,39 @@ struct Panel: View {
 
 @MainActor
 extension MenuModel {
-    var sessionPresentation: (String, Color, String) {
-        if busy == .login || current.state == .authenticating {
-            return ("Signing in…", .blue, "Finish signing in through your browser.")
+    private var browserHint: String? {
+        switch current.lastError {
+        case "browser_unavailable":
+            "Check that the selected browser is installed and opens, then try again."
+        case "browser_in_use":
+            "Close the browser using the Teams MCP profile, then try again."
+        default: nil
         }
-        if busy == .verify {
-            return ("Checking…", .blue, "Waiting for Microsoft to respond.")
+    }
+
+    var sessionPresentation: (String, Color, String) {
+        guard current.server != .unavailable else {
+            return ("Local status unavailable", .orange, "Try refreshing the menu.")
+        }
+        if connecting {
+            let interactive = busy == .login || current.state == .authenticating
+            return ("Connecting…", .blue, interactive ? "Finish signing in through your browser." : "")
         }
         switch current.state {
         case .loginRequired:
+            if let browserHint { return ("Sign-in required", .orange, browserHint) }
             return ("Sign-in required", .secondary, failedAction == .login ?
                     "Sign-in failed. Please try again." : "Sign in with Microsoft in your browser.")
         case .identityMismatch:
             return ("Account mismatch", .orange, "Remove the connection before changing accounts or organizations.")
-        case .identityUnverified:
-            return ("Identity unverified", .orange, "Couldn’t verify your Teams account")
-        case .offline:
-            return ("Offline", .orange, "Teams is temporarily unreachable")
-        case .degraded:
-            return ("Limited availability", .orange, "Some Teams features are unavailable")
-        case .unverified, .ready:
-            if sessionFailed {
-                return ("Unverified", .orange, "Couldn’t verify your Teams session.")
-            }
-            if let date = current.lastVerifiedAt {
-                let timestamp = date.formatted(.dateTime.locale(Locale(identifier: "en_GB"))
-                    .day().month(.abbreviated).hour().minute())
-                return (current.canEdit ? "Signed in" : "Unverified",
-                        current.canEdit ? .green : .secondary, "Last verified · \(timestamp)")
-            }
-            if current.canEdit { return ("Signed in", .green, "Your Teams session is ready.") }
-            return ("Unverified", .secondary, "Check your saved Teams session.")
+        case .unverified where failedAction != .verify:
+            return ("Sign-in saved", .secondary, "Choose Retry to reconnect to Teams.")
+        case .degraded where current.canEdit:
+            return ("Signed in", .orange, "Some Teams features are unavailable.")
+        case .ready where current.canEdit:
+            return ("Signed in", .green, "")
         default:
-            return ("Unknown", .secondary, "Sign-in status is unavailable.")
+            return ("Couldn't connect", .orange, browserHint ?? "We couldn't connect to Microsoft Teams. Try again later.")
         }
     }
 }

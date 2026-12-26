@@ -263,7 +263,7 @@ impl Fake {
         let mut state = self.0.lock().unwrap();
         change(state.service.get_or_insert_with(Service::default))
     }
-    fn sent(&self) -> Vec<Value> {
+    pub(super) fn sent(&self) -> Vec<Value> {
         self.service(|s| s.sent.clone())
     }
     pub(super) async fn writable(&self, dir: &tempfile::TempDir) -> Arc<Manager> {

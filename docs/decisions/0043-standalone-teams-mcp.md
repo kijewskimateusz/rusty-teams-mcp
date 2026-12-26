@@ -8,6 +8,8 @@ superseded-by: 0082-http-only.md
 
 [ADR 0082](0082-http-only.md) replaces the stdio process model. Keep
 on-demand reads and owner review outside MCP.
+[ADR 0086](0086-menu-silent-resume.md) adds two ways the menu can
+verify a saved sign-in, on launch and when the network returns.
 
 ## Context
 

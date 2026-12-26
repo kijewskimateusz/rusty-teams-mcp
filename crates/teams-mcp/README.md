@@ -123,11 +123,18 @@ If the read fails, the tooltip says **Local status unavailable** and the
 menu hides the dot and count until it can read the queue again. These
 checks and **Refresh** never contact Microsoft or fetch a preview.
 
-**Check Session** verifies the account online even while the transport is
-stopped. A saved account or timestamp alone cannot unlock settings. A
-verified session with limited features still allows edits. If verification
-is lost, check the session or sign in again. For an account mismatch,
-remove the connection first.
+On launch, Teams MCP tries to [resume your saved sign-in](../../docs/decisions/0086-menu-silent-resume.md)
+even when the server stays stopped. **Microsoft Teams** shows **Connecting…**
+during the attempt. **Signed in** lets you edit permissions, including when
+some features are unavailable. A saved sign-in alone cannot unlock settings.
+Choose **Sign In…** if Microsoft requires interaction or MFA. For an account
+mismatch, remove the connection first.
+
+If the menu shows **Couldn't connect**, choose **Retry** under **Microsoft Teams**.
+After a timeout or service outage, the app retries once when the network
+returns. It waits for any verification already in progress and skips the
+retry if it succeeds or the Mac goes offline again. For a missing browser
+or busy profile, follow the hint in the menu before retrying.
 
 **Start Server** enables startup on future app launches after verification.
 If the previous app is still closing, the menu retries the local status
@@ -137,7 +144,7 @@ choice still applies on the next launch.
 
 The 10-second limit applies only to the initial local check.
 If verification is delayed, **Waiting for Teams** stays visible. Sign in or
-check the session when online, or choose **Cancel Start** to stay stopped.
+retry the Teams connection when online, or choose **Cancel Start** to stay stopped.
 A failed start or unexpected exit requires **Retry** or **Cancel Start**.
 Opening the panel and checking local status never start the server.
 
@@ -151,11 +158,9 @@ Both **Stop Server** and **Quit** discard unsent proposals. A loss of verificati
 also expires unsent work and blocks access to Teams data. Once the same
 account and organization are verified again, connected clients can resume.
 
-The last verification time belongs to the saved account and organization.
-A failed check clears the saved timestamp. While running, the server can
-still show when verification last succeeded. **Check Session** shows the
-immediate result even when the server is stopped. A later local snapshot
-of a saved sign-in starts at `unverified` until the next online check.
+The menu shows current sign-in status. The historical time in
+`session_status.last_verified_at` cannot authorize access. Connection
+errors last only for the lifetime of the menu helper.
 A confirmed account mismatch remains blocked across restarts.
 
 ### Menu permissions
@@ -189,7 +194,7 @@ a request. New or restored access applies to fresh requests.
 
 The owner grants chat, channel, Activity and private saved-list access
 separately. With all four enabled the client can discover 22 read-only tools.
-Directory, file, draft and write grants expand that list to a maximum of 50. Startup, discovery and `session_status`
+Directory, file, draft and write grants expand that list to a maximum of 50. MCP initialization, discovery and `session_status`
 stay local. An online read verifies the account and organization before the
 server releases results. Reading a page sends no read acknowledgement.
 
@@ -245,11 +250,13 @@ historical and never authorizes access.
 | `identity_unverified` | Teams replied without establishing one account and home organization. Retry verification. |
 | `identity_mismatch` | The verified account or organization changed. Grants are revoked. Choose **Remove connection** before signing in again. |
 
-Authorized online requests and **Check Session** can silently resume a
+Authorized online requests and **Retry** can silently resume a
 saved sign-in. Only one attempt runs at a time. Identical concurrent reads
 can share it. A different waiting read checks access again and may start
-its own attempt after a recoverable failure. Cancelling the last waiter
-closes an unverified browser. There is no background recovery.
+its own attempt after a recoverable failure. When the server stops,
+an identity check already in progress can finish for the same Teams
+session. The cancelled read cannot release data or continue its work.
+No timer contacts Microsoft to check for recovery.
 
 A live tool error includes a `code` and a boolean `session_lost`. For example,
 `{"code":"offline","session_lost":true}` reports a 503 during identity
@@ -808,7 +815,7 @@ running as your OS user share the local trust boundary.
 - Teams MCP does not need macOS App Management permission. It starts Google
   Chrome without the temporary app copy that can trigger a system warning.
   If a Chrome update interrupts the managed session, leave the server
-  running and choose **Check Session**. If prompted, sign in again with
+  running and choose **Retry** under **Microsoft Teams**. If prompted, sign in again with
   the same account and organization. Connected clients can then resume.
 - The default directory is `~/Library/Application Support/RustyTeamsMcp`
   or `~/Library/Application Support/RustyTeamsMcpNightly` for nightly.

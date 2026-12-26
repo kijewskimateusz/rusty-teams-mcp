@@ -49,13 +49,13 @@ impl Manager {
                 }
             };
             let page = local.picker.prepare(&read, &settings)?;
-            (settings, local.generation.clone(), read, page)
+            (settings, local.generation.for_owner(), read, page)
         };
         self.fetch_checked(&mut active, &settings, &read, &mut page, &generation)
             .await
             .map_err(|error| error.code)?;
         let mut local = self.local.lock().unwrap();
-        if generation.is_cancelled() || query.revision != local.revision() {
+        if generation.request.is_cancelled() || query.revision != local.revision() {
             return Err(Failure::VersionConflict);
         }
         local.verified_owner()?;

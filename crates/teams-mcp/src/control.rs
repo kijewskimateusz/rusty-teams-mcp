@@ -172,18 +172,15 @@ async fn request(
 }
 
 enum Event {
-    Stop(StopReply),
+    Quit(StopReply),
+    Status(tokio::net::UnixStream),
     Start(tokio::net::UnixStream, std::num::NonZeroU16),
     Disable(tokio::net::UnixStream),
     Reset(tokio::net::UnixStream),
     Token(tokio::net::UnixStream, bool),
 }
 
-async fn handle(
-    mut stream: tokio::net::UnixStream,
-    manager: Arc<Manager>,
-    port: Option<u16>,
-) -> Option<Event> {
+async fn handle(mut stream: tokio::net::UnixStream, manager: Arc<Manager>) -> Option<Event> {
     let (key, command): (DirectoryKey, OwnerCommand) =
         timeout(Duration::from_secs(3), receive(&mut stream))
             .await
@@ -193,33 +190,21 @@ async fn handle(
     if key != manager.profile.key().ok()? {
         return None;
     }
-    if let OwnerCommand::Start { port } = command {
-        return Some(Event::Start(stream, port));
-    }
-    if matches!(command, OwnerCommand::Status) {
-        let mut status = manager.session_status();
-        status.owner_only = port.is_none();
-        let saved = http::snapshot(&manager.profile);
-        status.http_port = port.or(saved.http_port);
-        status.start_on_launch = saved.start_on_launch;
-        status.http_settings_invalid = saved.http_settings_invalid;
-        let _ = send(&mut stream, &status).await;
-        return None;
-    }
     match command {
-        OwnerCommand::Quit | OwnerCommand::Logout => {
-            return Some(Event::Stop(StopReply {
-                stream,
-                logout: matches!(command, OwnerCommand::Logout),
-            }));
+        OwnerCommand::Start { port } => Some(Event::Start(stream, port)),
+        OwnerCommand::Status => Some(Event::Status(stream)),
+        OwnerCommand::Quit | OwnerCommand::Logout => Some(Event::Quit(StopReply {
+            stream,
+            logout: matches!(command, OwnerCommand::Logout),
+        })),
+        OwnerCommand::Stop => Some(Event::Disable(stream)),
+        OwnerCommand::ResetHttp => Some(Event::Reset(stream)),
+        OwnerCommand::HttpToken { regenerate } => Some(Event::Token(stream, regenerate)),
+        command => {
+            let _ = respond(stream, manager, command).await;
+            None
         }
-        OwnerCommand::Stop => return Some(Event::Disable(stream)),
-        OwnerCommand::ResetHttp => return Some(Event::Reset(stream)),
-        OwnerCommand::HttpToken { regenerate } => return Some(Event::Token(stream, regenerate)),
-        _ => {}
     }
-    let _ = respond(stream, manager, command).await;
-    None
 }
 
 async fn respond(
@@ -234,9 +219,20 @@ async fn respond(
         OwnerCommand::MenuDirectory(query) => {
             return send(&mut stream, &manager.menu_directory(query).await).await;
         }
-        OwnerCommand::Verify => {
+        OwnerCommand::Verify | OwnerCommand::Resume => {
+            let verify = async {
+                if matches!(command, OwnerCommand::Resume) {
+                    manager.resume_if_needed().await
+                } else {
+                    manager
+                        .call_read(Read::Me)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.code)
+                }
+            };
             let result = tokio::select! {
-                result = manager.call_read(Read::Me) => result.map(|_| ()).map_err(|error| error.code),
+                result = verify => result,
                 _ = stream.read_u8() => return Ok(()),
             };
             return send(&mut stream, &result).await;
@@ -352,55 +348,102 @@ pub async fn quit() -> Result<()> {
     .map_err(|_| Failure::OwnerUnavailable)?
 }
 
+enum Transport {
+    Stopped,
+    Running {
+        control: http::Control,
+        server: futures_util::future::BoxFuture<'static, Result<()>>,
+    },
+}
+
+impl Transport {
+    fn control(&self) -> Option<&http::Control> {
+        match self {
+            Self::Stopped => None,
+            Self::Running { control, .. } => Some(control),
+        }
+    }
+
+    fn status(&self, manager: &Manager) -> SessionStatus {
+        let mut status = manager.session_status();
+        let saved = http::snapshot(&manager.profile);
+        status.owner_only = self.control().is_none();
+        status.http_port = self
+            .control()
+            .map(|http| http.port.get())
+            .or(saved.http_port);
+        status.start_on_launch = saved.start_on_launch;
+        status.http_settings_invalid = saved.http_settings_invalid;
+        status
+    }
+
+    fn start(&mut self, manager: &Arc<Manager>, port: std::num::NonZeroU16) -> Result<()> {
+        manager.with_verified_owner(|| {
+            if self.control().is_some() {
+                return Err(Failure::ProfileInUse);
+            }
+            let server = http::Server::bind(&manager.profile, port)?;
+            *self = Self::Running {
+                control: server.control.clone(),
+                server: Box::pin(server.serve(manager.clone())),
+            };
+            Ok(())
+        })
+    }
+
+    fn disconnect(&mut self, manager: &Manager) {
+        if self.control().is_some() {
+            *self = Self::Stopped;
+            manager.disconnect_clients();
+        }
+    }
+
+    async fn finished(&mut self) -> Result<()> {
+        match self {
+            Self::Running { server, .. } => server.await,
+            Self::Stopped => std::future::pending().await,
+        }
+    }
+}
+
 // Only this loop changes the listener and credentials. A slow verification
 // runs in a separate task, so the owner can still cancel a pending start.
 pub(crate) async fn serve(manager: Arc<Manager>) -> Result<StopReply> {
-    use futures_util::future::BoxFuture;
     let mut listener = platform::Listener::bind(&manager.profile)?;
     let mut tasks = JoinSet::new();
-    let mut control: Option<http::Control> = None;
-    let mut transport: BoxFuture<'static, Result<()>> = Box::pin(std::future::pending());
+    let mut transport = Transport::Stopped;
     eprintln!("ready");
     loop {
         tokio::select! {
-            result = &mut transport => return Err(result.err().unwrap_or(Failure::HttpUnavailable)),
+            _ = transport.finished() => transport.disconnect(&manager),
             client = listener.accept(), if tasks.len() < 8 => {
-                let port = control.as_ref().map(|http| http.port.get());
-                tasks.spawn(handle(client?, manager.clone(), port));
+                tasks.spawn(handle(client?, manager.clone()));
             }
             task = tasks.join_next(), if !tasks.is_empty() => {
                 let Some(Ok(Some(event))) = task else { continue };
                 match event {
-                    Event::Stop(reply) => return Ok(reply),
+                    Event::Quit(reply) => return Ok(reply),
+                    Event::Status(mut stream) => {
+                        let _ = send(&mut stream, &transport.status(&manager)).await;
+                    }
                     Event::Token(mut stream, regenerate) => {
-                        let result = manager.owner_token(control.as_ref(), regenerate);
+                        let result = manager.owner_token(transport.control(), regenerate);
                         let _ = send(&mut stream, &result).await;
                     }
                     Event::Reset(mut stream) => {
                         let result = manager.with_verified_owner(|| {
-                            if control.is_some() { return Err(Failure::ProfileInUse); }
+                            if transport.control().is_some() { return Err(Failure::ProfileInUse); }
                             http::reset(&manager.profile)
                         });
                         let _ = send(&mut stream, &result).await;
                     }
                     Event::Disable(mut stream) => {
-                        if control.take().is_some() {
-                            transport = Box::pin(std::future::pending());
-                            manager.disconnect_clients();
-                        }
+                        transport.disconnect(&manager);
                         let result = http::disable_startup(&manager.profile);
                         let _ = send(&mut stream, &result).await;
                     }
                     Event::Start(mut stream, port) => {
-                        let result = manager.with_verified_owner(|| {
-                            if control.is_some() {
-                                return Err(Failure::ProfileInUse);
-                            }
-                            let server = http::Server::bind(&manager.profile, port)?;
-                            control = Some(server.control.clone());
-                            transport = Box::pin(server.serve(manager.clone()));
-                            Ok(())
-                        });
+                        let result = transport.start(&manager, port);
                         let _ = send(&mut stream, &result).await;
                     }
                 }

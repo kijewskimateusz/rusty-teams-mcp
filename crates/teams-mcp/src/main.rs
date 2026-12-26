@@ -26,6 +26,8 @@ enum Command {
     },
     #[command(name = "menu-verify", hide = true)]
     Verify,
+    #[command(name = "menu-resume", hide = true)]
+    Resume,
     #[command(name = "menu-stop", hide = true)]
     Stop,
     #[command(name = "menu-quit", hide = true)]
@@ -67,6 +69,7 @@ async fn execute(command: Command) -> Result<(), Box<dyn std::error::Error + Sen
         Command::Setup => return Ok(teams_mcp::run_menu().await?),
         Command::Login { browser } => OwnerCommand::Login { browser },
         Command::Verify => OwnerCommand::Verify,
+        Command::Resume => OwnerCommand::Resume,
         Command::Stop => return Ok(teams_mcp::stop().await?),
         Command::Remove { confirm: true } => OwnerCommand::Logout,
         Command::ResetHttp { confirm: true } => OwnerCommand::ResetHttp,

@@ -320,6 +320,7 @@ async fn all_commands_reject_legacy_profile_selection_before_touching_local_data
         "menu-status",
         "menu-setup",
         "menu-verify",
+        "menu-resume",
         "menu-login",
         "menu-quit",
         "menu-http",
@@ -426,6 +427,48 @@ async fn logout_refuses_an_unknown_browser_owner_or_a_shared_directory() {
 }
 
 #[tokio::test]
+async fn menu_first_keeps_the_profile_after_failed_resume_until_quit() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let settings = json!({
+        "identity":{"user_id":"example", "tenant_id":"org"},
+        "browser":"chrome","chats":"none","mismatch":false
+    });
+    fs::write(root.join("p-work.json"), settings.to_string()).unwrap();
+    let browser = root.join("p-work.browser");
+    fs::DirBuilder::new().mode(0o700).create(&browser).unwrap();
+    symlink("synthetic-lock", browser.join("SingletonLock")).unwrap();
+
+    let mut menu = Helper::start(root).await.child;
+    let resume = cli(root).arg("menu-resume").output().await.unwrap();
+    assert!(!resume.status.success());
+    let failed = status(root).await;
+    assert_eq!(failed["owner_only"], true);
+    assert_eq!(failed["state"], "offline");
+    for (args, reason) in [
+        (vec!["menu-setup"], "profile_in_use"),
+        (vec!["menu-http", "--port", "40615"], "login_required"),
+    ] {
+        let denied = cli(root).args(args).output().await.unwrap();
+        assert!(!denied.status.success() && denied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains(reason));
+    }
+    assert!(
+        cli(root)
+            .arg("menu-quit")
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(menu.wait().await.unwrap().success());
+    Helper::start(root).await.close().await;
+}
+
+#[tokio::test]
 async fn setup_only_holds_one_profile_until_parent_exit_or_quit() {
     timeout(Duration::from_secs(20), async {
         for folder in ["data", &"long-folder".repeat(12)] {
@@ -436,6 +479,16 @@ async fn setup_only_holds_one_profile_until_parent_exit_or_quit() {
                 assert_eq!(status(&root).await["owner_only"], true);
                 let denied = cli(&root).arg("menu-setup").output().await.unwrap();
                 assert!(!denied.status.success() && denied.stdout.is_empty());
+                assert!(
+                    cli(&root)
+                        .arg("menu-stop")
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(status(&root).await["owner_only"], true);
                 if stop {
                     assert!(
                         cli(&root)
