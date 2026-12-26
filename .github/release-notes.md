@@ -17,15 +17,18 @@ MCP clients before replacing it. Open the disk image, drag **{app}** to
 Applications and start the app. {profile}
 
 Use the menu to sign in or verify Teams. Before reconnecting clients,
-check **Permissions** and **Skip individual approvals**.
+check **Permissions → Review exceptions**.
 
 - A new profile starts with access disabled. Grant only the conversations
   you need (for example `48:notes`). Writes require separate permission
   and owner approval by default.
-- An upgrade keeps existing grants and the global approval setting. If
-  **Skip individual approvals** is on, every client can perform permitted
-  writes without asking you each time. Older profiles without this setting
-  require individual approvals.
+- Upgrading preserves your grants. If **Skip individual approvals** was on,
+  all 18 original groups are selected, including groups without access.
+  If it was off or your profile predates that switch, every write needs
+  approval. New groups start with review. New actions in a selected group
+  inherit its exception wherever you grant access.
+- Integrations that read `sending_policy` or `session_status.skip_review`
+  must switch to [`write_policies`]({repo}/blob/{sha}/crates/teams-mcp/README.md#can-i-send-a-message).
 
 Choose **Start Server** if stopped and keep the app running.
 Existing HTTP users keep their URL and token.

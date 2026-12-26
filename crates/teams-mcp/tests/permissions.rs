@@ -26,24 +26,26 @@ async fn picker(root: &Path, edits: Value) -> Output {
 }
 
 #[tokio::test]
-async fn conflicting_review_settings_cannot_enable_automatic_writes_on_upgrade() {
+async fn conflicting_profile_settings_cannot_enable_automatic_writes_on_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("data");
     Helper::start(&root).await.close().await;
-    for choices in [
-        r#""skip_review":false,"skip_review":true"#,
-        r#""review_exceptions":[],"review_exceptions":["new_chat_message"]"#,
-        r#""skip_review":true,"review_exceptions":[]"#,
-        r#""review_exceptions":["unknown_action"]"#,
-        r#""review_exceptions":true"#,
+    for fields in [
+        r#""send_chats":"all","skip_review":false,"skip_review":true"#,
+        r#""send_chats":"all","review_exceptions":[],"review_exceptions":["new_chat_message"]"#,
+        r#""send_chats":"all","skip_review":true,"review_exceptions":[]"#,
+        r#""send_chats":"all","review_exceptions":["unknown_action"]"#,
+        r#""send_chats":"all","review_exceptions":true"#,
+        r#""send_chats":"none","skip_review":true,"grants":[{"permission":"download","permission":"delete","conversation_id":"48:notes"}]"#,
+        r#""send_chats":{"selected":["48:notes"],"selected":["19:other@thread.v2"]},"skip_review":true"#,
     ] {
         let data = format!(
-            r#"{{"browser":"chrome","identity":{{"user_id":"example","tenant_id":"org"}},"chats":"all","send_chats":"all","send_channels":"none","mismatch":false,{choices}}}"#
+            r#"{{"browser":"chrome","identity":{{"user_id":"example","tenant_id":"org"}},"chats":"all","send_channels":"none","mismatch":false,{fields}}}"#
         );
         fs::write(root.join("p-work.json"), data).unwrap();
         let output = cli(&root).arg("menu-status").output().await.unwrap();
         let status: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(status["server"], "unavailable", "{choices}");
+        assert_eq!(status["server"], "unavailable", "{fields}");
     }
 }
 
