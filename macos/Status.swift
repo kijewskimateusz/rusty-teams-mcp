@@ -206,6 +206,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var startError: StartError?
     @Published private(set) var urlChanged = false
     @Published private(set) var cancellingStart = false
+    let portEditDiscarded = PassthroughSubject<SessionStatus, Never>()
     @Published var confirmingReset = false
     private var wasRunning = false
     private var probingLaunchStatus = false
@@ -263,6 +264,8 @@ final class MenuModel: ObservableObject {
         failedAction = nil
         attemptedPort = nil
         startError = nil
+        // Discard the edit before saving. A later reply may arrive after another edit.
+        portEditDiscarded.send(current)
         defer {
             cancellingStart = false
             scheduleRetryIfNeeded()
@@ -499,7 +502,10 @@ final class MenuModel: ObservableObject {
                 startup = .failed
             }
         case .remove, .resetHTTP:
-            if succeeded { clearStartup() }
+            if succeeded {
+                clearStartup()
+                portEditDiscarded.send(current)
+            }
         case .login, .verify:
             guard succeeded, startup == .waiting else { return }
             if current.server == .unavailable { await loadStatus() }
