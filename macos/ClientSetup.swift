@@ -47,6 +47,8 @@ final class ClientSetup: ObservableObject {
         displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
         model.portEditEnded.sink { [weak self, weak model] in
             guard let self, let model else { return }
+            // A start waiting on a poll submits only the port chosen at the click.
+            if let attempted = model.attemptedPort, self.portEdit != nil, self.port != attempted { return }
             self.portEdit = nil
             self.reopenEditor = false
             self.displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)

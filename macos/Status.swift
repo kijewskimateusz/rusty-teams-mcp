@@ -447,6 +447,9 @@ final class MenuModel: ObservableObject {
     private func changeSettings(_ action: Action) async {
         let reset = action == .resetHTTP
         guard canRunAction, reset ? confirmingReset : confirmingRemoval else { return }
+        let confirmedStatus = current
+        confirmingReset = false
+        confirmingRemoval = false
         busy = action
         defer { busy = nil }
         probingLaunchStatus = false
@@ -458,10 +461,11 @@ final class MenuModel: ObservableObject {
         portEditEnded.send()
         await refreshTask?.value
         guard !stopping else { return }
+        // Removal can be confirmed while signed out. A change to an unverified
+        // session while the poll was pending invalidates the previous confirmation.
         let allowed = reset
-            ? confirmingReset && current.canEdit && current.server == .inactive && current.httpSettingsInvalid == true
-            : confirmingRemoval
-        if reset { confirmingReset = false } else { confirmingRemoval = false }
+            ? current.canEdit && current.server == .inactive && current.httpSettingsInvalid == true
+            : current == confirmedStatus || current.canEdit
         if allowed {
             let reply = try? await request([action.rawValue, "--confirm"], nil)
             guard !stopping else { return }

@@ -1534,7 +1534,7 @@ enum MenuTests {
             precondition(panel.current.ownerOnly != true)
             panel.confirmingRemoval = true
             await panel.performAction(.remove)
-            precondition(panel.failedAction == nil)
+            precondition(panel.settingsWarning == nil, "The helper must confirm removal")
             var token = String(repeating: "a", count: 64)
             var currentPort: UInt16?
             var running = false
@@ -2591,6 +2591,71 @@ extension MenuTests {
         precondition(height(model) > height(normal), "Automatic verification must preserve the settings warning")
     }
 
+    @MainActor static func testPortEditWhileRetryWaitsForStatus(verified: String) async {
+        var delay = false
+        var poll: CheckedContinuation<Void, Never>?
+        var attempts: [String] = []
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] {
+                if delay { await withCheckedContinuation { poll = $0 } }
+                return Data(verified.utf8)
+            }
+            precondition(arguments.first == "menu-http")
+            attempts.append(arguments.last!)
+            throw StartError.portInUse
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41134)
+        let setup = ClientSetup(model: model)
+        setup.portText = "41135"
+        delay = true
+        let refresh = Task { await model.refresh() }
+        await waitFor { poll != nil }
+        Task {
+            setup.portText = "41136"
+            delay = false
+            poll?.resume()
+        }
+        await model.performAction(.http, port: setup.port)
+        await refresh.value
+        precondition(attempts == ["41134", "41135"] && ClientSetup(model: model).port == 41135)
+        precondition(setup.port == 41136, "A failed retry must not consume the next edit")
+        await model.performAction(.http, port: setup.port)
+        precondition(attempts.last == "41136")
+    }
+
+    @MainActor static func testConfirmedChangeSurvivesClosingPanel(_ action: Action) async {
+        var state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        var pending: CheckedContinuation<Void, Never>?
+        var delay = false
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] {
+                if delay { await withCheckedContinuation { pending = $0 } }
+                return Data(state.utf8)
+            }
+            precondition(arguments == [action.rawValue, "--confirm"])
+            state = action == .resetHTTP
+                ? #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
+                : #"{"server":"inactive","state":"login_required"}"#
+            return Data()
+        }
+        _ = await openSettingsPrompt(action, model: model, afterConflict: false) { state = $0 }
+        delay = true
+        let refresh = Task { await model.refresh() }
+        await waitFor { pending != nil }
+        Task {
+            precondition(!model.confirmingReset && !model.confirmingRemoval, "Close the prompt on confirmation")
+            model.confirmingReset = false // Panel.onDisappear
+            delay = false
+            pending?.resume()
+        }
+        await model.performAction(action)
+        await refresh.value
+        await model.prepareForDisplay()
+        precondition(model.settingsWarning == nil)
+        precondition(action == .resetHTTP ? model.current.httpPort == expectedPort : model.current.state == .loginRequired)
+    }
+
     @MainActor static func testPortConfirmationDuringRefresh(_ action: Action, confirmed: Bool) async {
         let saved = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         var state = saved
@@ -2684,9 +2749,11 @@ extension MenuTests {
         await testStartFailureMessages(verified: verified)
         await testPortConflictAfterDelayedVerification(saved: saved, verified: verified, running: running)
         await testPortEditBeforeFirstStart()
+        await testPortEditWhileRetryWaitsForStatus(verified: verified)
         await testUnconfirmedResetWarning()
         for action in [Action.resetHTTP, .remove] {
             await testSettingsWarningAfterNetworkRecovery(action)
+            await testConfirmedChangeSurvivesClosingPanel(action)
             for confirmed in [true, false] {
                 await testPortConfirmationDuringRefresh(action, confirmed: confirmed)
             }
