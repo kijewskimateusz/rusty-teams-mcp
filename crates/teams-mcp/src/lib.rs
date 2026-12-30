@@ -12,6 +12,8 @@ mod tools;
 mod web;
 
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
+use tokio::signal::unix::{SignalKind, signal};
 
 pub use control::{MenuReview, menu_permissions, menu_review, menu_token, quit, status, stop};
 pub use error::Failure;
@@ -21,18 +23,6 @@ pub use manager::permissions::{PermissionChange, PermissionSnapshot, permissions
 pub use policy::{Access, Permission};
 use profile::Profile;
 pub use profile::{ActivityAccess, BrowserChoice, OwnerCommand, validate_access};
-
-async fn interrupted() {
-    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
-        }
-        return;
-    }
-    let _ = tokio::signal::ctrl_c().await;
-}
 
 pub async fn owner_command(command: OwnerCommand) -> error::Result<()> {
     let profile = match command {
@@ -57,13 +47,16 @@ pub async fn run_menu() -> error::Result<()> {
     let profile = Profile::open()?;
     let lock = profile.try_lock()?.ok_or(Failure::ProfileInUse)?;
     let manager = Manager::new(profile, Arc::new(web::launch))?;
+    // The first poll of control::serve can already announce readiness.
+    let mut terminate = signal(SignalKind::terminate()).map_err(|_| Failure::OwnerUnavailable)?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| Failure::OwnerUnavailable)?;
     let mut stop = None;
-    use tokio::io::AsyncReadExt;
     let mut parent = tokio::io::stdin();
     let result = tokio::select! {
         result = control::serve(manager.clone()) => result.map(|reply| stop = Some(reply)),
         _ = parent.read_u8() => Ok(()),
-        _ = interrupted() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
     };
     // Stop accepting HTTP requests before clearing the account and its token.
     let logout = if stop.as_ref().is_some_and(|reply| reply.logout) {
