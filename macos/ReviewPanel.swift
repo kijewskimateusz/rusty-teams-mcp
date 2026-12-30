@@ -37,13 +37,30 @@ private struct FeedbackField: View {
     let submit: (Bool) -> Void
     @FocusState private var focused: Bool
 
+    // Resolve the editor in this panel, even when the popover isn't the key window.
+    private struct EditorAnchor: NSViewRepresentable {
+        let view = NSView(frame: .zero)
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+    private var editorAnchor = State(initialValue: EditorAnchor())
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             TextField("Feedback for assistant (optional)", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onAppear { focused = true }
-                // A text-field submission lets the input method finish composing first.
+                .background(editorAnchor.wrappedValue)
+                .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                    guard focused else { return .ignored }
+                    if press.phase == .repeat { return .handled }
+                    // By onSubmit, the field editor has already cleared the marked range.
+                    guard let editor = editorAnchor.wrappedValue.view.window?.firstResponder as? NSTextView,
+                          editor.hasMarkedText() else { return .ignored }
+                    editor.unmarkText()
+                    return .handled
+                }
                 .onSubmit {
                     let event = NSApp.currentEvent
                     submit(event?.type == .keyDown && event?.isARepeat == true)

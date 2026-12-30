@@ -406,6 +406,9 @@ final class MessageReviewPage: ObservableObject {
         defer { if activeRead == read { activeRead = nil } }
         repeat {
             refreshPending = false
+            // Only applying a current snapshot satisfies the read. A selection or
+            // decision can invalidate it without changing the pending count.
+            needsSnapshot = true
             let version = snapshotVersion
             do {
                 let snapshot = try await model.reviewQueue(background: background)
@@ -416,8 +419,8 @@ final class MessageReviewPage: ObservableObject {
                     needsSnapshot = false
                 }
             } catch {
-                guard activeRead == read, version == snapshotVersion else { return }
-                needsSnapshot = true
+                guard activeRead == read else { return }
+                if version != snapshotVersion { continue }
                 receipt = nil
                 if !background {
                     rows = []
@@ -443,9 +446,6 @@ final class MessageReviewPage: ObservableObject {
 
     func select(_ id: String, model: MenuModel) async {
         guard open, model.canReview, let row = rows.first(where: { $0.id == id }) else { return }
-        // A replaced proposal can leave the pending count unchanged. Retry a
-        // discarded list on the next status tick even without a live receipt.
-        if activeRead != nil { needsSnapshot = true }
         snapshotVersion += 1
         let wasOpen = preview?.operationId == id
         collapse()

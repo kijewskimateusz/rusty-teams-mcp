@@ -1026,10 +1026,23 @@ enum MenuTests {
         await waitFor { stalled != nil }
         view.layoutSubtreeIfNeeded()
         precondition(input.currentEditor() === editor, "Background refresh ended editing")
+        func pressReturn(repeating: Bool) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeating, keyCode: 36)!
+            window.sendEvent(event)
+        }
         editor.setMarkedText("ten", selectedRange: NSRange(location: 3, length: 0),
                              replacementRange: editor.selectedRange())
         precondition(editor.hasMarkedText())
-        editor.unmarkText()
+        pressReturn(repeating: false)
+        await Task.yield()
+        precondition(decisions.isEmpty && page.preview?.operationId == item.operationId,
+                     "Return during composition must not approve a change")
+        precondition(!editor.hasMarkedText(), "Return should finish the composition")
+        pressReturn(repeating: true)
+        await Task.yield()
+        precondition(decisions.isEmpty, "A held Return must not submit feedback")
         stalled?.resume(returning: try summaries(items))
         await waitFor { page.rows.count == items.count }
         view.layoutSubtreeIfNeeded()
@@ -1037,12 +1050,6 @@ enum MenuTests {
                      "Scrolling replaced the editor")
         precondition(editor.selectedRange() == NSRange(location: 14, length: 0))
         precondition(page.feedback(for: item)?.wrappedValue == "Please shorten" && decisions.isEmpty)
-        func pressReturn(repeating: Bool) {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeating, keyCode: 36)!
-            window.sendEvent(event)
-        }
         pressReturn(repeating: false)
         await waitFor { page.rows.count == 6 && page.preview == nil }
         pressReturn(repeating: true)
@@ -1113,6 +1120,39 @@ enum MenuTests {
         await old.value
         precondition(page.preview?.operationId == "proposal-1" && page.outcome.isEmpty,
                      "Reopening must expand the oldest proposal even if an old read fails")
+    }
+
+    @MainActor static func testDecisionWithoutFeedbackSurvivesEarlierReadFailure() async throws {
+        var items = [sampleMessage]
+        var stalled: CheckedContinuation<Data, Error>?
+        var delay = false
+        let model = MenuModel { args, _ in
+            switch args {
+            case ["menu-status"]: return onePendingRequest
+            case ["menu-preview"]: return sampleMessage
+            case ["menu-review"]:
+                if delay { return try await withCheckedThrowingContinuation { stalled = $0 } }
+                return try summaries(items)
+            case ["menu-decision"]:
+                items.removeFirst()
+                return Data(#"{"state":"rejected","operation_id":"proposal-1"}"#.utf8)
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        items.append(try groupPreview())
+        delay = true
+        let arrival = Task { await page.refresh(model, background: true) }
+        await waitFor { stalled != nil }
+        delay = false
+        await page.decide(page.preview!, approve: false, model: model)
+        stalled?.resume(throwing: CocoaError(.fileReadUnknown))
+        await arrival.value
+        await page.refreshReceipt(model)
+        precondition(page.rows.map(\.id) == ["group"], "An old error discarded the post-decision refresh")
+        precondition(page.preview == nil && !model.hasUnconfirmedDecision)
     }
 
     @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
@@ -1868,6 +1908,7 @@ enum MenuTests {
         try await testArrivalKeepsFeedbackEditor()
         try await testReplacementWhileSelectingAnotherProposal()
         try await testReopeningBeforeOldQueueReadFinishes()
+        try await testDecisionWithoutFeedbackSurvivesEarlierReadFailure()
         try await testReviewQueue(approveMiddle: true)
         try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()

@@ -144,34 +144,50 @@ async fn feedback_expires_five_minutes_after_decision_even_after_receipt() {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let client = client::connect(&server).await;
-    let pending = call(&client, "reply_to_message", reply("first")).await;
-    let ticket = server.review().unwrap().unwrap();
+    let first = call(&client, "reply_to_message", reply("first")).await;
+    let second = call(&client, "reply_to_message", reply("second")).await;
     tokio::time::advance(Duration::from_secs(60)).await;
-    server
-        .acknowledge(&input(json!({"operation_id":pending["operation_id"],
-        "proof":ticket["proof"],"approve":false,"feedback":"Too formal"})))
-        .unwrap();
-    let first = call(&client, "get_operation", lookup(&pending)).await;
-    let ack = json!({"operation_id":pending["operation_id"],"receipt_code":first["receipt_code"]});
+    let comments = [(&first, "Too formal"), (&second, "Too long")];
+    // Both decisions share the same instant. Only decision order selects the receipt.
+    for (write, comment) in comments {
+        let ticket = server
+            .preview(write["operation_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        server
+            .acknowledge(&input(json!({"operation_id":write["operation_id"],
+            "proof":ticket["proof"],"approve":false,"feedback":comment})))
+            .unwrap();
+    }
+    let mut receipts = Vec::new();
     tokio::time::advance(Duration::from_secs(299)).await;
-    assert_eq!(
-        call(&client, "get_operation", lookup(&pending)).await["feedback"],
-        "Too formal"
-    );
-    assert_eq!(
-        call(&client, "acknowledge_feedback", ack.clone()).await["acknowledged"],
-        true
-    );
-    assert_eq!(server.review_page().unwrap()["receipt"]["received"], true);
+    for (write, comment) in comments {
+        let read = call(&client, "get_operation", lookup(write)).await;
+        assert_eq!(read["feedback"], comment);
+        let ack = json!({"operation_id":write["operation_id"],"receipt_code":read["receipt_code"]});
+        assert_eq!(
+            call(&client, "acknowledge_feedback", ack.clone()).await["acknowledged"],
+            true
+        );
+        let latest = &server.review_page().unwrap()["receipt"];
+        assert_eq!(latest["operation_id"], second["operation_id"]);
+        assert_eq!(
+            latest["received"],
+            write["operation_id"] == second["operation_id"]
+        );
+        receipts.push((write, ack));
+    }
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(server.review_page().unwrap()["receipt"].is_null());
-    let after = call(&client, "get_operation", lookup(&pending)).await;
-    assert_eq!(after["review_decision"], "declined");
-    assert!(after.get("feedback").is_none() && after.get("receipt_code").is_none());
-    assert_eq!(
-        call(&client, "acknowledge_feedback", ack).await["code"],
-        "operation_unavailable"
-    );
+    for (write, ack) in receipts {
+        let after = call(&client, "get_operation", lookup(write)).await;
+        assert_eq!(after["review_decision"], "declined");
+        assert!(after.get("feedback").is_none() && after.get("receipt_code").is_none());
+        assert_eq!(
+            call(&client, "acknowledge_feedback", ack).await["code"],
+            "operation_unavailable"
+        );
+    }
 }
 
 #[tokio::test]
@@ -766,4 +782,37 @@ async fn feedback_stays_out_of_profile_files_and_local_status() {
     server.shutdown().await.unwrap();
     drop(server);
     check_files(directory.path(), &private);
+}
+
+#[tokio::test]
+async fn verification_loss_discards_live_feedback_even_after_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let owner = tokio::spawn(crate::control::serve(server.clone()));
+    let client = client::connect(&server).await;
+    let pending = call(&client, "reply_to_message", reply("verification")).await;
+    review(&server, &pending, false, "Too formal")
+        .await
+        .unwrap();
+    let first = call(&client, "get_operation", lookup(&pending)).await;
+    assert_eq!(first["feedback"], "Too formal");
+    let ack = json!({"operation_id":pending["operation_id"],"receipt_code":first["receipt_code"]});
+    fake.0
+        .lock()
+        .unwrap()
+        .answers
+        .push_back(("/me?".into(), 503, json!({})));
+    let lost = call(&client, "get_operation", lookup(&pending)).await;
+    assert_eq!(lost, json!({"code":"offline","session_lost":true}));
+    let restored = call(&client, "get_operation", lookup(&pending)).await;
+    assert_eq!(restored["review_decision"], "declined");
+    assert!(restored.get("feedback").is_none() && restored.get("receipt_code").is_none());
+    assert_eq!(
+        call(&client, "acknowledge_feedback", ack).await["code"],
+        "operation_unavailable"
+    );
+    assert!(page(&server).await["receipt"].is_null());
+    owner.abort();
 }
