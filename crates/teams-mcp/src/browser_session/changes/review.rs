@@ -43,6 +43,7 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
     )
     .await;
     assert_eq!(pending["state"], "pending_review", "{pending}");
+    let pending = ordinary_status(pending);
     let operation_id = pending["operation_id"].as_str().unwrap();
     let rows = queue(&server).await;
     assert_eq!(rows.len(), 1);

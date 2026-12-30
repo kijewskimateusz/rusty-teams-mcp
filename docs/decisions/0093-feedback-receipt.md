@@ -38,6 +38,13 @@ is open, even when the queue size stays the same. Use the
 [existing local refresh](0076-menu-bar-readiness.md). Keep receipt
 details out of background status, the menu dot and pending count.
 
+The private queue response identifies the receipt by operation ID.
+After the owner submits a nonempty comment, display only its matching
+receipt during this visit. A failed submission or expired proposal
+could otherwise make the previous **Received** look like confirmation
+of the new comment. On reopening, show the latest recorded receipt.
+Keep the warning about an unconfirmed decision independent of receipt.
+
 Use the order in which the server recorded decisions. A decision without
 feedback leaves the latest status alone. If the owner comments on A and
 then B, a late acknowledgement for A can confirm only A. It cannot

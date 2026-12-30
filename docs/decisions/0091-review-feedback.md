@@ -77,9 +77,10 @@ automatic sending. Other ordinary sends keep their existing policy.
 
 ## Consequences
 
-- The assistant needs the per-message review option from
-  [#28](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/28)
-  (`require_approval: true`) for revisions. A prior
+- This extends [ADR 0087](0087-explicit-message-review.md). In addition
+  to explicit requests for review, the assistant uses `require_approval: true`
+  for revisions requested on decline. The new proposal needs a fresh key
+  and follows the existing access and retry rules. A prior
   [policy check](0074-message-sending-policy.md) cannot guarantee review.
   If the option is unavailable, explain the limitation and keep the
   revision unsent. Never retry without the requirement.

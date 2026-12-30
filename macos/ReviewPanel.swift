@@ -109,14 +109,13 @@ extension Panel {
                 else { Text("No changes waiting for approval.").foregroundStyle(.secondary).padding(.vertical) }
             }
             if !review.rows.isEmpty {
-                ViewThatFits(in: .vertical) {
-                    reviewRows.fixedSize(horizontal: false, vertical: true)
-                    ScrollViewReader { reader in
-                        ScrollView { reviewRows }
-                            .onChange(of: review.preview?.operationId) { _, selected in
-                                if let selected { reader.scrollTo(selected) }
-                            }
-                    }.frame(height: 486)
+                // Keep one editor when new rows make the queue scrollable.
+                ScrollViewReader { reader in
+                    ScrollView { reviewRows }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .onChange(of: review.preview?.operationId) { _, selected in
+                            if let selected { reader.scrollTo(selected) }
+                        }
                 }
                 .frame(maxHeight: 486)
             }
@@ -130,7 +129,7 @@ extension Panel {
             guard let next = review.rows.map(\.expires).min() else { return }
             do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow + 0.1))) }
             catch { return }
-            await review.refresh(model)
+            await review.refresh(model, background: true)
         }
     }
 

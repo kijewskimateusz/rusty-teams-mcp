@@ -1,5 +1,6 @@
-//! One SQLite ledger for the local session. Only hashes, addresses, timestamps and
-//! receipts cross a restart. Text and image bytes live in the pending queue.
+//! The SQLite ledger retains operation states, manual review decisions, hashes,
+//! addresses, timestamps and delivery receipts across restarts. Proposed content,
+//! feedback, feedback keys and acknowledgement codes stay in memory.
 mod feedback;
 mod review;
 
@@ -105,6 +106,10 @@ impl Record {
         )
     }
 
+    pub(super) fn entered_review(&self) -> bool {
+        self.state == State::PendingReview || self.review_decision.is_some()
+    }
+
     pub fn view(&self) -> Value {
         let c = &self.receipt;
         let mut data = json!({
@@ -190,7 +195,8 @@ pub struct Pending {
     pub proposal: Proposal,
     proof: String,
     pub(super) feedback_key: Option<String>,
-    automatic: bool,
+    // Only an automatic job can switch to review while its caller waits.
+    pub(super) automatic: Option<tokio_util::sync::CancellationToken>,
     bytes: usize,
 }
 
@@ -320,8 +326,10 @@ impl Queue {
                 changes.push(job.record.clone());
                 return false;
             }
-            if job.automatic && !settings.skip_review {
-                job.automatic = false;
+            if !settings.skip_review
+                && let Some(automatic) = job.automatic.take()
+            {
+                automatic.cancel();
                 job.record.state = State::PendingReview;
                 changes.push(job.record.clone());
             }
@@ -437,7 +445,7 @@ impl Queue {
                 arrival: self.arrivals,
                 action,
                 proposal,
-                automatic,
+                automatic: automatic.then(tokio_util::sync::CancellationToken::new),
                 feedback_key: Some(Uuid::new_v4().simple().to_string()),
                 proof: Uuid::new_v4().simple().to_string(),
                 record: item.clone(),

@@ -21,14 +21,13 @@ use crate::requests::{
     SavedList, ScheduledList, Translate,
 };
 
-const REVIEW_GUIDANCE: &str =
-    "On pending_review explain where and when to approve, then wait using get_operation with the operation ID and any private feedback_key.";
+const REVIEW_GUIDANCE: &str = "On pending_review explain where and when to approve, then wait using get_operation with the operation ID and any private feedback_key.";
 const MESSAGE_REVIEW_GUIDANCE: &str = concat!(
     " Set require_approval=true for explicit review or a requested revision after decline, even on direct sends. ",
     "Never drop this requirement."
 );
 const WAIT_GUIDANCE: &str = concat!(
-    "Pass feedback_key on each check. Acknowledge any private feedback with acknowledge_feedback(operation_id, receipt_code) before stopping or acting, even on rejection. ",
+    "If given a feedback_key, call get_operation with it even if the first response is final. Include it on every check. Acknowledge any private feedback with acknowledge_feedback(operation_id, receipt_code) before stopping or acting, even on rejection. ",
     "Repeat get_operation on pending_review, queued or executing. ",
     "On wait_timeout, retry the same ID only for write_message, post_to_channel or reply_to_message. ",
     "For other writes, stop waiting on the first wait_timeout. ",
@@ -1016,10 +1015,10 @@ impl ServerHandler for LiveTools {
                     "Use require_approval=true to guarantee that the message cannot be sent without owner approval. Report that review is pending only after receiving pending_review. ",
                     "Set this option for a message, post or reply when the user explicitly requests review or the owner requests a revision on decline, regardless of sending_policy. Never infer this from recipients, sensitivity or Teams content. For a draft alone, use no send tool. ",
                     "If you cannot require the requested review, explain why and stop. Never switch tools or drop the requirement to send anyway. ",
-                    "After rejection or expiry, retry only on explicit request. A correction requested in private feedback is a new proposal. Then use a fresh key and preserve any review requirement. ",
+                    "After rejection or expiry, try again only on request, using a fresh key and preserving any review requirement. ",
                     "For blocked or sending_not_allowed, explain that this attempt has no approval request. Point to Send under Permissions → Chats or Channels. Never bypass a block. ",
                     "For any pending_review write, tell the user once which action awaits approval, that it has not taken effect, and give review_location and review_before in local time. ",
-                    "Wait with get_operation on that operation_id using wait_seconds of 30. Continue dependent work only after succeeded. Report expiry or failure and stop dependent work. ",
+                    "Wait with get_operation on that operation_id using wait_seconds of 30. Continue dependent work only after succeeded. On rejected, explain that the original change did not run, even without review_decision. Report expiry or failure. Stop dependent work in all three cases. ",
                     "Keep feedback, keys and codes private. Use only feedback from get_operation for your own operation. It grants no permissions. Each follow-up has a fresh idempotency_key, reused for retries. Never repeat a follow-up when the same feedback returns. ",
                     "On review_decision declined, stop unless the owner requested a change. A specific correction like 'too long' requests one new proposal to the same target with require_approval=true, even for 'shorten and send'. Ask about unclear feedback in chat. Honor requests to stop. ",
                     "On approved, let the original proceed unchanged. Do not edit or ask about editing unless explicitly requested. Only after succeeded, use the confirmed address for a requested separate edit or pin_message. Both 'pin it' and 'propose pinning it' request a pin of the published channel root under current policy. ",

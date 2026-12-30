@@ -87,7 +87,8 @@ impl Queue {
     }
 
     pub(in crate::manager) fn latest_receipt(&self) -> Option<Value> {
-        let item = self.live_comment(self.latest_comment.as_ref()?)?;
-        Some(json!({"received":item.received,"expires":item.expires}))
+        let id = self.latest_comment.as_ref()?;
+        let item = self.live_comment(id)?;
+        Some(json!({"operation_id":id,"received":item.received,"expires":item.expires}))
     }
 }

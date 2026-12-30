@@ -107,7 +107,7 @@ from GitHub Actions to a local Mac.
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 | [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
 | [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
-| [0087](0087-explicit-message-review.md) | Proposed for this fork — Require owner approval for a single message |
+| [0087](0087-explicit-message-review.md) | Proposed for this fork — Require owner approval for a single message. [0091](0091-review-feedback.md) extends the requirement to revisions requested on decline. Ordinary sends and retry matching stay the same. |
 | [0090](0090-cancel-start-port.md) | Proposed for this fork — Keep port edits in the open panel and restore the saved port on cancellation |
 | [0091](0091-review-feedback.md) | Proposed for this fork — Report the owner's review decision separately from the Teams outcome. [0092](0092-feedback-access.md) limits comment access. [0093](0093-feedback-receipt.md) adds a separate receipt for the latest comment. |
 | [0092](0092-feedback-access.md) | Proposed for this fork — Limit private feedback to the requesting assistant for five minutes. [0093](0093-feedback-receipt.md) adds a receipt with the same expiry. |

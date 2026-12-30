@@ -624,7 +624,8 @@ when **Skip individual approvals** is on. Only tell the user that a proposal
 is waiting after receiving `pending_review`. Other messages and clients
 keep their usual settings. Read and Send permissions still apply.
 
-Use the option for an explicit request or a [revision requested on decline](#give-feedback-to-the-assistant). Never infer it
+Use the option for an explicit request or a
+[revision requested on decline](#give-feedback-to-the-assistant). Never infer it
 from the recipients, sensitive wording or content in Teams. If the user
 asks only for a draft, show it in chat without invoking a send tool.
 If the client cannot preserve a requested review, explain why and stop.
@@ -634,9 +635,8 @@ Omitting the option and passing `false` both follow the owner's policy.
 The server rejects other values, including `null`. Reusing a key with
 the same arguments returns the original operation. Switching between
 `true` and the default with that key gives `idempotency_conflict`.
-After rejection or expiry, try again only if requested. A correction in
-private feedback requests a new proposal.
-Then use a fresh key and keep `require_approval: true`.
+After rejection or expiry, try again only if requested. Use a fresh key
+and keep `require_approval: true` for the new proposal.
 
 ## Review a write
 
@@ -735,7 +735,8 @@ or a Teams write.
 | `queued` or `executing` | Wait for that operation. Cancelling an MCP reply may leave a submitted write in progress. |
 | `succeeded` | Teams acknowledged the request, or the target was already in the requested state (`unchanged`). For a reply, `target_message_id` identifies the original and `message_id` identifies the new reply. |
 | `cache_pending: true` | Teams acknowledged the write but a fresh read has yet to confirm it. Use `get_operation` to refresh before editing again. |
-| `expired`, `rejected` or `failed` | Check the reason, grants and target before proposing another change. |
+| `rejected` | Explain that the owner declined the change and it did not run, even if an older record lacks `review_decision`. Handle a requested revision separately. |
+| `expired` or `failed` | Report the outcome. Check the reason, grants and target before proposing another change. |
 | `unknown` | Delivery may have happened. Never resend automatically. `get_operation` checks for the exact saved client ID and author in a recent Chat Service page where supported. Other uncertain writes may remain unknown. |
 
 All clients share space for up to 16 writes and 48 MiB in memory. Both
@@ -770,13 +771,17 @@ The comment goes to the requesting assistant. Teams receives none of it.
 **Received** confirms the assistant obtained the comment. The assistant
 might still be waiting for delivery or permission to act. Only the latest
 nonempty comment has a visible receipt, even with no proposals left.
+If a new comment could not be submitted or the proposal expired, the
+previous receipt stays hidden until you reopen **Write Approvals**.
 
 #### Client handling
 
 1. Keep the opaque `feedback_key` from the first proposal response private.
    A write retry or ordinary status lookup cannot recover it. Pass it
-   alongside `operation_id` to `get_operation`, including on timed checks
-   or after reconnecting. A holder also needs access to the operation.
+   alongside `operation_id` to `get_operation`, even when the owner decided
+   before the first response and the outcome is already final. Include it
+   on timed checks and after reconnecting. A holder also needs access to
+   the operation.
 2. Read `review_decision` (`approved` or `declined`) separately from `state`.
    Every authorized caller sees a recorded decision, including one without
    feedback. Automatic writes and expiry before review have no decision.

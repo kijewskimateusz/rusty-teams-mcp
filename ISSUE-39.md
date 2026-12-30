@@ -94,7 +94,7 @@ which goes to Teams.
 
 | Exchange | Fields and behavior |
 |---|---|
-| First write response requiring review | Return an opaque random `feedback_key` for this operation, including when an automatic write falls back to review. An identical retry returns ordinary status only. Losing the first response loses the key. |
+| First write response requiring review | Return an opaque random `feedback_key` for this operation, including when an automatic write falls back to review and the owner decides before the response. An identical retry returns ordinary status only. Losing the first response loses the key. |
 | Ordinary operation result | Include `review_decision` as `approved` or `declined` once recorded. Keep `state` independent. A decline yields `rejected`. An approved write can still expire or fail. Omit the decision for automatic writes, expiry before review and older records without a decision. |
 | `get_operation` | Accept optional `feedback_key` alongside `operation_id`, with or without `wait_seconds`. A matching key and a live comment add `feedback` and an independent random `receipt_code` to that caller's result. Repeat reads return the same pair, even after acknowledgement. Otherwise return ordinary status. |
 | `acknowledge_feedback` | Accept `operation_id` and `receipt_code`. Return `{"acknowledged":true}` for the first valid call and retries during the window. Give the same unavailable result for missing, expired or mismatched receipts. Never echo the code or text. |
@@ -127,9 +127,9 @@ and operation deadlines
 ([#38](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/38))
 unchanged. Exclude in-place changes to pending proposals and notifications.
 
-Revisions require the per-message guarantee from
-[#28](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/28)
-or an equivalent server check. Use `require_approval: true` on
+Revisions require the [per-message guarantee](docs/decisions/0087-explicit-message-review.md)
+from [#28](https://github.com/kijewskimateusz/rusty-teams-mcp/issues/28).
+Use `require_approval: true` on
 `write_message`, `post_to_channel` or `reply_to_message`. Checking policy
 before submitting leaves time for settings to change. If the guarantee is
 unavailable, explain why the revision remains unsent. Never retry without it.

@@ -611,15 +611,14 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func reviewQueue() async throws -> ReviewSnapshot {
-        let snapshot = try ReviewSnapshot.decode(await reviewData())
-        current.pendingMessages = snapshot.rows.isEmpty ? nil : snapshot.rows.count
-        return snapshot
+    func reviewQueue(background: Bool) async throws -> ReviewSnapshot {
+        if !background { return try ReviewSnapshot.decode(await reviewData()) }
+        guard canReview else { throw CocoaError(.fileReadUnknown) }
+        return try ReviewSnapshot.decode(await request([Action.review.rawValue], nil))
     }
 
-    func feedbackReceipt() async throws -> FeedbackReceipt? {
-        guard canReview else { throw CocoaError(.fileReadUnknown) }
-        return try ReviewSnapshot.decode(await request([Action.review.rawValue], nil)).receipt
+    func updateReviewCount(_ count: Int) {
+        current.pendingMessages = count == 0 ? nil : count
     }
 
     func reviewMessage(_ id: String) async throws -> MessagePreview? {

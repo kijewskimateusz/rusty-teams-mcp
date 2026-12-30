@@ -25,12 +25,13 @@ can read that decision for the remaining journal lifetime, up to seven
 days from creation. Never infer approval from a successful write or from
 a record created before this change.
 
-Give the original caller a random `feedback_key` for one operation when
-its submission returns a proposal for review. Only the original submission
-can issue the key, including when an automatic write returns to review
-before dispatch. Never include it in a status response or reissue it on
-an identical retry. Keep it separate from the owner's one-use proof and
-the client's idempotency key.
+Give the original caller a random `feedback_key` when its operation enters
+review, including an automatic write returned to review before dispatch.
+The owner may already have decided by the time the first response leaves.
+Return the operation ID, current authorized status and key even then.
+An empty comment leaves the key unusable. Never include the key in a
+status lookup or reissue it on an identical retry. Keep it separate from
+the owner's one-use proof and the client's idempotency key.
 
 Pass the key alongside `operation_id` on immediate or timed `get_operation`
 calls. After the ordinary account and scope checks, attach the comment

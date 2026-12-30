@@ -83,7 +83,7 @@ async fn channel_post_requires_review_even_if_the_policy_changes_before_submissi
 
     let arguments = json!({"conversation_id":CHANNEL, "subject":"Planning", "text":"Update",
         "idempotency_key":"review-post", "require_approval":true});
-    let pending = call(&client, "post_to_channel", arguments.clone()).await;
+    let pending = ordinary_status(call(&client, "post_to_channel", arguments.clone()).await);
     assert_eq!(pending["state"], "pending_review", "{pending}");
     assert!(fake.sent().is_empty());
     let ticket = server.review().unwrap().unwrap();
@@ -126,7 +126,13 @@ async fn two_clients_share_one_explicit_review_for_each_reply_target() {
             call(&second_client, "reply_to_message", arguments.clone())
         );
         assert_eq!(pending["state"], "pending_review", "{pending}");
-        assert_eq!(pending, duplicate);
+        let (original, retry) = if pending.get("feedback_key").is_some() {
+            (pending, duplicate)
+        } else {
+            (duplicate, pending)
+        };
+        let pending = ordinary_status(original);
+        assert_eq!(pending, retry);
         assert_eq!(pending["review_location"], "Teams MCP → Write Approvals");
         assert_eq!(pending["next_action"], "wait_for_owner_approval");
         assert_eq!(pending["target_message_id"], target["message_id"]);
@@ -215,7 +221,7 @@ async fn only_boolean_review_requests_are_valid_and_false_keeps_the_owner_policy
 
         skip(&server, false);
         arguments["require_approval"] = json!(false);
-        let pending = call(&client, name, arguments.clone()).await;
+        let pending = ordinary_status(call(&client, name, arguments.clone()).await);
         assert_eq!(pending["state"], "pending_review", "{name}: {pending}");
         arguments
             .as_object_mut()
@@ -331,7 +337,7 @@ async fn explicit_review_survives_policy_changes_without_affecting_other_sends()
     skip(&server, false);
     skip(&server, true);
     hold.notify_one();
-    let pending = answer(first).await;
+    let pending = ordinary_status(answer(first).await);
     assert_eq!(pending["state"], "pending_review", "{pending}");
 
     let mut ordinary = arguments.clone();

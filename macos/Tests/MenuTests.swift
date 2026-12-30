@@ -739,7 +739,7 @@ enum MenuTests {
     @MainActor static func testReceiptRefreshAndExpiry() async throws {
         let expires = Date.now.addingTimeInterval(300).ISO8601Format()
         func response(_ received: Bool) throws -> Data {
-            let receipt: [String:Any] = ["received":received, "expires":expires]
+            let receipt: [String:Any] = ["operation_id":"proposal-1", "received":received, "expires":expires]
             return try JSONSerialization.data(withJSONObject: ["rows":[], "receipt":receipt])
         }
         var stalled: CheckedContinuation<Data, Never>?
@@ -784,7 +784,7 @@ enum MenuTests {
         var waiting: CheckedContinuation<Data, Never>?
         var count = 0
         let date = Date.now.addingTimeInterval(0.35).ISO8601Format(.init(includingFractionalSeconds: true))
-        let receipt: [String:Any] = ["received":false, "expires":date]
+        let receipt: [String:Any] = ["operation_id":"proposal-1", "received":false, "expires":date]
         let payload = try JSONSerialization.data(withJSONObject: ["rows":[], "receipt":receipt])
         let model = MenuModel { args, _ in
             if args == ["menu-status"] { return emptyQueue }
@@ -814,7 +814,7 @@ enum MenuTests {
                 if decided && unavailable { throw CocoaError(.fileReadUnknown) }
                 let rows = try summaries(decided ? [] : [sampleMessage])
                 var snapshot = try JSONSerialization.jsonObject(with: rows) as! [String:Any]
-                snapshot["receipt"] = ["received": !decided, "expires": Date.now.addingTimeInterval(300).ISO8601Format()]
+                snapshot["receipt"] = ["operation_id": decided ? "proposal-1" : "previous", "received": !decided, "expires": Date.now.addingTimeInterval(300).ISO8601Format()]
                 return try JSONSerialization.data(withJSONObject: snapshot)
             case ["menu-preview"]: return sampleMessage
             case ["menu-decision"]:
@@ -835,6 +835,197 @@ enum MenuTests {
         unavailable = false
         await page.refreshReceipt(model)
         precondition(page.receipt?.received == false)
+    }
+
+    @MainActor static func testUnrecordedCommentCannotInheritReceipt() async throws {
+        for expired in [true, false] {
+            var attempted = false
+            let expires = Date.now.addingTimeInterval(300).ISO8601Format()
+            let model = MenuModel { args, _ in
+                switch args {
+                case ["menu-status"]: return attempted && expired ? emptyQueue : onePendingRequest
+                case ["menu-review"]:
+                    let rows = try summaries(attempted && expired ? [] : [sampleMessage])
+                    var snapshot = try JSONSerialization.jsonObject(with: rows) as! [String:Any]
+                    snapshot["receipt"] = ["operation_id":"previous", "received":true, "expires":expires]
+                    return try JSONSerialization.data(withJSONObject: snapshot)
+                case ["menu-preview"]: return sampleMessage
+                case ["menu-decision"]:
+                    attempted = true
+                    if expired { return Data(#"{"state":"expired"}"#.utf8) }
+                    throw CocoaError(.fileReadUnknown)
+                default: preconditionFailure("Unexpected helper")
+                }
+            }
+            await model.refresh()
+            let page = MessageReviewPage()
+            await page.load(model)
+            precondition(page.receipt?.received == true)
+            let item = page.preview!
+            page.addFeedback(for: item)
+            page.feedback(for: item)!.wrappedValue = "Make it shorter"
+            await page.decide(item, approve: false, model: model)
+            await page.refreshReceipt(model)
+            precondition(page.receipt == nil, "Old receipt returned after unsuccessful decision")
+            await page.refresh(model)
+            precondition(page.receipt == nil && model.hasUnconfirmedDecision == !expired)
+            page.close()
+            await page.load(model)
+            precondition(page.receipt?.received == true && model.hasUnconfirmedDecision == !expired)
+        }
+    }
+
+    @MainActor static func testQueueCannotUndoReceipt() async throws {
+        let expires = Date.now.addingTimeInterval(300).ISO8601Format()
+        func response(_ received: Bool) throws -> Data {
+            let receipt: [String:Any] = ["operation_id":"comment", "received":received, "expires":expires]
+            return try JSONSerialization.data(withJSONObject: ["rows":[], "receipt":receipt])
+        }
+        var poll: CheckedContinuation<Data, Never>?
+        var list: CheckedContinuation<Data, Never>?
+        var reads = 0
+        var acknowledged = false
+        let model = MenuModel { args, _ in
+            if args == ["menu-status"] { return emptyQueue }
+            precondition(args == ["menu-review"])
+            reads += 1
+            if reads == 2 { return await withCheckedContinuation { poll = $0 } }
+            if reads == 3 && !acknowledged { return await withCheckedContinuation { list = $0 } }
+            return try response(acknowledged)
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let polling = Task { await page.refreshReceipt(model) }
+        await waitFor { poll != nil }
+        var refreshed = false
+        let refresh = Task { await page.refresh(model); refreshed = true }
+        await waitFor { list != nil || refreshed }
+        acknowledged = true
+        poll?.resume(returning: try response(true))
+        await polling.value
+        precondition(page.receipt?.received == true)
+        list?.resume(returning: try response(false))
+        await refresh.value
+        precondition(page.receipt?.received == true, "The queue replaced a confirmed receipt")
+    }
+
+    @MainActor static func testLostDecisionReconcilesDraftsAtSameCount() async throws {
+        var recorded = false
+        let model = MenuModel { args, _ in
+            switch args {
+            case ["menu-status"]: return onePendingRequest
+            case ["menu-preview"]: return sampleMessage
+            case ["menu-review"]:
+                if !recorded { return try summaries([sampleMessage]) }
+                let rows = try summaries([groupPreview()])
+                var snapshot = try JSONSerialization.jsonObject(with: rows) as! [String:Any]
+                snapshot["receipt"] = ["operation_id":"proposal-1", "received":true,
+                                       "expires":Date.now.addingTimeInterval(300).ISO8601Format()]
+                return try JSONSerialization.data(withJSONObject: snapshot)
+            case ["menu-decision"]:
+                precondition(!recorded)
+                recorded = true
+                throw CocoaError(.fileReadUnknown)
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let first = page.preview!
+        page.addFeedback(for: first)
+        page.feedback(for: first)!.wrappedValue = "Make it shorter"
+        await page.decide(first, approve: false, model: model)
+        await page.refreshReceipt(model)
+        precondition(page.feedback(for: first) == nil, "The removed proposal still has a private draft")
+        precondition(page.receipt?.received == true && model.hasUnconfirmedDecision)
+        precondition(page.rows.map(\.id) == ["group"] && page.preview == nil)
+    }
+
+    @MainActor static func testInitialReceiptReadRecoversWithNoProposals() async throws {
+        var unavailable = true
+        let model = MenuModel { args, _ in
+            if args == ["menu-status"] { return emptyQueue }
+            precondition(args == ["menu-review"])
+            if unavailable { throw CocoaError(.fileReadUnknown) }
+            let receipt: [String:Any] = ["operation_id":"previous", "received":true,
+                                        "expires":Date.now.addingTimeInterval(300).ISO8601Format()]
+            return try JSONSerialization.data(withJSONObject: ["rows":[], "receipt":receipt])
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        precondition(page.receipt == nil && !page.outcome.isEmpty)
+        unavailable = false
+        await page.refreshReceipt(model)
+        precondition(page.receipt?.received == true && page.rows.isEmpty && page.outcome.isEmpty)
+    }
+
+    @MainActor static func testArrivalKeepsFeedbackEditor() async throws {
+        _ = NSApplication.shared
+        func pending(_ data: Data) throws -> Data {
+            var proposal = try JSONSerialization.jsonObject(with: data) as! [String:Any]
+            proposal["expires"] = Date.now.addingTimeInterval(300).ISO8601Format()
+            return try JSONSerialization.data(withJSONObject: proposal)
+        }
+        let message = try pending(sampleMessage)
+        var items = [message]
+        var stalled: CheckedContinuation<Data, Never>?
+        let model = MenuModel { args, _ in
+            switch args {
+            case ["menu-status"]:
+                return try JSONSerialization.data(withJSONObject: ["server":"active", "state":"ready",
+                    "verified":true, "pending_messages":items.count])
+            case ["menu-preview"]: return message
+            case ["menu-review"]:
+                if items.count == 1 { return try summaries(items) }
+                return await withCheckedContinuation { stalled = $0 }
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let item = page.preview!
+        page.addFeedback(for: item)
+        let panel = Panel(model: model, setup: ClientSetup(status: model.current), permissions: PermissionPage(),
+                          review: page, quit: {})
+        let view = NSHostingView(rootView: panel)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: view.fittingSize),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func field(_ view: NSView) -> NSTextField? {
+            if let text = view as? NSTextField, text.isEditable { return text }
+            for child in view.subviews {
+                if let text = field(child) { return text }
+            }
+            return nil
+        }
+        view.layoutSubtreeIfNeeded()
+        await waitFor { field(view) != nil }
+        let input = field(view)!
+        precondition(window.makeFirstResponder(input))
+        let editor = input.currentEditor() as! NSTextView
+        editor.insertText("Please shor", replacementRange: editor.selectedRange())
+        await waitFor { page.feedback(for: item)?.wrappedValue == "Please shor" }
+        for index in 1...6 {
+            var group = try JSONSerialization.jsonObject(with: groupPreview()) as! [String:Any]
+            group["operation_id"] = "group-\(index)"
+            items.append(try pending(JSONSerialization.data(withJSONObject: group)))
+        }
+        await model.refresh()
+        await waitFor { stalled != nil }
+        view.layoutSubtreeIfNeeded()
+        precondition(input.currentEditor() === editor, "Background refresh ended editing")
+        editor.insertText("ten", replacementRange: editor.selectedRange())
+        stalled?.resume(returning: try summaries(items))
+        await waitFor { page.rows.count == items.count }
+        view.layoutSubtreeIfNeeded()
+        precondition(input.currentEditor() === editor && editor.selectedRange().location == 14 && !input.isHiddenOrHasHiddenAncestor, "Scrolling replaced the editor")
+        precondition(page.feedback(for: item)?.wrappedValue == "Please shorten")
     }
 
     @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
@@ -1005,7 +1196,7 @@ enum MenuTests {
             if !dropReceipt {
                 let expires = Date.now.addingTimeInterval(300).ISO8601Format()
                 for received in [false, true] {
-                    let status: [String:Any] = ["received":received, "expires":expires]
+                    let status: [String:Any] = ["operation_id":"proposal-1", "received":received, "expires":expires]
                     try respond(to: "review_page", with: ["Ok":["rows":[], "receipt":status]])
                 }
             }
@@ -1583,6 +1774,11 @@ enum MenuTests {
         try await testReceiptRefreshAndExpiry()
         try await testReceiptExpiresDuringStalledRead()
         try await testOldReceiptCannotConfirmANewComment()
+        try await testUnrecordedCommentCannotInheritReceipt()
+        try await testQueueCannotUndoReceipt()
+        try await testLostDecisionReconcilesDraftsAtSameCount()
+        try await testInitialReceiptReadRecoversWithNoProposals()
+        try await testArrivalKeepsFeedbackEditor()
         try await testReviewQueue(approveMiddle: true)
         try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()
@@ -1847,7 +2043,7 @@ enum MenuTests {
                         let data = try summaries(demoQueue)
                         guard name == "review-feedback" else { return data }
                         var snapshot = try JSONSerialization.jsonObject(with: data) as! [String:Any]
-                        snapshot["receipt"] = ["received":true, "expires":Date.now.addingTimeInterval(300).ISO8601Format()]
+                        snapshot["receipt"] = ["operation_id":"previous", "received":true, "expires":Date.now.addingTimeInterval(300).ISO8601Format()]
                         return try JSONSerialization.data(withJSONObject: snapshot)
                     case ["menu-preview"]:
                         let id = try JSONDecoder().decode(String.self, from: input!)

@@ -34,7 +34,7 @@ struct Panel: View {
             review.lock(during: model.busy)
         } else if review.open, previous.pendingMessages != snapshot.pendingMessages,
                   review.rows.count != (snapshot.pendingMessages ?? 0) {
-            Task { await review.refresh(model) }
+            Task { await review.refresh(model, background: true) }
         }
     }
 

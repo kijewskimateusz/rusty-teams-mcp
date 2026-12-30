@@ -246,7 +246,7 @@ impl Manager {
                         .queue
                         .previous(&access.lock().unwrap(), action.key(), &digest)?
                 {
-                    return Ok((old, None));
+                    return Ok((old, None, None));
                 }
                 check_submission(&local)?;
             }
@@ -289,29 +289,29 @@ impl Manager {
                 bytes + size,
                 draft,
             )?;
-            let key = local.queue.pending[&item.operation_id].feedback_key.clone();
-            Ok((item, key))
+            let pending = &local.queue.pending[&item.operation_id];
+            Ok((
+                item,
+                pending.feedback_key.clone(),
+                pending.automatic.clone(),
+            ))
         };
         let result = timeout(READ_LIMIT, reserve)
             .await
             .unwrap_or(Err(Failure::RequestTimeout));
         // Hand off a new job before yielding the tab or awaiting another RPC.
         // A retry can observe a queued job but can never start a second worker.
-        let mut queued = None;
-        let mut feedback_key = None;
-        let result = result.map(|(item, fresh)| {
-            let view = item.view();
-            if fresh.is_some() {
-                feedback_key = fresh;
+        let result = result.map(|(item, key, automatic)| {
+            if key.is_some() {
                 self.expire_later(item.clone());
-                if item.state == State::Queued {
-                    let manager = self.clone();
-                    queued = Some(tokio::spawn(async move {
-                        manager.execute_job(item, loss).await
-                    }));
-                }
             }
-            view
+            let queued = automatic.map(|automatic| {
+                let manager = self.clone();
+                let job = item.clone();
+                let task = tokio::spawn(async move { manager.execute_job(job, loss).await });
+                (automatic, task)
+            });
+            (item, key, queued)
         });
         let result = self
             .finish_request(&mut active, stage, result, &generation)
@@ -322,22 +322,35 @@ impl Manager {
                 }
                 error
             })?;
-        if queued.is_none() {
+        let (item, feedback_key, queued) = result;
+        if let Some((automatic, task)) = queued {
+            drop(active);
+            // The owner can decide before the automatic worker resumes. Follow the
+            // recorded operation as soon as review begins, independently of delivery.
+            tokio::select! {
+                biased;
+                _ = automatic.cancelled() => {}
+                result = task => if !automatic.is_cancelled() {
+                    return result.map_err(|_| Failure::OperationUnavailable)?;
+                }
+            }
+        } else {
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
+            scope.authorize(&access.lock().unwrap())?;
             local.verified();
         }
-        drop(active);
-        let mut view = match queued {
-            Some(task) => task.await.map_err(|_| Failure::OperationUnavailable)??,
-            None => {
-                scope.authorize(&access.lock().unwrap())?;
-                result
-            }
+        let Some(key) = feedback_key else {
+            return Ok(item.view());
         };
-        if view["state"] == "pending_review"
-            && let Some(key) = feedback_key
-        {
+        // A decision may also race an initially manual submission while the tab parks.
+        let local = self.local.lock().unwrap();
+        local.check(&generation)?;
+        let current = local
+            .queue
+            .get(&access.lock().unwrap(), &item.operation_id)?;
+        let mut view = current.view();
+        if current.entered_review() {
             view["feedback_key"] = Value::String(key);
         }
         Ok(view)

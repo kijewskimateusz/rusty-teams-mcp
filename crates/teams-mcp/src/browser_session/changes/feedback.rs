@@ -1,3 +1,4 @@
+mod follow_ups;
 use super::client::{call, http_clients};
 use super::*;
 use crate::control::owner_request;
@@ -22,22 +23,22 @@ async fn declined_reply_returns_feedback_only_to_the_requester() {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, b, http) = http_clients(&server).await;
-    let pending = call(&a, "reply_to_message", reply("first")).await;
+    let (requesting_client, other_client, http) = http_clients(&server).await;
+    let pending = call(&requesting_client, "reply_to_message", reply("first")).await;
     let id = &pending["operation_id"];
     assert!(pending["feedback_key"].is_string(), "{pending}");
-    let retry = call(&b, "reply_to_message", reply("first")).await;
+    let retry = call(&other_client, "reply_to_message", reply("first")).await;
     assert_eq!(retry["operation_id"], *id);
     assert!(retry.get("feedback_key").is_none());
     review(&server, &pending, false, "Shorten to two sentences")
         .await
         .unwrap();
-    let plain = call(&b, "get_operation", json!({"operation_id":id})).await;
+    let plain = call(&other_client, "get_operation", json!({"operation_id":id})).await;
     assert_eq!(plain["review_decision"], "declined");
     assert_eq!(plain["state"], "rejected");
     assert!(plain.get("feedback").is_none());
     let keyed = json!({"operation_id":id,"feedback_key":pending["feedback_key"]});
-    let result = call(&a, "get_operation", keyed).await;
+    let result = call(&requesting_client, "get_operation", keyed).await;
     assert_eq!(result["feedback"], "Shorten to two sentences");
     assert_eq!(result["review_decision"], "declined");
     assert!(fake.sent().is_empty());
@@ -62,35 +63,74 @@ async fn only_acknowledging_the_latest_comment_marks_it_received() {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, b, http) = http_clients(&server).await;
-    let first = call(&a, "reply_to_message", reply("first")).await;
-    let second = call(&b, "reply_to_message", reply("second")).await;
+    let (first_client, second_client, http) = http_clients(&server).await;
+    let first = call(&first_client, "reply_to_message", reply("first")).await;
+    let second = call(&second_client, "reply_to_message", reply("second")).await;
     review(&server, &second, false, "Too formal").await.unwrap();
     review(&server, &first, false, "Too long").await.unwrap();
-    let one = call(&a, "get_operation", lookup(&first)).await;
-    let two = call(&b, "get_operation", lookup(&second)).await;
-    assert!(one["receipt_code"].is_string());
-    assert_ne!(one["receipt_code"], first["feedback_key"]);
-    assert_eq!(one["feedback"], "Too long");
-    assert_eq!(two["feedback"], "Too formal");
+    let first_feedback = call(&first_client, "get_operation", lookup(&first)).await;
+    let second_feedback = call(&second_client, "get_operation", lookup(&second)).await;
+    assert!(first_feedback["receipt_code"].is_string());
+    assert_ne!(first_feedback["receipt_code"], first["feedback_key"]);
+    assert_eq!(first_feedback["feedback"], "Too long");
+    assert_eq!(second_feedback["feedback"], "Too formal");
+    for (operation, other) in [(&first, &second), (&second, &first)] {
+        let arguments = json!({"operation_id":operation["operation_id"],
+            "feedback_key":other["feedback_key"]});
+        let request = rmcp::model::CallToolRequestParams::new("get_operation")
+            .with_arguments(arguments.as_object().unwrap().clone());
+        let reply = first_client.call_tool(request).await.unwrap();
+        let ordinary = call(
+            &first_client,
+            "get_operation",
+            json!({"operation_id":operation["operation_id"]}),
+        )
+        .await;
+        assert_eq!(ordinary["state"], "rejected");
+        assert_eq!(reply.structured_content.as_ref().unwrap(), &ordinary);
+        let text = &reply.content[0].as_text().unwrap().text;
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), ordinary);
+        for private in ["feedback", "feedback_key", "receipt_code"] {
+            assert!(ordinary.get(private).is_none());
+        }
+    }
     let ack = |write: &Value, answer: &Value| json!({"operation_id":write["operation_id"],"receipt_code":answer["receipt_code"]});
-    let wrong = call(&a, "acknowledge_feedback", ack(&first, &two)).await;
+    let wrong = call(
+        &first_client,
+        "acknowledge_feedback",
+        ack(&first, &second_feedback),
+    )
+    .await;
     assert_eq!(wrong["code"], "operation_unavailable");
     assert_eq!(
-        call(&b, "acknowledge_feedback", ack(&second, &two)).await,
+        call(
+            &second_client,
+            "acknowledge_feedback",
+            ack(&second, &second_feedback)
+        )
+        .await,
         json!({"acknowledged":true})
     );
     let before = page(&server).await;
     assert_eq!(before["rows"], json!([]));
     assert_eq!(before["receipt"]["received"], false);
+    assert_eq!(before["receipt"]["operation_id"], first["operation_id"]);
     assert!(!before.to_string().contains("Too"));
     for _ in 0..2 {
         assert_eq!(
-            call(&a, "acknowledge_feedback", ack(&first, &one)).await,
+            call(
+                &first_client,
+                "acknowledge_feedback",
+                ack(&first, &first_feedback)
+            )
+            .await,
             json!({"acknowledged":true})
         );
         assert_eq!(page(&server).await["receipt"]["received"], true);
-        assert_eq!(call(&a, "get_operation", lookup(&first)).await, one);
+        assert_eq!(
+            call(&first_client, "get_operation", lookup(&first)).await,
+            first_feedback
+        );
     }
     assert!(fake.sent().is_empty());
     owner.abort();
@@ -142,17 +182,26 @@ async fn revocation_permanently_removes_only_the_affected_feedback() {
     grant(&server, Some(CHAT), &[Send], false).await;
     grant(&server, Some(CHANNEL), &[Send], false).await;
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, b, http) = http_clients(&server).await;
+    let (channel_client, chat_client, http) = http_clients(&server).await;
     let post = call(
-        &a,
+        &channel_client,
         "post_to_channel",
         json!({"conversation_id":CHANNEL,"text":"News","idempotency_key":"post"}),
     )
     .await;
-    let msg = call(&b, "reply_to_message", reply("second")).await;
+    let chat_reply = call(&chat_client, "reply_to_message", reply("second")).await;
     review(&server, &post, false, "Keep this").await.unwrap();
-    review(&server, &msg, false, "Remove this").await.unwrap();
-    let seen = call(&b, "get_operation", lookup(&msg)).await;
+    review(&server, &chat_reply, false, "Remove this")
+        .await
+        .unwrap();
+    let seen = call(&chat_client, "get_operation", lookup(&chat_reply)).await;
+    assert_eq!(seen["feedback"], "Remove this");
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
+    let mut wait = lookup(&chat_reply);
+    wait["wait_seconds"] = json!(30);
+    let waiting = client::start_call(&chat_client, "get_operation", wait).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
     edit(
         &server,
         crate::PermissionChange {
@@ -161,22 +210,34 @@ async fn revocation_permanently_removes_only_the_affected_feedback() {
         },
     );
     grant(&server, Some(CHAT), &[Send], false).await;
+    hold.notify_one();
+    let rmcp::model::ServerResult::CallToolResult(denied) = waiting.await_response().await.unwrap()
+    else {
+        panic!("expected tool response")
+    };
+    let expected = json!({"code":"access_denied","session_lost":false});
+    assert_eq!(denied.structured_content.as_ref().unwrap(), &expected);
+    assert_eq!(
+        serde_json::from_str::<Value>(&denied.content[0].as_text().unwrap().text).unwrap(),
+        expected
+    );
     assert!(page(&server).await["receipt"].is_null());
-    let restored = call(&b, "get_operation", lookup(&msg)).await;
+    let restored = call(&chat_client, "get_operation", lookup(&chat_reply)).await;
     assert_eq!(restored["review_decision"], "declined");
     assert!(restored.get("feedback").is_none());
-    let ack = json!({"operation_id":msg["operation_id"],"receipt_code":seen["receipt_code"]});
+    let ack =
+        json!({"operation_id":chat_reply["operation_id"],"receipt_code":seen["receipt_code"]});
     assert_eq!(
-        call(&b, "acknowledge_feedback", ack).await["code"],
+        call(&chat_client, "acknowledge_feedback", ack).await["code"],
         "operation_unavailable"
     );
     assert_eq!(
-        call(&a, "get_operation", lookup(&post)).await["feedback"],
+        call(&channel_client, "get_operation", lookup(&post)).await["feedback"],
         "Keep this"
     );
     server.disconnect_clients();
     assert!(
-        call(&a, "get_operation", lookup(&post))
+        call(&channel_client, "get_operation", lookup(&post))
             .await
             .get("feedback")
             .is_none()
@@ -220,34 +281,37 @@ async fn revision_requires_fresh_approval_even_after_enabling_direct_sends() {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, _other, http) = http_clients(&server).await;
-    let first = call(&a, "reply_to_message", reply("first")).await;
+    let (requesting_client, _other_client, http) = http_clients(&server).await;
+    let first = call(&requesting_client, "reply_to_message", reply("first")).await;
     review(&server, &first, false, "Shorten to two sentences and send")
         .await
         .unwrap();
-    let outcome = call(&a, "get_operation", lookup(&first)).await;
+    let outcome = call(&requesting_client, "get_operation", lookup(&first)).await;
     assert_eq!(outcome["review_decision"], "declined");
     let ack = json!({"operation_id":first["operation_id"],"receipt_code":outcome["receipt_code"]});
     assert_eq!(
-        call(&a, "acknowledge_feedback", ack).await["acknowledged"],
+        call(&requesting_client, "acknowledge_feedback", ack).await["acknowledged"],
         true
     );
     skip(&server, true);
     let mut revision = reply("revision");
     revision["text"] = json!("First. Second.");
     revision["require_approval"] = json!(true);
-    let second = call(&a, "reply_to_message", revision.clone()).await;
+    let second = call(&requesting_client, "reply_to_message", revision.clone()).await;
     assert_ne!(first["operation_id"], second["operation_id"]);
     assert_eq!(second["state"], "pending_review");
-    assert_eq!(call(&a, "get_operation", lookup(&first)).await, outcome);
     assert_eq!(
-        call(&a, "reply_to_message", revision).await["operation_id"],
+        call(&requesting_client, "get_operation", lookup(&first)).await,
+        outcome
+    );
+    assert_eq!(
+        call(&requesting_client, "reply_to_message", revision).await["operation_id"],
         second["operation_id"]
     );
     assert_eq!(page(&server).await["rows"].as_array().unwrap().len(), 1);
     assert!(fake.sent().is_empty());
     review(&server, &second, true, "").await.unwrap();
-    let result = call(&a, "get_operation", lookup(&second)).await;
+    let result = call(&requesting_client, "get_operation", lookup(&second)).await;
     assert_eq!(result["review_decision"], "approved");
     assert_eq!(result["state"], "succeeded");
     assert_eq!(fake.sent().len(), 1);
@@ -298,6 +362,8 @@ async fn discovery_explains_private_feedback_and_separate_follow_ups() {
         "require_approval",
         "pin_message",
         "succeeded",
+        "On rejected, explain that the original change did not run",
+        "even if the first response is final",
     ] {
         assert!(instructions.contains(word), "{word}");
     }
@@ -312,18 +378,18 @@ async fn approved_post_allows_one_separate_pin_on_the_confirmed_root() {
     // Use the numeric root exposed by the synthetic channel pin list.
     fake.service(|s| s.channel_post_id = Some("10"));
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, b, http) = http_clients(&server).await;
+    let (requesting_client, other_client, http) = http_clients(&server).await;
     let post = call(
-        &a,
+        &requesting_client,
         "post_to_channel",
         json!({"conversation_id":CHANNEL,"text":"News","idempotency_key":"post"}),
     )
     .await;
     let mut wait = lookup(&post);
     wait["wait_seconds"] = json!(30);
-    let primary = client::start_call(&a, "get_operation", wait.clone()).await;
+    let primary = client::start_call(&requesting_client, "get_operation", wait.clone()).await;
     wait["feedback_key"] = json!("wrong");
-    let other = client::start_call(&b, "get_operation", wait).await;
+    let other = client::start_call(&other_client, "get_operation", wait).await;
     let comment = "Once this is posted, propose pinning it.";
     let decision = review(&server, &post, true, comment).await.unwrap();
     assert_eq!(decision["state"], "queued");
@@ -334,10 +400,10 @@ async fn approved_post_allows_one_separate_pin_on_the_confirmed_root() {
     assert!(ordinary.get("feedback").is_none() && ordinary.get("receipt_code").is_none());
     let ack = json!({"operation_id":post["operation_id"],"receipt_code":seen["receipt_code"]});
     assert_eq!(
-        call(&a, "acknowledge_feedback", ack).await["acknowledged"],
+        call(&requesting_client, "acknowledge_feedback", ack).await["acknowledged"],
         true
     );
-    let result = call(&a, "get_operation", lookup(&post)).await;
+    let result = call(&requesting_client, "get_operation", lookup(&post)).await;
     assert_eq!(result["state"], "succeeded");
     assert_eq!(result["message_id"], result["thread_root_id"]);
     assert_eq!(result["receipt_code"], seen["receipt_code"]);
@@ -346,16 +412,16 @@ async fn approved_post_allows_one_separate_pin_on_the_confirmed_root() {
     assert!(!json!(fake.sent()).to_string().contains(comment));
     let args = json!({"idempotency_key":"pin-after-post","target":{"conversation_id":result["conversation_id"],
         "message_id":result["message_id"],"thread_root_id":result["thread_root_id"]}});
-    let pin = call(&a, "pin_message", args.clone()).await;
+    let pin = call(&requesting_client, "pin_message", args.clone()).await;
     assert_eq!(pin["state"], "pending_review", "{pin}");
     assert_ne!(pin["operation_id"], post["operation_id"]);
     assert_eq!(
-        call(&a, "pin_message", args).await["operation_id"],
+        call(&requesting_client, "pin_message", args).await["operation_id"],
         pin["operation_id"]
     );
     review(&server, &pin, true, "").await.unwrap();
     assert_eq!(
-        call(&a, "get_operation", lookup(&pin)).await["state"],
+        call(&requesting_client, "get_operation", lookup(&pin)).await["state"],
         "succeeded"
     );
     assert_eq!(fake.sent().len(), 2);
@@ -421,9 +487,9 @@ async fn failed_decision_never_replaces_already_recorded_feedback() {
     let server = fake.writable(&dir).await;
     grant(&server, Some(CHAT), &[Send], false).await;
     let owner = tokio::spawn(crate::control::serve(server.clone()));
-    let (a, b, http) = http_clients(&server).await;
-    let first = call(&a, "reply_to_message", reply("first")).await;
-    let second = call(&b, "reply_to_message", reply("second")).await;
+    let (first_client, second_client, http) = http_clients(&server).await;
+    let first = call(&first_client, "reply_to_message", reply("first")).await;
+    let second = call(&second_client, "reply_to_message", reply("second")).await;
     review(&server, &first, false, "Too long").await.unwrap();
     let previous = page(&server).await["receipt"].clone();
     // Inject only a storage fault. Observe the result through the owner and MCP.
@@ -438,12 +504,12 @@ async fn failed_decision_never_replaces_already_recorded_feedback() {
         Err(Failure::JournalUnavailable)
     );
     db.execute_batch("DROP TRIGGER reject_update;").unwrap();
-    let lost = call(&b, "get_operation", lookup(&second)).await;
+    let lost = call(&second_client, "get_operation", lookup(&second)).await;
     assert_eq!(lost["state"], "expired");
     assert!(lost.get("feedback").is_none() && lost.get("review_decision").is_none());
     assert_eq!(page(&server).await["receipt"], previous);
     assert_eq!(
-        call(&a, "get_operation", lookup(&first)).await["feedback"],
+        call(&first_client, "get_operation", lookup(&first)).await["feedback"],
         "Too long"
     );
     assert!(fake.sent().is_empty());
@@ -581,4 +647,121 @@ async fn decision_during_lookup_never_pairs_a_comment_with_an_earlier_pending_st
     assert_eq!(seen["review_decision"], "declined");
     assert_eq!(seen["feedback"], "Too long");
     owner.abort();
+}
+
+#[tokio::test]
+async fn decision_during_submission_keeps_the_key_on_the_first_response_only() {
+    for (automatic, approve) in [(true, false), (true, true), (false, false), (false, true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let server = fake.writable(&directory).await;
+        grant(&server, Some(CHAT), &[Send], automatic).await;
+        let owner = tokio::spawn(crate::control::serve(server.clone()));
+        let (requesting_client, other_client, http) = http_clients(&server).await;
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
+        let write =
+            client::start_call(&requesting_client, "reply_to_message", reply("fallback")).await;
+        fake.until(|script| script.hold_freeze.is_none()).await;
+        if automatic {
+            skip(&server, false);
+        }
+        let proposal = &page(&server).await["rows"][0];
+        let delivery = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_send = Some(delivery.clone());
+        review(&server, proposal, approve, "Private correction")
+            .await
+            .unwrap();
+        hold.notify_one();
+
+        let original = tokio::time::timeout(Duration::from_secs(2), client::answer(write))
+            .await
+            .expect("review must not wait for Teams delivery");
+        delivery.notify_one();
+        assert_eq!(
+            original["operation_id"], proposal["operation_id"],
+            "{original}"
+        );
+        assert_eq!(
+            original["review_decision"],
+            if approve { "approved" } else { "declined" }
+        );
+        if !approve {
+            assert_eq!(original["state"], "rejected");
+        }
+        assert!(original["feedback_key"].is_string());
+        assert!(original.get("feedback").is_none());
+        let retry = call(&other_client, "reply_to_message", reply("fallback")).await;
+        assert_eq!(retry["operation_id"], proposal["operation_id"]);
+        assert!(retry.get("feedback_key").is_none());
+        let outcome = call(&requesting_client, "get_operation", lookup(&original)).await;
+        assert_eq!(outcome["feedback"], "Private correction");
+        assert_eq!(
+            outcome["state"],
+            if approve { "succeeded" } else { "rejected" }
+        );
+        assert_eq!(fake.sent().len(), usize::from(approve));
+        owner.abort();
+        http.abort();
+    }
+}
+
+#[tokio::test]
+async fn feedback_stays_out_of_profile_files_and_local_status() {
+    fn check_files(path: &std::path::Path, private: &[&str]) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                check_files(&entry.path(), private);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                for value in private {
+                    assert!(
+                        !bytes
+                            .windows(value.len())
+                            .any(|part| part == value.as_bytes()),
+                        "private feedback in {:?}",
+                        entry.file_name()
+                    );
+                }
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let server = Fake::default().writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let owner = tokio::spawn(crate::control::serve(server.clone()));
+    let client = client::connect(&server).await;
+    let write = call(&client, "reply_to_message", reply("private")).await;
+    let note = "Synthetic-confidential-feedback";
+    review(&server, &write, false, note).await.unwrap();
+    let read = call(&client, "get_operation", lookup(&write)).await;
+    assert_eq!(read["feedback"], note);
+    let private = [
+        note,
+        write["feedback_key"].as_str().unwrap(),
+        read["receipt_code"].as_str().unwrap(),
+    ];
+    let other = call(&client, "reply_to_message", reply("still-waiting")).await;
+    let status = call(&client, "session_status", json!({})).await;
+    let background = json!(crate::control::probe(&server.profile).await.unwrap());
+    let queue: Value = owner_request(&server.profile, &OwnerCommand::ReviewQueue)
+        .await
+        .unwrap();
+    assert_eq!(queue[0]["operation_id"], other["operation_id"]);
+    assert_eq!(background["pending_messages"], 1);
+    assert_eq!(status["write"], true);
+    for output in [status, background, queue, page(&server).await] {
+        for value in private {
+            assert!(!output.to_string().contains(value));
+        }
+    }
+    assert!(server.profile.file("operations.sqlite3").is_file());
+    check_files(directory.path(), &private);
+    owner.abort();
+    server.shutdown().await.unwrap();
+    drop(server);
+    check_files(directory.path(), &private);
 }
