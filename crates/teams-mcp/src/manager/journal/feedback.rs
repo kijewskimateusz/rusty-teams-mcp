@@ -3,6 +3,7 @@ use super::{Failure, Queue, Result, Scope, Settings, Uuid, Value, json};
 use chrono::{DateTime, Utc};
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
+
 const LIFETIME: std::time::Duration = std::time::Duration::from_secs(300);
 
 pub(super) struct Comment {
@@ -13,6 +14,12 @@ pub(super) struct Comment {
     received: bool,
     deadline: Instant,
     expires: DateTime<Utc>,
+}
+
+impl Comment {
+    fn is_live(&self, now: DateTime<Utc>) -> bool {
+        Instant::now() < self.deadline && now < self.expires
+    }
 }
 
 impl Queue {
@@ -58,7 +65,7 @@ impl Queue {
     fn live_comment(&self, id: &str) -> Option<&Comment> {
         self.feedback
             .get(id)
-            .filter(|item| Instant::now() < item.deadline && self.now() < item.expires)
+            .filter(|item| item.is_live(self.now()))
     }
 
     pub(in crate::manager) fn attach_feedback(&self, id: &str, key: &str, result: &mut Value) {
@@ -79,7 +86,7 @@ impl Queue {
         let item = self
             .feedback
             .get_mut(id)
-            .filter(|item| Instant::now() < item.deadline && now < item.expires)
+            .filter(|item| item.is_live(now))
             .filter(|item| bool::from(item.code.as_bytes().ct_eq(code.as_bytes())))
             .ok_or(Failure::OperationUnavailable)?;
         item.received = true;

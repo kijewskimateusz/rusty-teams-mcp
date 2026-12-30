@@ -310,7 +310,7 @@ final class MessageReviewPage: ObservableObject {
     private var submittedFeedbackId: String?
     private var expiry: Task<Void, Never>?
     private var snapshotVersion = 0
-    private var readingQueue = false
+    private var activeRead: UUID?
     private var refreshPending = false
     private var needsSnapshot = false
 
@@ -333,7 +333,7 @@ final class MessageReviewPage: ObservableObject {
     }
 
     func refreshReceipt(_ model: MenuModel) async {
-        guard !readingQueue, needsSnapshot || expiry != nil else { return }
+        guard activeRead == nil, needsSnapshot || expiry != nil else { return }
         await refresh(model, background: true)
     }
 
@@ -363,6 +363,7 @@ final class MessageReviewPage: ObservableObject {
 
     func close() {
         open = false
+        activeRead = nil
         drafts.removeAll()
         snapshotVersion += 1
         needsSnapshot = false
@@ -395,26 +396,27 @@ final class MessageReviewPage: ObservableObject {
     // and expiry while it is in flight, without taking focus from the editor.
     func refresh(_ model: MenuModel, background: Bool = false) async {
         guard open else { return }
-        if readingQueue || model.busy == .review {
+        if activeRead != nil || model.busy == .review {
             refreshPending = true
             return
         }
         guard model.canReview else { return }
-        readingQueue = true
-        defer { readingQueue = false }
+        let read = UUID()
+        activeRead = read
+        defer { if activeRead == read { activeRead = nil } }
         repeat {
             refreshPending = false
             let version = snapshotVersion
             do {
                 let snapshot = try await model.reviewQueue(background: background)
-                guard open, model.canReview else { return }
+                guard activeRead == read, model.canReview else { return }
                 if version == snapshotVersion {
                     apply(snapshot)
                     model.updateReviewCount(rows.count)
                     needsSnapshot = false
                 }
             } catch {
-                guard open, version == snapshotVersion else { return }
+                guard activeRead == read, version == snapshotVersion else { return }
                 needsSnapshot = true
                 receipt = nil
                 if !background {
@@ -441,6 +443,9 @@ final class MessageReviewPage: ObservableObject {
 
     func select(_ id: String, model: MenuModel) async {
         guard open, model.canReview, let row = rows.first(where: { $0.id == id }) else { return }
+        // A replaced proposal can leave the pending count unchanged. Retry a
+        // discarded list on the next status tick even without a live receipt.
+        if activeRead != nil { needsSnapshot = true }
         snapshotVersion += 1
         let wasOpen = preview?.operationId == id
         collapse()

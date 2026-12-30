@@ -971,16 +971,22 @@ enum MenuTests {
         }
         let message = try pending(sampleMessage)
         var items = [message]
+        var decisions: [[String:Any]] = []
         var stalled: CheckedContinuation<Data, Never>?
-        let model = MenuModel { args, _ in
+        let model = MenuModel { args, input in
             switch args {
             case ["menu-status"]:
                 return try JSONSerialization.data(withJSONObject: ["server":"active", "state":"ready",
                     "verified":true, "pending_messages":items.count])
             case ["menu-preview"]: return message
             case ["menu-review"]:
-                if items.count == 1 { return try summaries(items) }
+                if items.count == 1 || !decisions.isEmpty { return try summaries(items) }
                 return await withCheckedContinuation { stalled = $0 }
+            case ["menu-decision"]:
+                let decision = try JSONSerialization.jsonObject(with: input!) as! [String:Any]
+                decisions.append(decision)
+                items.removeFirst()
+                return Data(#"{"operation_id":"proposal-1","state":"queued"}"#.utf8)
             default: preconditionFailure("Unexpected helper")
             }
         }
@@ -1020,12 +1026,93 @@ enum MenuTests {
         await waitFor { stalled != nil }
         view.layoutSubtreeIfNeeded()
         precondition(input.currentEditor() === editor, "Background refresh ended editing")
-        editor.insertText("ten", replacementRange: editor.selectedRange())
+        editor.setMarkedText("ten", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: editor.selectedRange())
+        precondition(editor.hasMarkedText())
+        editor.unmarkText()
         stalled?.resume(returning: try summaries(items))
         await waitFor { page.rows.count == items.count }
         view.layoutSubtreeIfNeeded()
-        precondition(input.currentEditor() === editor && editor.selectedRange().location == 14 && !input.isHiddenOrHasHiddenAncestor, "Scrolling replaced the editor")
-        precondition(page.feedback(for: item)?.wrappedValue == "Please shorten")
+        precondition(input.currentEditor() === editor && !input.isHiddenOrHasHiddenAncestor,
+                     "Scrolling replaced the editor")
+        precondition(editor.selectedRange() == NSRange(location: 14, length: 0))
+        precondition(page.feedback(for: item)?.wrappedValue == "Please shorten" && decisions.isEmpty)
+        func pressReturn(repeating: Bool) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeating, keyCode: 36)!
+            window.sendEvent(event)
+        }
+        pressReturn(repeating: false)
+        await waitFor { page.rows.count == 6 && page.preview == nil }
+        pressReturn(repeating: true)
+        await Task.yield()
+        precondition(decisions.count == 1 && decisions[0]["operation_id"] as? String == item.operationId)
+        precondition(decisions[0]["feedback"] as? String == "Please shorten")
+        precondition(page.rows.first?.id == "group-1")
+    }
+
+    @MainActor static func testReplacementWhileSelectingAnotherProposal() async throws {
+        let group = try groupPreview()
+        var items = [sampleMessage, group]
+        var stalled: CheckedContinuation<Data, Never>?
+        var delay = false
+        let model = MenuModel { args, input in
+            switch args {
+            case ["menu-status"]: return queued
+            case ["menu-preview"]:
+                return try JSONDecoder().decode(String.self, from: input!) == "group" ? group : sampleMessage
+            case ["menu-review"]:
+                if delay { return await withCheckedContinuation { stalled = $0 } }
+                return try summaries(items)
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        let first = page.preview!
+        page.addFeedback(for: first)
+        page.feedback(for: first)!.wrappedValue = "Discard on expiry"
+        items = try [group, channelPreview()]
+        delay = true
+        let arrival = Task { await page.refresh(model, background: true) }
+        await waitFor { stalled != nil }
+        await page.select("group", model: model)
+        delay = false
+        stalled?.resume(returning: try summaries(items))
+        await arrival.value
+        await page.refreshReceipt(model)
+        precondition(page.rows.map(\.id) == ["group", "post"], "Lost arrival while changing selection")
+        precondition(page.preview?.operationId == "group" && page.feedback(for: first) == nil)
+    }
+
+    @MainActor static func testReopeningBeforeOldQueueReadFinishes() async throws {
+        var stalled: CheckedContinuation<Data, Error>?
+        var delay = false
+        let model = MenuModel { args, _ in
+            switch args {
+            case ["menu-status"]: return onePendingRequest
+            case ["menu-review"]:
+                if delay { return try await withCheckedThrowingContinuation { stalled = $0 } }
+                return try summaries([sampleMessage])
+            case ["menu-preview"]: return sampleMessage
+            default: preconditionFailure("Unexpected helper")
+            }
+        }
+        await model.refresh()
+        let page = MessageReviewPage()
+        await page.load(model)
+        delay = true
+        let old = Task { await page.refresh(model, background: true) }
+        await waitFor { stalled != nil }
+        page.close()
+        delay = false
+        await page.load(model)
+        stalled?.resume(throwing: CocoaError(.fileReadUnknown))
+        await old.value
+        precondition(page.preview?.operationId == "proposal-1" && page.outcome.isEmpty,
+                     "Reopening must expand the oldest proposal even if an old read fails")
     }
 
     @MainActor static func testReviewQueue(approveMiddle: Bool) async throws {
@@ -1779,6 +1866,8 @@ enum MenuTests {
         try await testLostDecisionReconcilesDraftsAtSameCount()
         try await testInitialReceiptReadRecoversWithNoProposals()
         try await testArrivalKeepsFeedbackEditor()
+        try await testReplacementWhileSelectingAnotherProposal()
+        try await testReopeningBeforeOldQueueReadFinishes()
         try await testReviewQueue(approveMiddle: true)
         try await testReviewQueue(approveMiddle: false)
         try await testArrivalDuringDecision()

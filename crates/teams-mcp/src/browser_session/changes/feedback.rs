@@ -364,6 +364,8 @@ async fn discovery_explains_private_feedback_and_separate_follow_ups() {
         "succeeded",
         "On rejected, explain that the original change did not run",
         "even if the first response is final",
+        "in the private assistant conversation outside Teams",
+        "Do not edit or ask about editing unless explicitly requested",
     ] {
         assert!(instructions.contains(word), "{word}");
     }

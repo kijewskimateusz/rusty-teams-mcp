@@ -798,7 +798,7 @@ previous receipt stays hidden until you reopen **Write Approvals**.
 | Decision and comment | Assistant action |
 |---|---|
 | Decline with “too long”, “shorten it” or “shorten it and send” | Submit one revised message to the same target with `require_approval: true`, including when direct sending is enabled. If review cannot be enforced, leave it unsent and explain why. |
-| Decline with “not like that” | Ask for clarification in chat. Stop for “don't send” or an empty comment. |
+| Decline with “not like that” | Ask for clarification in the private assistant conversation outside Teams before submitting anything. Stop for “don't send” or an empty comment. |
 | Approve with “shorten it” | Leave the original intact. Skip further questions or edits unless explicitly asked to edit after publication. |
 | Approve a channel post with “propose pinning it” or “pin it” | After `succeeded`, request a separate `pin_message` for the confirmed channel root. Current grants and review policy apply. |
 
