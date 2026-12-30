@@ -289,7 +289,7 @@ final class MenuModel: ObservableObject {
     }
 
     func prepareForDisplay() async {
-        if busy == nil && failedAction != .http && failedAction != .stop && failedAction != .verify { failedAction = nil }
+        if busy == nil && failedAction == .login { failedAction = nil }
         await refresh()
     }
 
@@ -298,7 +298,7 @@ final class MenuModel: ObservableObject {
         scheduleRetryIfNeeded()
     }
 
-    private var canRunAction: Bool { busy == nil && !stopping && !cancellingStart }
+    var canRunAction: Bool { busy == nil && !stopping && !cancellingStart }
 
     // Keep one network transition until the menu action or client resume
     // finishes. A local status read alone can never create a retry.

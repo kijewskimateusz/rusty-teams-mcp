@@ -68,9 +68,11 @@ struct Panel: View {
                     HStack {
                         Button("Keep connection") { model.confirmingRemoval = false }
                         Button("Remove connection", role: .destructive) { Task { await model.performAction(.remove) } }
+                            .disabled(!model.canRunAction)
                     }
                 } else {
                     Button("Remove connection…", role: .destructive) { model.confirmingRemoval = true }
+                        .disabled(!model.canRunAction)
                 }
             }
             if model.failedAction == .remove { detail("Couldn’t confirm that all local data was removed.") }
@@ -231,10 +233,11 @@ struct Panel: View {
                 Button("Reset HTTP Settings", role: .destructive) {
                     Task { await model.performAction(.resetHTTP) }
                 }
-            }.controlSize(.small).disabled(model.busy != nil)
+                .disabled(!model.canRunAction)
+            }.controlSize(.small)
         } else {
             Button("Reset HTTP Settings…") { model.confirmingReset = true }
-                .controlSize(.small).disabled(model.busy != nil)
+                .controlSize(.small).disabled(!model.canRunAction)
         }
     }
 

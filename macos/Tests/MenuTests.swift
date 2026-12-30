@@ -1830,6 +1830,7 @@ extension MenuTests {
         open.portText = "41136"
         let cancel = Task { await model.cancelStart() }
         await waitFor { saving != nil }
+        precondition(!model.canRunAction, "Reset and removal must be disabled during cancellation")
         precondition(open.portText == "41134", "Cancel Start must restore the saved port before the save finishes")
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -1882,12 +1883,14 @@ extension MenuTests {
         let launch = Task { await model.restoreOnLaunch() }
         await waitFor { verification != nil }
         precondition(model.startup == .waiting && attempts.isEmpty)
+        precondition(!model.canRunAction, "Removal must be disabled while Teams verifies")
         verification?.resume()
         await launch.value
         precondition(attempts == ["41134"] && model.current.server == .inactive)
         precondition(model.current.httpPort == 41134 && model.current.startOnLaunch == true)
 
         let first = await openPanel()
+        precondition(model.canRunAction)
         precondition(first.serverStatus.2.contains("Port 41134 is in use"))
         let reopened = await openPanel()
         precondition(reopened.serverStatus.2.contains("Port 41134 is in use"))
@@ -2482,6 +2485,9 @@ extension MenuTests {
         precondition(!panel.showsCancelStart && !panel.serverStatus.2.contains("41135"))
         reply?.resume()
         await change.value
+        // The helper may have finished while the popover was closed.
+        await model.prepareForDisplay()
+        precondition(model.failedAction == (lostReply ? action : nil), "Reopening must preserve the warning")
         if action == .remove { await model.performAction(.login) }
         precondition(requestedPort == nil && panel.startButton?.title == "Start Server")
         precondition(setup.port == expectedPort && ClientSetup(model: model).port == expectedPort)
