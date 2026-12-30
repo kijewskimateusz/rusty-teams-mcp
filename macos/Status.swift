@@ -217,6 +217,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var startError: StartError?
     @Published private(set) var urlChanged = false
     @Published private(set) var cancellingStart = false
+    private(set) var pendingStartID: UUID?
     let portEditEnded = PassthroughSubject<Void, Never>()
     @Published var confirmingReset = false
     private var wasRunning = false
@@ -271,11 +272,9 @@ final class MenuModel: ObservableObject {
         guard startup != nil, !cancellingStart, !stopping, busy != .http else { return }
         probingLaunchStatus = false
         cancellingStart = true
-        startup = nil
+        clearStartup()
         failedAction = nil
         settingsWarning = nil
-        attemptedPort = nil
-        startError = nil
         // Discard the edit before saving. A later reply may arrive after another edit.
         portEditEnded.send()
         defer {
@@ -431,6 +430,7 @@ final class MenuModel: ObservableObject {
     }
 
     private func clearStartup() {
+        pendingStartID = nil
         startup = nil
         attemptedPort = nil
         startError = nil
@@ -440,6 +440,17 @@ final class MenuModel: ObservableObject {
     func performAction(_ action: Action, port: UInt16? = nil) async {
         if action == .stop { return await disconnectClients() }
         if action == .resetHTTP || action == .remove { return await changeSettings(action) }
+        if action == .http {
+            guard canRunAction else { return }
+            let requestID = UUID()
+            pendingStartID = requestID
+            await refreshTask?.value
+            // Cancel Start, reset, removal or a later click may have superseded this start.
+            guard pendingStartID == requestID else { return }
+            await runAction(action, port: port)
+            if pendingStartID == requestID { pendingStartID = nil }
+            return
+        }
         await refreshTask?.value
         await runAction(action, port: port)
     }

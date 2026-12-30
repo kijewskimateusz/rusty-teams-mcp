@@ -21,7 +21,8 @@ final class ClientSetup: ObservableObject {
     @Published var confirming = false
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
-    private var portEdit: String?
+    private weak var model: MenuModel?
+    private var portEdit: (text: String, pendingStartID: UUID?)?
     private var reopenEditor = false
     private var subscriptions = Set<AnyCancellable>()
 
@@ -29,7 +30,7 @@ final class ClientSetup: ObservableObject {
     var portText: String {
         get { displayedPort }
         set {
-            portEdit = newValue
+            portEdit = (newValue, model?.pendingStartID)
             displayedPort = newValue
         }
     }
@@ -44,11 +45,13 @@ final class ClientSetup: ObservableObject {
     }
 
     init(model: MenuModel) {
+        self.model = model
         displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
-        model.portEditEnded.sink { [weak self, weak model] in
-            guard let self, let model else { return }
-            // A start waiting on a poll submits only the port chosen at the click.
-            if let attempted = model.attemptedPort, self.portEdit != nil, self.port != attempted { return }
+        model.portEditEnded.sink { [weak self] in
+            guard let self, let model = self.model else { return }
+            // An edit made after the click can still describe the same port.
+            if model.attemptedPort != nil, let pending = model.pendingStartID,
+               self.portEdit?.pendingStartID == pending { return }
             self.portEdit = nil
             self.reopenEditor = false
             self.displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
@@ -56,8 +59,8 @@ final class ClientSetup: ObservableObject {
 
         // SwiftUI can coalesce a failed poll and recovery into a single unchanged frame.
         var previous = model.current
-        model.$current.dropFirst().sink { [weak self, weak model] status in
-            self?.sync(from: previous, to: status, model: model)
+        model.$current.dropFirst().sink { [weak self] status in
+            self?.sync(from: previous, to: status)
             previous = status
         }.store(in: &subscriptions)
     }
@@ -76,7 +79,7 @@ final class ClientSetup: ObservableObject {
         confirming = false
     }
 
-    func sync(from previous: SessionStatus, to status: SessionStatus, model: MenuModel? = nil) {
+    func sync(from previous: SessionStatus, to status: SessionStatus) {
         // A queue update must not interrupt a token confirmation or a port edit.
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
@@ -88,7 +91,7 @@ final class ClientSetup: ObservableObject {
             displayedPort = Self.portText(for: status)
             return
         }
-        displayedPort = portEdit ?? Self.portText(for: status, attemptedPort: model?.attemptedPort)
+        displayedPort = portEdit?.text ?? Self.portText(for: status, attemptedPort: model?.attemptedPort)
         if reopenEditor && portEdit != nil { isExpanded = true }
         reopenEditor = false
     }

@@ -1787,8 +1787,9 @@ extension MenuTests {
         }
     }
 
+    private static let stoppedWithSavedPort = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+
     @MainActor static func testReopenDuringStart(verified: String, interruptions: [String]) async {
-        let stopped = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
         var pending: CheckedContinuation<Void, Never>?
         var saving: CheckedContinuation<Void, Never>?
         var ports: [String] = []
@@ -1797,7 +1798,7 @@ extension MenuTests {
             if arguments == ["menu-status"] { return Data(state.utf8) }
             if arguments == ["menu-stop"] {
                 await withCheckedContinuation { saving = $0 }
-                state = interruptions.first ?? stopped
+                state = interruptions.first ?? stoppedWithSavedPort
                 return Data()
             }
             precondition(arguments.first == "menu-http")
@@ -1839,7 +1840,7 @@ extension MenuTests {
         open.portText = "41137"
         saving?.resume()
         await cancel.value
-        for next in (interruptions + [stopped]).dropFirst() {
+        for next in (interruptions + [stoppedWithSavedPort]).dropFirst() {
             precondition(!open.isExpanded)
             if model.current.httpSettingsInvalid == true { precondition(open.url == nil) }
             state = next
@@ -1916,8 +1917,7 @@ extension MenuTests {
     }
 
     @MainActor static func recoveredPortPanel(edit: String, collapsed: Bool, interruptions: [String]) async -> Panel {
-        let stopped = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
-        var state = stopped
+        var state = stoppedWithSavedPort
         let model = MenuModel { arguments, _ in
             if arguments == ["menu-token"] { return Data(String(repeating: "a", count: 64).utf8) }
             precondition(arguments == ["menu-status"], "Recovery must not start HTTP")
@@ -1931,13 +1931,13 @@ extension MenuTests {
         await setup.token(.reveal, model: model)
         precondition(setup.revealedToken != nil)
         if collapsed { setup.isExpanded = false }
-        for next in interruptions + [stopped] {
+        for next in interruptions + [stoppedWithSavedPort] {
             let previous = model.current
             state = next
             await model.refresh()
             panel.statusChanged(from: previous, to: model.current)
             precondition(setup.revealedToken == nil)
-            if next != stopped { precondition(!setup.isExpanded) }
+            if next != stoppedWithSavedPort { precondition(!setup.isExpanded) }
         }
         return panel
     }
@@ -2457,7 +2457,7 @@ extension MenuTests {
     @MainActor static func testConfirmedPortDiscard(_ action: Action, afterConflict: Bool, lostReply: Bool) async {
         let reset = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
         let signedOut = #"{"server":"inactive","state":"login_required"}"#
-        var state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        var state = stoppedWithSavedPort
         var reply: CheckedContinuation<Void, Never>?
         var requestedPort: String?
         let model = MenuModel { arguments, _ in
@@ -2542,7 +2542,7 @@ extension MenuTests {
                 throw CocoaError(.executableLoad)
             case ["menu-resume"]: state = saved
             case ["menu-stop"]:
-                state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+                state = stoppedWithSavedPort
             default: preconditionFailure("An unconfirmed change must not start HTTP")
             }
             return Data()
@@ -2563,7 +2563,7 @@ extension MenuTests {
     }
 
     @MainActor static func testSettingsWarningAfterNetworkRecovery(_ action: Action) async {
-        let saved = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        let saved = stoppedWithSavedPort
         var state = saved
         let model = MenuModel { arguments, _ in
             switch arguments {
@@ -2591,7 +2591,7 @@ extension MenuTests {
         precondition(height(model) > height(normal), "Automatic verification must preserve the settings warning")
     }
 
-    @MainActor static func testPortEditWhileRetryWaitsForStatus(verified: String) async {
+    @MainActor static func testPortEditWhileRetryWaitsForStatus(verified: String, edit: String, nextPort: String) async {
         var delay = false
         var poll: CheckedContinuation<Void, Never>?
         var attempts: [String] = []
@@ -2612,20 +2612,55 @@ extension MenuTests {
         let refresh = Task { await model.refresh() }
         await waitFor { poll != nil }
         Task {
-            setup.portText = "41136"
+            setup.portText = edit
             delay = false
             poll?.resume()
         }
         await model.performAction(.http, port: setup.port)
         await refresh.value
         precondition(attempts == ["41134", "41135"] && ClientSetup(model: model).port == 41135)
-        precondition(setup.port == 41136, "A failed retry must not consume the next edit")
+        precondition(setup.portText == edit, "A failed retry must not consume the next edit")
         await model.performAction(.http, port: setup.port)
-        precondition(attempts.last == "41136")
+        precondition(attempts.last == nextPort)
+    }
+
+    @MainActor static func testCancelWhileRetryWaitsForStatus(verified: String) async {
+        var state = verified
+        var poll: CheckedContinuation<Void, Never>?
+        var attempts: [String] = []
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
+            case "menu-status":
+                if state.isEmpty { await withCheckedContinuation { poll = $0 } }
+                return Data(state.utf8)
+            case "menu-http":
+                attempts.append(arguments.last!)
+                throw StartError.portInUse
+            case "menu-stop":
+                state = stoppedWithSavedPort
+                return Data()
+            default: preconditionFailure("Unexpected command")
+            }
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41135)
+        let setup = ClientSetup(model: model)
+        setup.portText = "41136"
+        state = ""
+        let refresh = Task { await model.refresh() }
+        await waitFor { poll != nil }
+        let retry = Task { await model.performAction(.http, port: setup.port) }
+        let cancel = Task { await model.cancelStart() }
+        await waitFor { !state.isEmpty }
+        poll?.resume()
+        await refresh.value
+        await cancel.value
+        await retry.value
+        precondition(attempts == ["41135"] && setup.port == 41134, "A cancelled retry must not run after the poll")
     }
 
     @MainActor static func testConfirmedChangeSurvivesClosingPanel(_ action: Action) async {
-        var state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        var state = stoppedWithSavedPort
         var pending: CheckedContinuation<Void, Never>?
         var delay = false
         let model = MenuModel { arguments, _ in
@@ -2729,6 +2764,7 @@ extension MenuTests {
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         await testCancelAfterUnreadableSettings(running: running, verified: verified)
         await testCancelBetweenPanelUpdates(verified: verified)
+        await testCancelWhileRetryWaitsForStatus(verified: verified)
         for interruption in [#"{"server":"inactive","state":"unverified","http_settings_invalid":true}"#,
                              #"{"server":"unavailable"}"#] {
             for cancelFirst in [false, true] {
@@ -2749,7 +2785,8 @@ extension MenuTests {
         await testStartFailureMessages(verified: verified)
         await testPortConflictAfterDelayedVerification(saved: saved, verified: verified, running: running)
         await testPortEditBeforeFirstStart()
-        await testPortEditWhileRetryWaitsForStatus(verified: verified)
+        await testPortEditWhileRetryWaitsForStatus(verified: verified, edit: "41136", nextPort: "41136")
+        await testPortEditWhileRetryWaitsForStatus(verified: verified, edit: "041135", nextPort: "41135")
         await testUnconfirmedResetWarning()
         for action in [Action.resetHTTP, .remove] {
             await testSettingsWarningAfterNetworkRecovery(action)
