@@ -96,6 +96,20 @@ impl Manager {
         local.queue.summaries()
     }
 
+    pub fn review_page(&self) -> Result<Value> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        let rows = local.queue.summaries()?;
+        Ok(serde_json::json!({"rows":rows,"receipt":local.queue.latest_receipt()}))
+    }
+
+    pub fn acknowledge_feedback(&self, id: &str, code: &str) -> CallResult<Value> {
+        let mut local = self.local.lock().unwrap();
+        local.verified_owner()?;
+        local.operation(&self.profile, id)?;
+        Ok(local.queue.acknowledge_feedback(id, code)?)
+    }
+
     pub fn preview(&self, id: &str) -> Result<Option<Value>> {
         let mut local = self.local.lock().unwrap();
         local.verified_owner()?;
@@ -103,14 +117,26 @@ impl Manager {
     }
 
     fn record_decision(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         proof: &str,
         approve: bool,
+        feedback: Option<&str>,
     ) -> Result<(Record, SessionLoss)> {
         let mut local = self.local.lock().unwrap();
         local.verified_owner()?;
-        Ok((local.queue.decide(id, proof, approve)?, local.loss.clone()))
+        let record = local.queue.decide(id, proof, approve, feedback)?;
+        if let Some(deadline) = local.queue.feedback_deadline(id) {
+            let manager = Arc::downgrade(self);
+            let id = id.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(deadline).await;
+                if let Some(manager) = manager.upgrade() {
+                    manager.local.lock().unwrap().queue.remove_feedback(&id);
+                }
+            });
+        }
+        Ok((record, local.loss.clone()))
     }
 
     /// Hand off a durably queued write before replying to the private helper.
@@ -119,8 +145,12 @@ impl Manager {
         self: &Arc<Self>,
         decision: &crate::profile::WriteDecision,
     ) -> Result<Value> {
-        let (record, loss) =
-            self.record_decision(&decision.operation_id, &decision.proof, decision.approve)?;
+        let (record, loss) = self.record_decision(
+            &decision.operation_id,
+            &decision.proof,
+            decision.approve,
+            decision.feedback.as_deref(),
+        )?;
         let acknowledgement =
             serde_json::json!({"state": record.state, "operation_id":record.operation_id});
         if record.state == State::Queued {
@@ -130,8 +160,14 @@ impl Manager {
         Ok(acknowledgement)
     }
 
-    pub async fn decision(self: &Arc<Self>, id: &str, proof: &str, approve: bool) -> Result<Value> {
-        let (record, loss) = self.record_decision(id, proof, approve)?;
+    pub async fn decision(
+        self: &Arc<Self>,
+        id: &str,
+        proof: &str,
+        approve: bool,
+        feedback: Option<&str>,
+    ) -> Result<Value> {
+        let (record, loss) = self.record_decision(id, proof, approve, feedback)?;
         self.process(record, loss).await.map_err(|error| error.code)
     }
 
@@ -210,7 +246,7 @@ impl Manager {
                         .queue
                         .previous(&access.lock().unwrap(), action.key(), &digest)?
                 {
-                    return Ok((old, false));
+                    return Ok((old, None, None));
                 }
                 check_submission(&local)?;
             }
@@ -253,26 +289,29 @@ impl Manager {
                 bytes + size,
                 draft,
             )?;
-            Ok((item, true))
+            let pending = &local.queue.pending[&item.operation_id];
+            Ok((
+                item,
+                pending.feedback_key.clone(),
+                pending.automatic.clone(),
+            ))
         };
         let result = timeout(READ_LIMIT, reserve)
             .await
             .unwrap_or(Err(Failure::RequestTimeout));
         // Hand off a new job before yielding the tab or awaiting another RPC.
         // A retry can observe a queued job but can never start a second worker.
-        let mut queued = None;
-        let result = result.map(|(item, fresh)| {
-            let view = item.view();
-            if fresh {
+        let result = result.map(|(item, key, automatic)| {
+            if key.is_some() {
                 self.expire_later(item.clone());
-                if item.state == State::Queued {
-                    let manager = self.clone();
-                    queued = Some(tokio::spawn(async move {
-                        manager.execute_job(item, loss).await
-                    }));
-                }
             }
-            view
+            let queued = automatic.map(|automatic| {
+                let manager = self.clone();
+                let job = item.clone();
+                let task = tokio::spawn(async move { manager.execute_job(job, loss).await });
+                (automatic, task)
+            });
+            (item, key, queued)
         });
         let result = self
             .finish_request(&mut active, stage, result, &generation)
@@ -283,19 +322,38 @@ impl Manager {
                 }
                 error
             })?;
-        if queued.is_none() {
+        let (item, feedback_key, queued) = result;
+        if let Some((automatic, task)) = queued {
+            drop(active);
+            // The owner can decide before the automatic worker resumes. Follow the
+            // recorded operation as soon as review begins, independently of delivery.
+            tokio::select! {
+                biased;
+                _ = automatic.cancelled() => {}
+                result = task => if !automatic.is_cancelled() {
+                    return result.map_err(|_| Failure::OperationUnavailable)?;
+                }
+            }
+        } else {
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
+            scope.authorize(&access.lock().unwrap())?;
             local.verified();
         }
-        drop(active);
-        match queued {
-            Some(task) => task.await.map_err(|_| Failure::OperationUnavailable)?,
-            None => {
-                scope.authorize(&access.lock().unwrap())?;
-                Ok(result)
-            }
+        let Some(key) = feedback_key else {
+            return Ok(item.view());
+        };
+        // A decision may also race an initially manual submission while the tab parks.
+        let local = self.local.lock().unwrap();
+        local.check(&generation)?;
+        let current = local
+            .queue
+            .get(&access.lock().unwrap(), &item.operation_id)?;
+        let mut view = current.view();
+        if current.entered_review() {
+            view["feedback_key"] = Value::String(key);
         }
+        Ok(view)
     }
 
     fn expire_later(self: &Arc<Self>, item: Record) {

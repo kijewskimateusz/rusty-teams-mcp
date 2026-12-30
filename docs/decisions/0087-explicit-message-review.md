@@ -6,6 +6,11 @@ superseded-by:
 
 # ADR 0087 — Require owner approval for a single message
 
+[ADR 0091](0091-review-feedback.md) extends when the assistant must use
+this option. A correction requested in private feedback on a declined
+message also requires fresh approval. Ordinary sends, permission checks
+and retry matching keep the rules below.
+
 ## Context
 
 The [sending policy](0074-message-sending-policy.md) can change between

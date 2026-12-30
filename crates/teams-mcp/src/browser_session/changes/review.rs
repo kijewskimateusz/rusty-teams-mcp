@@ -17,6 +17,7 @@ async fn preview(server: &Manager, id: &str) -> Option<Value> {
 
 fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
     OwnerCommand::RecordDecision(WriteDecision {
+        feedback: None,
         operation_id: ticket["operation_id"].as_str().unwrap().into(),
         proof: ticket["proof"].as_str().unwrap().into(),
         approve,
@@ -42,6 +43,7 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
     )
     .await;
     assert_eq!(pending["state"], "pending_review", "{pending}");
+    let pending = ordinary_status(pending);
     let operation_id = pending["operation_id"].as_str().unwrap();
     let rows = queue(&server).await;
     assert_eq!(rows.len(), 1);

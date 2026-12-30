@@ -46,20 +46,20 @@ input!(Write {
     reply_to_message_id:Option<String>,thread_root_id:Option<String>,subject:Option<String>,
     mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
     agent:Option<String>,session_id:Option<String>,ask_free_writing:Option<WindowRequest>,
-    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    /// Set true for explicit owner review or a requested revision after decline. False or omitted follows the owner's policy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_approval: bool,
 });
 input!(Post {
     idempotency_key:String,conversation_id:String,text:String,subject:Option<String>,
     mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
-    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    /// Set true for explicit owner review or a requested revision after decline. False or omitted follows the owner's policy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_approval: bool,
 });
 input!(Reply {
     idempotency_key:String,target:Target,text:String,mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
-    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    /// Set true for explicit owner review or a requested revision after decline. False or omitted follows the owner's policy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     require_approval: bool,
 });
@@ -170,7 +170,13 @@ input!(Mark {
 });
 input!(Unread {idempotency_key:String,conversation_id:String,message_id:Option<String>});
 input!(Notice {idempotency_key:String,conversation_id:Option<String>,notification_id:String});
+input!(AcknowledgeFeedback {
+    operation_id: String,
+    receipt_code: String
+});
 input!(Operation {
+    /// Private key returned once with the proposal. Omit for ordinary status.
+    feedback_key: Option<String>,
     operation_id: String,
     /// Wait locally for a change for up to 1–30 seconds. Omit for an immediate lookup.
     #[schemars(range(min = 1, max = 30))]

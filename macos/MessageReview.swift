@@ -202,10 +202,17 @@ struct MessagePreview: Decodable {
         return lines.joined(separator: "\n")
     }
 
-    func decision(approve: Bool) throws -> Data {
-        try JSONSerialization.data(withJSONObject: [
-            "operation_id": operationId, "proof": proof, "approve": approve
-        ])
+    static let feedbackLimit = 500
+
+    func decision(approve: Bool, feedback: String? = nil) throws -> Data {
+        var payload: [String: Any] = ["operation_id": operationId, "proof": proof, "approve": approve]
+        if let feedback {
+            guard feedback.unicodeScalars.count <= Self.feedbackLimit else { throw CocoaError(.validationStringTooLong) }
+            if !feedback.unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) {
+                payload["feedback"] = feedback
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: payload)
     }
 
     struct Recipient: Equatable, Decodable {
@@ -263,12 +270,25 @@ struct ReviewSummary: Decodable, Identifiable {
         case excerpt = "context"
     }
 
-    static func decode(_ data: Data) throws -> [Self] {
-        let rows = try MessagePreview.decoder().decode([Self].self, from: data)
+}
+
+struct FeedbackReceipt: Decodable, Equatable {
+    let operationId: String
+    let received: Bool
+    let expires: Date
+}
+
+struct ReviewSnapshot: Decodable {
+    let rows: [ReviewSummary]
+    let receipt: FeedbackReceipt?
+
+    static func decode(_ data: Data) throws -> Self {
+        let snapshot = try MessagePreview.decoder().decode(Self.self, from: data)
+        let rows = snapshot.rows
         guard Set(rows.map(\.id)).count == rows.count, rows.allSatisfy({ !$0.id.isEmpty }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return rows
+        return snapshot
     }
 }
 
@@ -286,7 +306,52 @@ final class MessageReviewPage: ObservableObject {
     @Published private(set) var outcome = ""
     @Published var expanded = false
     @Published var showDetails = false
+    @Published private(set) var receipt: FeedbackReceipt?
+    private var submittedFeedbackId: String?
+    private var expiry: Task<Void, Never>?
+    private var snapshotVersion = 0
+    private var activeRead: UUID?
     private var refreshPending = false
+    private var needsSnapshot = false
+
+    private func showReceipt(_ latest: FeedbackReceipt?) {
+        let live: FeedbackReceipt? = latest.flatMap { receipt in
+            guard receipt.expires > .now,
+                  submittedFeedbackId == nil || submittedFeedbackId == receipt.operationId else { return nil }
+            return receipt
+        }
+        guard live != receipt || live == nil else { return }
+        expiry?.cancel()
+        expiry = nil
+        receipt = live
+        guard let live else { return }
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, live.expires.timeIntervalSinceNow))) }
+            catch { return }
+            self?.showReceipt(nil)
+        }
+    }
+
+    func refreshReceipt(_ model: MenuModel) async {
+        guard activeRead == nil, needsSnapshot || expiry != nil else { return }
+        await refresh(model, background: true)
+    }
+
+    @Published private var drafts: [String: String] = [:]
+
+    func addFeedback(for item: MessagePreview) {
+        guard open, preview?.operationId == item.operationId, drafts[item.operationId] == nil else { return }
+        drafts[item.operationId] = ""
+    }
+
+    func feedback(for item: MessagePreview) -> Binding<String>? {
+        let id = item.operationId
+        guard drafts[id] != nil else { return nil }
+        return Binding(get: { self.drafts[id] ?? "" }, set: { text in
+            guard self.preview?.operationId == id, self.drafts[id] != nil else { return }
+            self.drafts[id] = text
+        })
+    }
 
     static let unavailable = "This request is no longer available."
 
@@ -298,6 +363,12 @@ final class MessageReviewPage: ObservableObject {
 
     func close() {
         open = false
+        activeRead = nil
+        drafts.removeAll()
+        snapshotVersion += 1
+        needsSnapshot = false
+        submittedFeedbackId = nil
+        showReceipt(nil)
         refreshPending = false
         rows = []
         collapse()
@@ -321,38 +392,61 @@ final class MessageReviewPage: ObservableObject {
         if let first = rows.first { await select(first.id, model: model) }
     }
 
-    // Only an explicit entry into Write Approvals can automatically open a row.
-    func refresh(_ model: MenuModel) async {
+    // A list read and a receipt poll fetch the same snapshot. Coalesce arrivals
+    // and expiry while it is in flight, without taking focus from the editor.
+    func refresh(_ model: MenuModel, background: Bool = false) async {
         guard open else { return }
-        // The expiry timer can fire while the helper is fetching a preview or list.
-        if model.busy == .review {
+        if activeRead != nil || model.busy == .review {
             refreshPending = true
             return
         }
         guard model.canReview else { return }
-        do {
-            var latest: [ReviewSummary]
-            repeat {
-                refreshPending = false
-                latest = try await model.reviewQueue()
-                guard open, model.current.isReady else { return }
-            } while refreshPending
-            rows = latest
-            if let preview, !latest.contains(where: { $0.id == preview.operationId }) {
-                collapse()
-                outcome = Self.unavailable
-            } else if outcome != Self.unavailable {
-                outcome = ""
+        let read = UUID()
+        activeRead = read
+        defer { if activeRead == read { activeRead = nil } }
+        repeat {
+            refreshPending = false
+            // Only applying a current snapshot satisfies the read. A selection or
+            // decision can invalidate it without changing the pending count.
+            needsSnapshot = true
+            let version = snapshotVersion
+            do {
+                let snapshot = try await model.reviewQueue(background: background)
+                guard activeRead == read, model.canReview else { return }
+                if version == snapshotVersion {
+                    apply(snapshot)
+                    model.updateReviewCount(rows.count)
+                    needsSnapshot = false
+                }
+            } catch {
+                guard activeRead == read else { return }
+                if version != snapshotVersion { continue }
+                receipt = nil
+                if !background {
+                    rows = []
+                    collapse()
+                    outcome = "Couldn’t load the queue. Refresh to try again."
+                }
             }
-        } catch {
-            rows = []
+        } while refreshPending
+    }
+
+    private func apply(_ snapshot: ReviewSnapshot) {
+        showReceipt(snapshot.receipt)
+        rows = snapshot.rows
+        let active = Set(rows.map(\.id))
+        drafts = drafts.filter { active.contains($0.key) }
+        if let preview, !active.contains(preview.operationId) {
             collapse()
-            outcome = "Couldn’t load the queue. Refresh to try again."
+            outcome = Self.unavailable
+        } else if outcome != Self.unavailable {
+            outcome = ""
         }
     }
 
     func select(_ id: String, model: MenuModel) async {
         guard open, model.canReview, let row = rows.first(where: { $0.id == id }) else { return }
+        snapshotVersion += 1
         let wasOpen = preview?.operationId == id
         collapse()
         outcome = ""
@@ -363,6 +457,7 @@ final class MessageReviewPage: ObservableObject {
             if let selected, selected.operationId == id, selected.request.tool == row.tool {
                 preview = selected
             } else {
+                drafts[id] = nil
                 rows.removeAll { $0.id == id }
                 outcome = Self.unavailable
                 // A new request may have replaced this one without changing the count.
@@ -378,11 +473,26 @@ final class MessageReviewPage: ObservableObject {
         }
     }
 
+    func submitFeedback(_ message: MessagePreview, repeating: Bool, model: MenuModel) async {
+        guard !repeating, drafts[message.operationId] != nil else { return }
+        await decide(message, approve: true, model: model)
+    }
+
     func decide(_ message: MessagePreview, approve: Bool, model: MenuModel) async {
         guard open, model.canReview, preview?.operationId == message.operationId else { return }
+        let feedback = drafts[message.operationId]
+        guard (feedback?.unicodeScalars.count ?? 0) <= MessagePreview.feedbackLimit else { return }
+        if let feedback, feedback.unicodeScalars.contains(where: { !$0.properties.isWhitespace }) {
+            // A previous Received label must never appear to confirm this comment,
+            // even if the decision or the next queue read loses its response.
+            submittedFeedbackId = message.operationId
+            showReceipt(nil)
+            needsSnapshot = true
+        }
+        snapshotVersion += 1
         let receipt: DecisionResult
         do {
-            receipt = try await model.decide(message, approve: approve)
+            receipt = try await model.decide(message, approve: approve, feedback: feedback)
             guard receipt.state == .expired ||
                     (receipt.operationId == message.operationId && receipt.state == (approve ? .queued : .rejected)) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -396,16 +506,18 @@ final class MessageReviewPage: ObservableObject {
             // A count change or a lost helper response cannot acknowledge this ID.
             collapse()
             rows = []
+            needsSnapshot = true
             model.hasUnconfirmedDecision = true
             outcome = "Refresh to see pending requests."
             return
         }
         collapse()
+        drafts[message.operationId] = nil
         rows.removeAll { $0.id == message.operationId }
         outcome = ""
         if !model.current.isReady {
             rows = []
-        } else if !rows.isEmpty || (model.current.pendingMessages ?? 0) > 0 {
+        } else if feedback != nil || !rows.isEmpty || (model.current.pendingMessages ?? 0) > 0 {
             // A remaining row can expire and be replaced during the decision.
             // A matching count cannot tell us which IDs are still waiting.
             await refresh(model)

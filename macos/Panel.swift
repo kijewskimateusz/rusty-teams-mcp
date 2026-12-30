@@ -23,7 +23,7 @@ struct Panel: View {
         .frame(width: 336)
         .disabled(model.stopping)
         .onChange(of: model.current, statusChanged)
-        .onDisappear { setup.reset(); model.confirmingReset = false }
+        .onDisappear { review.close(); setup.reset(); model.confirmingReset = false }
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
@@ -34,7 +34,7 @@ struct Panel: View {
             review.lock(during: model.busy)
         } else if review.open, previous.pendingMessages != snapshot.pendingMessages,
                   review.rows.count != (snapshot.pendingMessages ?? 0) {
-            Task { await review.refresh(model) }
+            Task { await review.refresh(model, background: true) }
         }
     }
 

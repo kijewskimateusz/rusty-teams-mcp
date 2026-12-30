@@ -470,7 +470,8 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
                 assert_eq!(hints.read_only_hint,Some(false));
             }
         }
-        assert_eq!(names.len(),50,"{names:?}");
+        assert!(names.contains("acknowledge_feedback"));
+        assert_eq!(names.len(),51,"{names:?}");
         for name in ["schedule_message","list_scheduled","update_scheduled","cancel_scheduled","get_channel_notifications","set_channel_notifications","translate_message","get_read_receipts","forward_messages","download_file","upload_file","list_pins","list_saved","save_message","unsave_message","pin_message","unpin_message","follow_thread","unfollow_thread"] {
             assert!(names.contains(name));
         }
@@ -489,7 +490,7 @@ async fn write_grants_are_local_scoped_and_hidden_from_the_mcp_owner_interface()
         settings["grants"]=json!([]);
         let server=with_settings(&root,&settings).await;
         assert_eq!(server.call("session_status",json!({}),false).await["write"],false);
-        assert!(tools(&server).await.iter().all(|name|name!="get_operation"));
+        assert!(tools(&server).await.iter().all(|name|name!="get_operation" && name!="acknowledge_feedback"));
         assert!(!root.join("p-work.browser").exists());
         assert!(!root.join("p-work.operations.sqlite3").exists());
         server.close().await;

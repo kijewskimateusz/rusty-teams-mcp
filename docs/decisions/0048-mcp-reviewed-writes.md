@@ -18,6 +18,10 @@ global review exception is on. Only the owner can approve the proposal.
 Retry matching includes the explicit requirement. Ordinary requests keep
 their existing digests.
 
+[ADR 0092](0092-feedback-access.md) adds the manual decision to the
+journal. Feedback and its key stay in memory. Journal retention,
+deduplication and dispatch checks stay the same.
+
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

@@ -621,6 +621,7 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
     assert_eq!(ready["pending_messages"], 2);
     let approval = |preview: &Value| {
         OwnerCommand::Decision(crate::profile::WriteDecision {
+            feedback: None,
             operation_id: preview["operation_id"].as_str().unwrap().into(),
             proof: preview["proof"].as_str().unwrap().into(),
             approve: true,
@@ -686,6 +687,7 @@ async fn menu_status_counts_reviews_across_clients_until_approval_or_session_los
         OwnerCommand::ReviewQueue,
         selected,
         OwnerCommand::RecordDecision(crate::profile::WriteDecision {
+            feedback: None,
             operation_id: reaction["operation_id"].as_str().unwrap().into(),
             proof: reaction["proof"].as_str().unwrap().into(),
             approve: true,
@@ -1324,6 +1326,7 @@ async fn closing_one_http_session_keeps_the_review_and_other_reader_alive() {
     assert_eq!(receipt["state"], "pending_review");
     assert_eq!(receipt["review_before"], proposal["review_before"]);
     let approval = OwnerCommand::Decision(crate::profile::WriteDecision {
+        feedback: None,
         operation_id: preview["operation_id"].as_str().unwrap().into(),
         proof: preview["proof"].as_str().unwrap().into(),
         approve: true,

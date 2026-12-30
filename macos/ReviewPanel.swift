@@ -31,6 +31,53 @@ extension MessagePreview.Request.Tool {
     }
 }
 
+private struct FeedbackField: View {
+    @Binding var text: String
+    let confirm: String
+    let submit: (Bool) -> Void
+    @FocusState private var focused: Bool
+
+    // Resolve the editor in this panel, even when the popover isn't the key window.
+    private struct EditorAnchor: NSViewRepresentable {
+        let view = NSView(frame: .zero)
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+    private var editorAnchor = State(initialValue: EditorAnchor())
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            TextField("Feedback for assistant (optional)", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onAppear { focused = true }
+                .background(editorAnchor.wrappedValue)
+                .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                    guard focused else { return .ignored }
+                    if press.phase == .repeat { return .handled }
+                    // By onSubmit, the field editor has already cleared the marked range.
+                    guard let editor = editorAnchor.wrappedValue.view.window?.firstResponder as? NSTextView,
+                          editor.hasMarkedText() else { return .ignored }
+                    editor.unmarkText()
+                    return .handled
+                }
+                .onSubmit {
+                    let event = NSApp.currentEvent
+                    submit(event?.type == .keyDown && event?.isARepeat == true)
+                }
+            Text("Only the assistant can retrieve this, for 5 minutes. It stays out of Teams.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if text.unicodeScalars.count > MessagePreview.feedbackLimit {
+                Text("\(text.unicodeScalars.count)/\(MessagePreview.feedbackLimit) · Shorten or clear feedback.")
+                    .foregroundStyle(.red)
+            } else {
+                Text("Enter to \(confirm.lowercased())").fontWeight(.medium)
+            }
+        }
+        .font(.system(size: 12))
+    }
+}
+
 extension Panel {
     var approvalsButton: some View {
         menuLink("Write Approvals", icon: "bubble.left.and.exclamationmark.bubble.right",
@@ -65,6 +112,13 @@ extension Panel {
             }
             .overlay { Text("Write Approvals").fontWeight(.semibold).allowsHitTesting(false) }
             decisionWarning
+            if let receipt = review.receipt {
+                Label(receipt.received ? "Latest feedback · Received" : "Latest feedback · Receipt unconfirmed",
+                      systemImage: receipt.received ? "checkmark.circle.fill" : "clock")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !review.outcome.isEmpty {
                 Text(review.outcome).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if review.rows.isEmpty {
@@ -72,27 +126,27 @@ extension Panel {
                 else { Text("No changes waiting for approval.").foregroundStyle(.secondary).padding(.vertical) }
             }
             if !review.rows.isEmpty {
-                ViewThatFits(in: .vertical) {
-                    reviewRows.fixedSize(horizontal: false, vertical: true)
-                    ScrollViewReader { reader in
-                        ScrollView { reviewRows }
-                            .onChange(of: review.preview?.operationId) { _, selected in
-                                if let selected { reader.scrollTo(selected) }
-                            }
-                    }.frame(height: 486)
+                // Keep one editor when new rows make the queue scrollable.
+                ScrollViewReader { reader in
+                    ScrollView { reviewRows }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .onChange(of: review.preview?.operationId) { _, selected in
+                            if let selected { reader.scrollTo(selected) }
+                        }
                 }
                 .frame(maxHeight: 486)
             }
         }
         .font(.system(size: 13))
         .disabled(!model.canReview)
+        .onReceive(model.statusRefreshed) { Task { await review.refreshReceipt(model) } }
         .onExitCommand { if model.busy == nil { review.close() } }
         .task(id: review.rows.map(\.expires).min()) {
             // An expiry and arrival between status polls can leave the same count.
             guard let next = review.rows.map(\.expires).min() else { return }
             do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow + 0.1))) }
             catch { return }
-            await review.refresh(model)
+            await review.refresh(model, background: true)
         }
     }
 
@@ -143,6 +197,8 @@ extension Panel {
         let name = literal(recipient.name)
         let labels = item.request.tool == .write && destination.messageId != nil
             ? MessagePreview.Request.Tool.reply.labels : item.request.tool.labels
+        let feedback = review.feedback(for: item)
+        let tooLong = (feedback?.wrappedValue.unicodeScalars.count ?? 0) > MessagePreview.feedbackLimit
         return VStack(alignment: .leading, spacing: 10) {
             Button { Task { await review.select(item.operationId, model: model) } } label: {
                 HStack(spacing: 7) {
@@ -177,6 +233,17 @@ extension Panel {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 148)
             }
+            if let feedback {
+                FeedbackField(text: feedback, confirm: labels.confirm) { repeating in
+                    Task { await review.submitFeedback(item, repeating: repeating, model: model) }
+                }
+                .id(item.operationId)
+            } else {
+                Button { review.addFeedback(for: item) } label: {
+                    Label("Add feedback", systemImage: "text.bubble")
+                }
+                .buttonStyle(.link)
+            }
             HStack(spacing: 7) {
                 Button { review.showDetails.toggle() } label: {
                     HStack(spacing: 3) {
@@ -188,10 +255,12 @@ extension Panel {
                 Button("Decline", role: .destructive) {
                     Task { await review.decide(item, approve: false, model: model) }
                 }
+                .disabled(tooLong)
                 Button(labels.confirm) {
                     Task { await review.decide(item, approve: true, model: model) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(tooLong)
                 .help("Approve this exact change")
             }
         }

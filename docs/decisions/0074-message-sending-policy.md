@@ -13,6 +13,10 @@ a blocked send still apply only to chat messages, channel posts and replies.
 for one of those messages even when the policy is `direct`. The policy
 still describes the default for a new send. A blocked send stays blocked.
 
+[ADR 0091](0091-review-feedback.md) requires individual approval for a
+revision requested when declining a message. The policy for ordinary
+new messages and the access checks stay the same.
+
 ## Context
 
 An assistant can read chats A and B while the owner permits sending only
