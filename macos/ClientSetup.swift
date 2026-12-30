@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum Installation {
@@ -16,18 +17,52 @@ final class ClientSetup: ObservableObject {
     enum TokenAction { case reveal, copy, regenerate }
 
     @Published var isExpanded = false { didSet { reset() } }
-    @Published var portText: String { didSet { reset() } }
+    @Published private var displayedPort: String { didSet { reset() } }
     @Published var confirming = false
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
-    private var interruptedPortEdit: String?
+    private weak var model: MenuModel?
+    private var portEdit: (text: String, pendingStartID: UUID?)?
+    private var reopenEditor = false
+    private var subscriptions = Set<AnyCancellable>()
+
+    // Only the text field starts an edit. A delayed status change can follow a reset.
+    var portText: String {
+        get { displayedPort }
+        set {
+            portEdit = (newValue, model?.pendingStartID)
+            displayedPort = newValue
+        }
+    }
+
+    private static func portText(for status: SessionStatus, attemptedPort: UInt16? = nil) -> String {
+        guard status.httpSettingsInvalid != true else { return "" }
+        return String(attemptedPort ?? status.httpPort ?? Installation.port)
+    }
 
     init(status: SessionStatus = .unavailable) {
-        portText = String(status.httpPort ?? Installation.port)
+        displayedPort = Self.portText(for: status)
     }
 
     init(model: MenuModel) {
-        portText = String(model.attemptedPort ?? model.current.httpPort ?? Installation.port)
+        self.model = model
+        displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        model.portEditEnded.sink { [weak self] in
+            guard let self, let model = self.model else { return }
+            // An edit made after the click can still describe the same port.
+            if model.attemptedPort != nil, let pending = model.pendingStartID,
+               self.portEdit?.pendingStartID == pending { return }
+            self.portEdit = nil
+            self.reopenEditor = false
+            self.displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        }.store(in: &subscriptions)
+
+        // SwiftUI can coalesce a failed poll and recovery into a single unchanged frame.
+        var previous = model.current
+        model.$current.dropFirst().sink { [weak self] status in
+            self?.sync(from: previous, to: status)
+            previous = status
+        }.store(in: &subscriptions)
     }
 
     var port: UInt16? {
@@ -44,41 +79,21 @@ final class ClientSetup: ObservableObject {
         confirming = false
     }
 
-    func sync(from previous: SessionStatus, to status: SessionStatus, model: MenuModel? = nil) {
+    func sync(from previous: SessionStatus, to status: SessionStatus) {
         // A queue update must not interrupt a token confirmation or a port edit.
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
-        let attemptedPort = model?.attemptedPort
-        // A timeout or unexpected exit offers Retry even without a previous port attempt.
-        let pendingStart = model?.startup != nil || attemptedPort != nil
-        let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
-        // A confirmed reset discards the edit even if the next status read fails.
-        if previous.httpSettingsInvalid == true && !pendingStart { interruptedPortEdit = nil }
+        if status.server == .active { portEdit = nil }
         guard status.canEdit, status.httpSettingsInvalid != true else {
-            // Hide credentials without losing an edit while the helper or Teams recovers.
-            if status.server != .unavailable && !pendingStart {
-                interruptedPortEdit = nil
-            } else if previous.server == .inactive, setupWasAvailable,
-                      portText != String(attemptedPort ?? previous.httpPort ?? Installation.port) {
-                interruptedPortEdit = portText
-            }
+            if isExpanded && portEdit != nil { reopenEditor = true }
             isExpanded = false
-            portText = String(status.httpPort ?? Installation.port)
+            displayedPort = Self.portText(for: status)
             return
         }
-        defer { interruptedPortEdit = nil }
-        if status.server == .inactive && !setupWasAvailable {
-            // A reopened panel only knows the last failed attempt from the model.
-            portText = interruptedPortEdit ?? String(attemptedPort ?? status.httpPort ?? Installation.port)
-            return
-        }
-        // Copying a token can create settings with the default port. Keep a
-        // typed port through that change and any unsuccessful start.
-        if let port = status.httpPort,
-           status.server == .active || portText == String(previous.httpPort ?? Installation.port) {
-            portText = String(port)
-        }
+        displayedPort = portEdit?.text ?? Self.portText(for: status, attemptedPort: model?.attemptedPort)
+        if reopenEditor && portEdit != nil { isExpanded = true }
+        reopenEditor = false
     }
 
     func copyURL(to pasteboard: NSPasteboard) {

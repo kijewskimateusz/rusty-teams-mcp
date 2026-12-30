@@ -1534,7 +1534,7 @@ enum MenuTests {
             precondition(panel.current.ownerOnly != true)
             panel.confirmingRemoval = true
             await panel.performAction(.remove)
-            precondition(panel.failedAction == nil)
+            precondition(panel.settingsWarning == nil, "The helper must confirm removal")
             var token = String(repeating: "a", count: 64)
             var currentPort: UInt16?
             var running = false
@@ -1611,6 +1611,11 @@ enum MenuTests {
             let folder = URL(fileURLWithPath: CommandLine.arguments[2])
             _ = NSApplication.shared
             NSApp.setActivationPolicy(.accessory)
+            let offline = #"{"server":"active","owner_only":true,"state":"offline","http_port":41134}"#
+            for (name, edit) in [("port-edit-restored", "41200"), ("port-edit-empty", "")] {
+                let panel = await recoveredPortPanel(edit: edit, collapsed: false, interruptions: [offline])
+                try save(panel, at: folder.appendingPathComponent(name + "-demo.png"), appearance: .aqua)
+            }
             var reviewHeights: [String: CGFloat] = [:]
             for (name, data, expanded) in [
                 ("queued", queued, false), ("review", queued, false), ("review-long", queued, false),
@@ -1782,18 +1787,22 @@ extension MenuTests {
         }
     }
 
-    @MainActor static func testReopenDuringStart(verified: String) async {
+    private static let stoppedWithSavedPort = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+
+    @MainActor static func testReopenDuringStart(verified: String, interruptions: [String]) async {
         var pending: CheckedContinuation<Void, Never>?
+        var saving: CheckedContinuation<Void, Never>?
         var ports: [String] = []
         var state = verified
-        let model = MenuModel { args, _ in
-            if args == ["menu-status"] { return Data(state.utf8) }
-            if args == ["menu-stop"] {
-                state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] { return Data(state.utf8) }
+            if arguments == ["menu-stop"] {
+                await withCheckedContinuation { saving = $0 }
+                state = interruptions.first ?? stoppedWithSavedPort
                 return Data()
             }
-            precondition(args.first == "menu-http")
-            ports.append(args.last!)
+            precondition(arguments.first == "menu-http")
+            ports.append(arguments.last!)
             if ports.count == 1 {
                 await withCheckedContinuation { pending = $0 }
                 throw StartError.portInUse
@@ -1816,11 +1825,137 @@ extension MenuTests {
         let afterFailure = await reopen()
         precondition(afterFailure.port == 41135)
         afterFailure.portText = "41136"
-        let discarded = await reopen()
-        precondition(discarded.port == 41135 && model.current.httpPort == 41134)
-        await model.cancelStart()
+        let open = await reopen()
+        precondition(open.port == 41135 && model.current.httpPort == 41134)
+        open.isExpanded = true
+        open.portText = "41136"
+        let cancel = Task { await model.cancelStart() }
+        await waitFor { saving != nil }
+        precondition(!model.canRunAction, "Reset and removal must be disabled during cancellation")
+        precondition(open.portText == "41134", "Cancel Start must restore the saved port before the save finishes")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        open.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41134/mcp")
+        open.portText = "41137"
+        saving?.resume()
+        await cancel.value
+        for next in (interruptions + [stoppedWithSavedPort]).dropFirst() {
+            precondition(!open.isExpanded)
+            if model.current.httpSettingsInvalid == true { precondition(open.url == nil) }
+            state = next
+            await model.refresh()
+        }
+        precondition(open.isExpanded && open.port == 41137, "A late save must preserve a new port edit")
+        open.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41137/mcp")
         let cancelled = await reopen()
         precondition(cancelled.port == 41134)
+    }
+
+    @MainActor static func testPortConflictAfterDelayedVerification(saved: String, verified: String, running: String) async {
+        var status = saved
+        var verification: CheckedContinuation<Void, Never>?
+        var attempts: [String] = []
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
+            case "menu-status": return Data(status.utf8)
+            case "menu-setup": break
+            case "menu-resume":
+                precondition(verification == nil)
+                await withCheckedContinuation { verification = $0 }
+                status = verified
+            case "menu-http":
+                precondition(status == verified && arguments.count == 3 && arguments[1] == "--port")
+                attempts.append(arguments[2])
+                if attempts.count == 1 { throw StartError.portInUse }
+                precondition(arguments[2] == "41135")
+                status = running.replacingOccurrences(of: "41134", with: "41135")
+            default: preconditionFailure("Unexpected startup command")
+            }
+            return Data()
+        }
+        func openPanel() async -> Panel {
+            await model.prepareForDisplay()
+            return Panel(model: model, setup: ClientSetup(model: model),
+                         permissions: PermissionPage(), review: MessageReviewPage()) {}
+        }
+
+        let launch = Task { await model.restoreOnLaunch() }
+        await waitFor { verification != nil }
+        precondition(model.startup == .waiting && attempts.isEmpty)
+        precondition(!model.canRunAction, "Removal must be disabled while Teams verifies")
+        verification?.resume()
+        await launch.value
+        precondition(attempts == ["41134"] && model.current.server == .inactive)
+        precondition(model.current.httpPort == 41134 && model.current.startOnLaunch == true)
+
+        let first = await openPanel()
+        precondition(model.canRunAction)
+        precondition(first.serverStatus.2.contains("Port 41134 is in use"))
+        let reopened = await openPanel()
+        precondition(reopened.serverStatus.2.contains("Port 41134 is in use"))
+        precondition(reopened.setup.port == 41134 && attempts == ["41134"])
+        precondition(reopened.showsCancelStart && reopened.startButton?.title == "Retry")
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        reopened.setup.isExpanded = true
+        reopened.setup.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41134/mcp")
+
+        reopened.setup.portText = "41135"
+        precondition(reopened.startButton?.enabled == true)
+        let previous = model.current
+        await model.performAction(.http, port: reopened.setup.port)
+        reopened.statusChanged(from: previous, to: model.current)
+        precondition(attempts == ["41134", "41135"] && model.current.isReady && model.urlChanged)
+        precondition(model.current.httpPort == 41135 && model.startup == nil)
+
+        reopened.setup.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41135/mcp")
+    }
+
+    @MainActor static func recoveredPortPanel(edit: String, collapsed: Bool, interruptions: [String]) async -> Panel {
+        var state = stoppedWithSavedPort
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-token"] { return Data(String(repeating: "a", count: 64).utf8) }
+            precondition(arguments == ["menu-status"], "Recovery must not start HTTP")
+            return Data(state.utf8)
+        }
+        await model.refresh()
+        let setup = ClientSetup(model: model)
+        let panel = Panel(model: model, setup: setup, permissions: PermissionPage(), review: MessageReviewPage()) {}
+        setup.isExpanded = true
+        setup.portText = edit
+        await setup.token(.reveal, model: model)
+        precondition(setup.revealedToken != nil)
+        if collapsed { setup.isExpanded = false }
+        for next in interruptions + [stoppedWithSavedPort] {
+            let previous = model.current
+            state = next
+            await model.refresh()
+            panel.statusChanged(from: previous, to: model.current)
+            precondition(setup.revealedToken == nil)
+            if next != stoppedWithSavedPort { precondition(!setup.isExpanded) }
+        }
+        return panel
+    }
+
+    @MainActor static func testPortEditBeforeFirstStart() async {
+        let offline = #"{"server":"active","owner_only":true,"state":"offline","http_port":41134}"#
+        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+        let cases = [("41200", false, [offline]), ("41200", true, [unreadable]),
+                     ("", false, [offline, unreadable]), (String(expectedPort), false, [unreadable, offline])]
+        for (edit, collapsed, interruptions) in cases {
+            let panel = await recoveredPortPanel(edit: edit, collapsed: collapsed, interruptions: interruptions)
+            precondition(panel.setup.isExpanded == !collapsed, "Restore the interrupted editor unless the owner collapsed it")
+            precondition(panel.setup.portText == edit)
+            precondition(panel.startButton?.enabled == !edit.isEmpty)
+            precondition(panel.setup.url == (edit.isEmpty ? nil : "http://127.0.0.1:\(edit)/mcp"))
+            let reopened = ClientSetup(model: panel.model)
+            precondition(!reopened.isExpanded && reopened.port == 41134)
+        }
     }
 
     @MainActor static func testPortRetryAfterStatusFailure(saved: String, verified: String, running: String) async {
@@ -1854,7 +1989,7 @@ extension MenuTests {
             setup.portText = String(busyPort)
             await model.performAction(.http, port: setup.port)
             precondition(model.attemptedPort == busyPort)
-            setup.portText = String(editedPort)
+            if editedPort != busyPort { setup.portText = String(editedPort) }
             for interruption in interruptions {
                 let previous = model.current
                 state = interruption
@@ -1869,6 +2004,8 @@ extension MenuTests {
             open.statusChanged(from: interrupted, to: model.current)
             reopened.statusChanged(from: interrupted, to: model.current)
             precondition(reopened.setup.port == busyPort)
+            precondition(setup.isExpanded == (editedPort != busyPort),
+                         "Only a port edit made after the last attempt should reopen Client Setup")
             await model.performAction(.http, port: setup.port)
             precondition(attempted == [String(busyPort), String(editedPort)] && model.current.isReady)
         }
@@ -2055,6 +2192,7 @@ extension MenuTests {
         for (recovered, expected) in recoveryCases {
             var state = #"{"server":"unavailable"}"#
             let delayed = MenuModel { arguments, _ in
+                if arguments == ["menu-stop"] { throw CocoaError(.fileWriteOutOfSpace) }
                 precondition(arguments == ["menu-status"])
                 return Data(state.utf8)
             }
@@ -2064,6 +2202,13 @@ extension MenuTests {
             await delayed.prepareForDisplay()
             await delayed.refresh()
             precondition(delayed.startup == expected)
+            if expected == .timedOut {
+                let setup = ClientSetup(model: delayed)
+                setup.portText = "41136"
+                await delayed.cancelStart()
+                precondition(delayed.startup == .cancelFailed)
+                precondition(setup.port == 41134, "A failed save after a timeout must still discard the edit")
+            }
         }
 
         // A lost status reply does not undo a successful lifecycle command.
@@ -2145,6 +2290,84 @@ extension MenuTests {
         }
     }
 
+    @MainActor static func testCancelDiscardsInterruptedPortEdit(
+        verified: String, running: String, interruption: String, cancelBeforeStatusChange: Bool
+    ) async {
+        var state = verified
+        var ports: [String] = []
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
+            case "menu-status": return Data(state.utf8)
+            case "menu-http":
+                ports.append(arguments.last!)
+                if ports.count == 1 { throw StartError.portInUse }
+                state = running
+                return Data()
+            case "menu-stop": throw CocoaError(.fileReadNoPermission)
+            default: preconditionFailure("Unexpected command")
+            }
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41135)
+        let panel = Panel(model: model, setup: ClientSetup(model: model),
+                          permissions: PermissionPage(), review: MessageReviewPage()) {}
+        panel.setup.isExpanded = true
+        panel.setup.portText = "41136"
+
+        let ready = model.current
+        state = interruption
+        await model.refresh()
+        // SwiftUI can deliver the poll to the panel after the queued click.
+        if cancelBeforeStatusChange { await model.cancelStart() }
+        panel.statusChanged(from: ready, to: model.current)
+        precondition(!panel.setup.isExpanded)
+        if !cancelBeforeStatusChange { await model.cancelStart() }
+        if model.current.httpSettingsInvalid == true {
+            precondition(panel.showsCancelStart)
+            precondition(panel.setup.url == nil && ClientSetup(model: model).url == nil,
+                         "Unreadable settings must not supply a default URL after cancellation")
+        }
+
+        let interrupted = model.current
+        state = verified
+        await model.refresh()
+        panel.statusChanged(from: interrupted, to: model.current)
+        precondition(panel.showsCancelStart && panel.serverStatus.2.contains("Couldn’t save"))
+        precondition(panel.setup.port == 41134, "Recovery restored a port edit discarded by Cancel Start")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        panel.setup.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:41134/mcp")
+        precondition(panel.startButton?.enabled == true)
+        await model.performAction(.http, port: panel.setup.port)
+        precondition(ports == ["41135", "41134"])
+    }
+
+    @MainActor static func testCancelBetweenPanelUpdates(verified: String) async {
+        var state = verified
+        let model = MenuModel { arguments, _ in
+            switch arguments {
+            case ["menu-status"]: return Data(state.utf8)
+            case ["menu-http", "--port", "41135"]: throw StartError.portInUse
+            case ["menu-stop"]:
+                state = verified
+                throw CocoaError(.fileWriteNoPermission)
+            default: preconditionFailure("Unexpected command")
+            }
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41135)
+        let setup = ClientSetup(model: model)
+        setup.portText = "41136"
+        let lastRendered = model.current
+        state = #"{"server":"unavailable"}"#
+        await model.refresh()
+        await model.cancelStart()
+        // SwiftUI has no change to deliver when both rendered snapshots match.
+        precondition(model.current == lastRendered)
+        precondition(setup.url == "http://127.0.0.1:41134/mcp", "Cancel must recover without a panel update")
+    }
+
     @MainActor static func testStartAfterFailedStop(running: String, verified: String) async {
         var state = running
         let model = MenuModel { args, _ in
@@ -2212,6 +2435,292 @@ extension MenuTests {
         precondition(!recovery.confirmingReset && recovery.current.startOnLaunch != true)
     }
 
+    @MainActor static func openSettingsPrompt(
+        _ action: Action, model: MenuModel, afterConflict: Bool = true, setStatus: (String) -> Void
+    ) async -> Panel {
+        await model.refresh()
+        if afterConflict { await model.performAction(.http, port: 41135) }
+        let panel = Panel(model: model, setup: ClientSetup(model: model),
+                          permissions: PermissionPage(), review: MessageReviewPage()) {}
+        panel.setup.isExpanded = true
+        panel.setup.portText = "41200"
+        if action == .resetHTTP {
+            setStatus(#"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#)
+            await model.refresh()
+            model.confirmingReset = true
+        } else {
+            model.confirmingRemoval = true
+        }
+        return panel
+    }
+
+    @MainActor static func testConfirmedPortDiscard(_ action: Action, afterConflict: Bool, lostReply: Bool) async {
+        let reset = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
+        let signedOut = #"{"server":"inactive","state":"login_required"}"#
+        var state = stoppedWithSavedPort
+        var reply: CheckedContinuation<Void, Never>?
+        var requestedPort: String?
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
+            case "menu-status": return Data(state.utf8)
+            case "menu-http":
+                if arguments.last == "41135" { throw StartError.portInUse }
+                requestedPort = arguments.last
+                state = #"{"server":"active","state":"ready","verified":true,"http_port":\#(expectedPort),"start_on_launch":true}"#
+            case "menu-setup": break
+            case "menu-login": state = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
+            default:
+                precondition(arguments == [action.rawValue, "--confirm"])
+                await withCheckedContinuation { reply = $0 }
+                state = action == .resetHTTP ? reset : signedOut
+                if lostReply { throw CocoaError(.executableLoad) }
+            }
+            return Data()
+        }
+        let panel = await openSettingsPrompt(action, model: model, afterConflict: afterConflict) { state = $0 }
+        let setup = panel.setup
+        let change = Task { await model.performAction(action) }
+        await waitFor { reply != nil }
+        precondition(setup.port == (action == .resetHTTP ? nil : 41134), "Discard the edit at confirmation")
+        precondition(!panel.showsCancelStart && !panel.serverStatus.2.contains("41135"))
+        reply?.resume()
+        await change.value
+        // The helper may have finished while the popover was closed.
+        await model.prepareForDisplay()
+        precondition(model.settingsWarning == (lostReply ? action : nil), "Reopening must preserve the warning")
+        if action == .remove { await model.performAction(.login) }
+        precondition(requestedPort == nil && panel.startButton?.title == "Start Server")
+        precondition(setup.port == expectedPort && ClientSetup(model: model).port == expectedPort)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        setup.copyURL(to: board)
+        precondition(board.string(forType: .string) == "http://127.0.0.1:\(expectedPort)/mcp")
+        await model.performAction(.http, port: setup.port)
+        precondition(requestedPort == String(expectedPort))
+    }
+
+    @MainActor static func testUnconfirmedResetWarning() async {
+        let reset = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
+        func height(lostReply: Bool, delayedStatus: Bool = false) async -> CGFloat {
+            var state = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+            let model = MenuModel { arguments, _ in
+                if arguments == ["menu-status"] { return Data(state.utf8) }
+                precondition(arguments == ["menu-reset-http", "--confirm"])
+                state = delayedStatus ? #"{"server":"unavailable"}"# : reset
+                if lostReply { throw CocoaError(.executableLoad) }
+                return Data()
+            }
+            await model.refresh()
+            let panel = Panel(model: model, setup: ClientSetup(model: model),
+                              permissions: PermissionPage(), review: MessageReviewPage()) {}
+            model.confirmingReset = true
+            await model.performAction(.resetHTTP)
+            if delayedStatus {
+                state = reset
+                await model.refresh()
+            }
+            precondition(panel.setup.port == expectedPort && panel.startButton?.enabled == true)
+            return NSHostingView(rootView: panel).fittingSize.height
+        }
+        let confirmed = await height(lostReply: false)
+        let unconfirmed = await height(lostReply: true)
+        precondition(unconfirmed > confirmed, "Readable settings must not hide an unconfirmed reset warning")
+        let delayed = await height(lostReply: true, delayedStatus: true)
+        precondition(delayed > confirmed, "Restoring status must not hide the warning either")
+    }
+
+    @MainActor static func testStartupAfterFailedSettingsChange(_ action: Action, startupEnabled: Bool) async {
+        let preference = startupEnabled ? #","start_on_launch":true"# : ""
+        let saved = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134\#(preference)}"#
+        var state = saved
+        let model = MenuModel { arguments, _ in
+            switch arguments {
+            case ["menu-status"]: return Data(state.utf8)
+            case ["menu-http", "--port", "41135"]: throw StartError.portInUse
+            case [action.rawValue, "--confirm"]:
+                state = #"{"server":"unavailable"}"#
+                throw CocoaError(.executableLoad)
+            case ["menu-resume"]: state = saved
+            case ["menu-stop"]:
+                state = stoppedWithSavedPort
+            default: preconditionFailure("An unconfirmed change must not start HTTP")
+            }
+            return Data()
+        }
+        let panel = await openSettingsPrompt(action, model: model) { state = $0 }
+        await model.performAction(action)
+        precondition(model.settingsWarning == action)
+        state = #"{"server":"active","owner_only":true,"state":"unverified","http_port":41134\#(preference)}"#
+        await model.refresh()
+        precondition(panel.showsCancelStart == startupEnabled, "The saved startup choice must remain cancellable")
+        await model.performAction(.verify)
+        precondition(panel.setup.port == 41134 && panel.startButton?.title == "Start Server")
+        precondition(panel.showsCancelStart == startupEnabled)
+        if startupEnabled {
+            await model.cancelStart()
+            precondition(!panel.showsCancelStart && model.current.startupDisabled)
+        }
+    }
+
+    @MainActor static func testSettingsWarningAfterNetworkRecovery(_ action: Action) async {
+        let saved = stoppedWithSavedPort
+        var state = saved
+        let model = MenuModel { arguments, _ in
+            switch arguments {
+            case ["menu-status"]: return Data(state.utf8)
+            case [action.rawValue, "--confirm"]:
+                state = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline","http_port":41134}"#
+                throw CocoaError(.executableLoad)
+            case ["menu-resume"]: state = saved
+            default: preconditionFailure("Unexpected command during recovery")
+            }
+            return Data()
+        }
+        _ = await openSettingsPrompt(action, model: model, afterConflict: false) { state = $0 }
+        await model.performAction(action)
+        model.networkChanged(online: true)
+        await waitFor { model.current.canEdit && model.busy == nil }
+        await model.prepareForDisplay()
+        let normal = MenuModel { _, _ in Data(saved.utf8) }
+        await normal.refresh()
+        func height(_ model: MenuModel) -> CGFloat {
+            let panel = Panel(model: model, setup: ClientSetup(model: model),
+                              permissions: PermissionPage(), review: MessageReviewPage()) {}
+            return NSHostingView(rootView: panel).fittingSize.height
+        }
+        precondition(height(model) > height(normal), "Automatic verification must preserve the settings warning")
+    }
+
+    @MainActor static func testPortEditWhileRetryWaitsForStatus(verified: String, edit: String, nextPort: String) async {
+        var delay = false
+        var poll: CheckedContinuation<Void, Never>?
+        var attempts: [String] = []
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] {
+                if delay { await withCheckedContinuation { poll = $0 } }
+                return Data(verified.utf8)
+            }
+            precondition(arguments.first == "menu-http")
+            attempts.append(arguments.last!)
+            throw StartError.portInUse
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41134)
+        let setup = ClientSetup(model: model)
+        setup.portText = "41135"
+        delay = true
+        let refresh = Task { await model.refresh() }
+        await waitFor { poll != nil }
+        Task {
+            setup.portText = edit
+            delay = false
+            poll?.resume()
+        }
+        await model.performAction(.http, port: setup.port)
+        await refresh.value
+        precondition(attempts == ["41134", "41135"] && ClientSetup(model: model).port == 41135)
+        precondition(setup.portText == edit, "A failed retry must not consume the next edit")
+        await model.performAction(.http, port: setup.port)
+        precondition(attempts.last == nextPort)
+    }
+
+    @MainActor static func testCancelWhileRetryWaitsForStatus(verified: String) async {
+        var state = verified
+        var poll: CheckedContinuation<Void, Never>?
+        var attempts: [String] = []
+        let model = MenuModel { arguments, _ in
+            switch arguments.first {
+            case "menu-status":
+                if state.isEmpty { await withCheckedContinuation { poll = $0 } }
+                return Data(state.utf8)
+            case "menu-http":
+                attempts.append(arguments.last!)
+                throw StartError.portInUse
+            case "menu-stop":
+                state = stoppedWithSavedPort
+                return Data()
+            default: preconditionFailure("Unexpected command")
+            }
+        }
+        await model.refresh()
+        await model.performAction(.http, port: 41135)
+        let setup = ClientSetup(model: model)
+        setup.portText = "41136"
+        state = ""
+        let refresh = Task { await model.refresh() }
+        await waitFor { poll != nil }
+        let retry = Task { await model.performAction(.http, port: setup.port) }
+        let cancel = Task { await model.cancelStart() }
+        await waitFor { !state.isEmpty }
+        poll?.resume()
+        await refresh.value
+        await cancel.value
+        await retry.value
+        precondition(attempts == ["41135"] && setup.port == 41134, "A cancelled retry must not run after the poll")
+    }
+
+    @MainActor static func testConfirmedChangeSurvivesClosingPanel(_ action: Action) async {
+        var state = stoppedWithSavedPort
+        var pending: CheckedContinuation<Void, Never>?
+        var delay = false
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-status"] {
+                if delay { await withCheckedContinuation { pending = $0 } }
+                return Data(state.utf8)
+            }
+            precondition(arguments == [action.rawValue, "--confirm"])
+            state = action == .resetHTTP
+                ? #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":\#(expectedPort)}"#
+                : #"{"server":"inactive","state":"login_required"}"#
+            return Data()
+        }
+        _ = await openSettingsPrompt(action, model: model, afterConflict: false) { state = $0 }
+        delay = true
+        let refresh = Task { await model.refresh() }
+        await waitFor { pending != nil }
+        Task {
+            precondition(!model.confirmingReset && !model.confirmingRemoval, "Close the prompt on confirmation")
+            model.confirmingReset = false // Panel.onDisappear
+            delay = false
+            pending?.resume()
+        }
+        await model.performAction(action)
+        await refresh.value
+        await model.prepareForDisplay()
+        precondition(model.settingsWarning == nil)
+        precondition(action == .resetHTTP ? model.current.httpPort == expectedPort : model.current.state == .loginRequired)
+    }
+
+    @MainActor static func testPortConfirmationDuringRefresh(_ action: Action, confirmed: Bool) async {
+        let saved = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
+        var state = saved
+        var poll: CheckedContinuation<Data, Never>?
+        let model = MenuModel { arguments, _ in
+            if arguments == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
+            precondition(arguments == ["menu-status"], "An expired prompt cannot authorize a command")
+            if state.isEmpty { return await withCheckedContinuation { poll = $0 } }
+            return Data(state.utf8)
+        }
+        let panel = await openSettingsPrompt(action, model: model) { state = $0 }
+        state = ""
+        let refresh = Task { await model.refresh() }
+        await waitFor { poll != nil }
+        // The outstanding poll will invalidate the prompt before the helper can run.
+        Task { poll?.resume(returning: Data(#"{"server":"unavailable"}"#.utf8)) }
+        if confirmed {
+            await model.performAction(action)
+        } else {
+            model.confirmingReset = false
+            model.confirmingRemoval = false
+        }
+        await refresh.value
+        state = saved
+        await model.refresh()
+        precondition(panel.setup.port == (confirmed ? 41134 : 41200), "The owner's choice must precede the poll")
+        precondition(ClientSetup(model: model).port == (confirmed ? 41134 : 41135))
+        precondition(panel.showsCancelStart)
+    }
+
     @MainActor static func testNetworkReturnsDuringCancelStart() async {
         var snapshot = #"{"server":"active","owner_only":true,"state":"unverified","start_on_launch":true,"http_port":41134}"#
         var stop: CheckedContinuation<Void, Never>?
@@ -2254,13 +2763,46 @@ extension MenuTests {
         let verified = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         let running = #"{"server":"active","state":"ready","verified":true,"http_port":41134,"start_on_launch":true}"#
         await testCancelAfterUnreadableSettings(running: running, verified: verified)
+        await testCancelBetweenPanelUpdates(verified: verified)
+        await testCancelWhileRetryWaitsForStatus(verified: verified)
+        for interruption in [#"{"server":"inactive","state":"unverified","http_settings_invalid":true}"#,
+                             #"{"server":"unavailable"}"#] {
+            for cancelFirst in [false, true] {
+                await testCancelDiscardsInterruptedPortEdit(verified: verified, running: running,
+                    interruption: interruption, cancelBeforeStatusChange: cancelFirst)
+            }
+        }
         await testStartAfterFailedStop(running: running, verified: verified)
         await testOwnerTakesOverLaunch(verified: verified)
         await testManualStartAfterTimeout(saved: saved, verified: verified, running: running)
         await testUnreadableLaunchSettings(saved: saved, verified: verified)
         await testStartupStatusFailures(saved: saved, verified: verified, running: running)
-        await testReopenDuringStart(verified: verified)
+        let unreadable = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_settings_invalid":true}"#
+        let unverified = #"{"server":"inactive","state":"unverified","http_port":41134}"#
+        for interruptions in [[], [unreadable], [unverified], [unreadable, unverified]] {
+            await testReopenDuringStart(verified: verified, interruptions: interruptions)
+        }
         await testStartFailureMessages(verified: verified)
+        await testPortConflictAfterDelayedVerification(saved: saved, verified: verified, running: running)
+        await testPortEditBeforeFirstStart()
+        await testPortEditWhileRetryWaitsForStatus(verified: verified, edit: "41136", nextPort: "41136")
+        await testPortEditWhileRetryWaitsForStatus(verified: verified, edit: "041135", nextPort: "41135")
+        await testUnconfirmedResetWarning()
+        for action in [Action.resetHTTP, .remove] {
+            await testSettingsWarningAfterNetworkRecovery(action)
+            await testConfirmedChangeSurvivesClosingPanel(action)
+            for confirmed in [true, false] {
+                await testPortConfirmationDuringRefresh(action, confirmed: confirmed)
+            }
+            for enabled in [true, false] {
+                await testStartupAfterFailedSettingsChange(action, startupEnabled: enabled)
+            }
+            for afterConflict in [false, true] {
+                for lostReply in [true, false] {
+                    await testConfirmedPortDiscard(action, afterConflict: afterConflict, lostReply: lostReply)
+                }
+            }
+        }
         await testPortRetryAfterStatusFailure(saved: saved, verified: verified, running: running)
         var snapshot = saved
         var starts = 0
@@ -2300,9 +2842,11 @@ extension MenuTests {
         precondition(model.startup == nil && model.current.startOnLaunch != true)
         // An upgrade with no startup preference still resumes Teams, once.
         var upgradeCalls: [String] = []
-        let upgraded = MenuModel { args, _ in
-            upgradeCalls.append(args[0])
-            if args == ["menu-resume"] {
+        let upgraded = MenuModel { arguments, _ in
+            upgradeCalls.append(arguments[0])
+            if arguments == ["menu-http", "--port", "41135"] { throw StartError.portInUse }
+            if arguments == ["menu-stop"] { return Data() }
+            if arguments == ["menu-resume"] {
                 snapshot = #"{"server":"active","owner_only":true,"state":"ready","verified":true}"#
             }
             return Data(snapshot.utf8)
@@ -2310,6 +2854,11 @@ extension MenuTests {
         await upgraded.restoreOnLaunch()
         precondition(upgradeCalls == ["menu-status", "menu-setup", "menu-resume", "menu-status"])
         precondition(upgraded.startup == nil && upgraded.current.canEdit && upgraded.current.server == .inactive)
+        let firstSetup = ClientSetup(model: upgraded)
+        firstSetup.portText = "41135"
+        await upgraded.performAction(.http, port: firstSetup.port)
+        await upgraded.cancelStart()
+        precondition(firstSetup.port == expectedPort, "Cancelling a first start must restore the installation default")
 
         var attempts: [String] = []
         snapshot = verified
