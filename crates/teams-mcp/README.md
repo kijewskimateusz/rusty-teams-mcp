@@ -61,6 +61,11 @@ failed attempt shows the port you tried. Closing the panel discards any
 further edits you haven't tried. Only a successful start saves the new
 port. Update the URL in each client. The token stays the same.
 
+If the menu temporarily loses local status, cannot read HTTP settings
+or needs to verify Teams again, your edit stays in the open panel.
+When the edit returns, **Client Setup** reopens unless you collapsed
+it yourself. The token stays hidden.
+
 **Cancel Start** immediately restores the saved port and URL in **Client
 Setup**, even if saving the startup preference fails. If you have no saved
 port, the menu uses the installation default. If settings are unreadable,
@@ -73,6 +78,12 @@ If HTTP settings are damaged, stop the server, verify Teams and confirm
 **Reset HTTP Settings…**. This restores the default port, issues a new
 token and turns startup off. Your sign-in, permissions and operation
 journal stay in place. Start the server and update each client.
+
+Confirming **Reset HTTP Settings…** or **Remove connection…** discards
+your edit and ends the previous start attempt, even if the menu cannot
+confirm the result. Check the port and startup preference when settings
+are available again. Choose **Cancel Start** to turn off automatic startup
+if it is still enabled.
 
 ## Upgrading permissions
 

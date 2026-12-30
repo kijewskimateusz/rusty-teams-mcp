@@ -17,12 +17,22 @@ final class ClientSetup: ObservableObject {
     enum TokenAction { case reveal, copy, regenerate }
 
     @Published var isExpanded = false { didSet { reset() } }
-    @Published var portText: String { didSet { reset() } }
+    @Published private var displayedPort: String { didSet { reset() } }
     @Published var confirming = false
     @Published private(set) var revealedToken: String?
     @Published private(set) var feedback = ""
-    private var interruptedPortEdit: String?
-    private var portEditSubscription: AnyCancellable?
+    private var portEdit: String?
+    private var reopenEditor = false
+    private var subscriptions = Set<AnyCancellable>()
+
+    // Only the text field starts an edit. A delayed status change can follow a reset.
+    var portText: String {
+        get { displayedPort }
+        set {
+            portEdit = newValue
+            displayedPort = newValue
+        }
+    }
 
     private static func portText(for status: SessionStatus, attemptedPort: UInt16? = nil) -> String {
         guard status.httpSettingsInvalid != true else { return "" }
@@ -30,15 +40,24 @@ final class ClientSetup: ObservableObject {
     }
 
     init(status: SessionStatus = .unavailable) {
-        portText = Self.portText(for: status)
+        displayedPort = Self.portText(for: status)
     }
 
     init(model: MenuModel) {
-        portText = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
-        portEditSubscription = model.portEditDiscarded.sink { [weak self] status in
-            self?.interruptedPortEdit = nil
-            self?.portText = Self.portText(for: status)
-        }
+        displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        model.portEditEnded.sink { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.portEdit = nil
+            self.reopenEditor = false
+            self.displayedPort = Self.portText(for: model.current, attemptedPort: model.attemptedPort)
+        }.store(in: &subscriptions)
+
+        // SwiftUI can coalesce a failed poll and recovery into a single unchanged frame.
+        var previous = model.current
+        model.$current.dropFirst().sink { [weak self, weak model] status in
+            self?.sync(from: previous, to: status, model: model)
+            previous = status
+        }.store(in: &subscriptions)
     }
 
     var port: UInt16? {
@@ -60,30 +79,16 @@ final class ClientSetup: ObservableObject {
         if status.canEdit && previous.canEdit && status.server == previous.server &&
             status.httpPort == previous.httpPort && status.httpSettingsInvalid == previous.httpSettingsInvalid { return }
         reset()
-        let attemptedPort = model?.attemptedPort
-        let setupWasAvailable = previous.canEdit && previous.httpSettingsInvalid != true
+        if status.server == .active { portEdit = nil }
         guard status.canEdit, status.httpSettingsInvalid != true else {
-            // Settings and Teams verification can recover in separate status updates.
-            if previous.server == .inactive, setupWasAvailable,
-               portText != Self.portText(for: previous, attemptedPort: attemptedPort) {
-                interruptedPortEdit = portText
-            }
+            if isExpanded && portEdit != nil { reopenEditor = true }
             isExpanded = false
-            portText = Self.portText(for: status)
+            displayedPort = Self.portText(for: status)
             return
         }
-        defer { interruptedPortEdit = nil }
-        if status.server == .inactive && !setupWasAvailable {
-            // A reopened panel only knows the last failed attempt from the model.
-            portText = interruptedPortEdit ?? Self.portText(for: status, attemptedPort: attemptedPort)
-            return
-        }
-        // Copying a token can create settings with the default port. Keep a
-        // typed port through that change and any unsuccessful start.
-        if let port = status.httpPort,
-           status.server == .active || portText == Self.portText(for: previous) {
-            portText = String(port)
-        }
+        displayedPort = portEdit ?? Self.portText(for: status, attemptedPort: model?.attemptedPort)
+        if reopenEditor && portEdit != nil { isExpanded = true }
+        reopenEditor = false
     }
 
     func copyURL(to pasteboard: NSPasteboard) {

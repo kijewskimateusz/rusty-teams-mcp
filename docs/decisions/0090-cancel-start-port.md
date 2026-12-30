@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-26
 ---
 
-# ADR 0090 — Restore the saved port when the owner cancels startup
+# ADR 0090 — Keep port edits in the open panel and restore the saved port on cancellation
 
 ## Context
 
@@ -35,9 +35,37 @@ preference fails, keep the warning and the option to try saving again.
 Keep the restored port even on failure. A later reply must preserve
 any edit the owner began after the click.
 
+Only the owner can make an [unsubmitted port edit](../../GLOSSARY.md#identity-and-access).
+Restoring a value or clearing the field in response to a status change
+never creates an edit. The owner can also type the installation default
+or clear the field, so the text alone cannot tell us who changed it.
+
+While the server is stopped, keep the edit in the open panel if the
+menu temporarily loses local status, cannot read HTTP settings or needs
+to verify Teams again. This applies even before the first start attempt.
+Once settings are readable and Teams is verified again, restore the edit.
+When restoring an edit, reopen **Client Setup** if the interruption
+hid the expanded section. The owner can then see which port the next
+start will use or why the button is disabled. Keep the token masked.
+If the owner collapsed the section, leave it collapsed. Closing the
+panel discards the edit.
+
+When the owner confirms **Reset HTTP Settings…** or **Remove connection…**,
+end the previous start attempt and discard both the attempted port and
+the edit immediately. Cancelling either prompt keeps both. The helper
+can finish the operation before its reply is lost. Waiting for the reply
+could bring an old port back after a reset or into a new profile.
+
+If the menu cannot confirm the operation, tell the owner and use the
+next readable settings for the port and startup preference. Keep
+**Cancel Start** available if startup is still enabled and the server
+is stopped. As in [ADR 0083](0083-server-startup.md), reading settings
+never starts HTTP.
+
 ## Consequences
 
 **Copy URL** continues to use any valid port in the field, even while
 the server is stopped. **Retry** still uses the edited port. Only a
 successful start saves a port change. Cancellation leaves the saved
-port and token intact.
+port and token intact. If a reset or removal fails, the owner may have
+to enter the port again.

@@ -199,14 +199,23 @@ final class MenuModel: ObservableObject {
     @Published private(set) var disconnecting = false
     @Published private(set) var stopFailed = false
     @Published private(set) var stopping = false
-    enum Startup { case waiting, timedOut, settingsUnavailable, failed, unexpectedExit, cancelFailed }
+    enum Startup {
+        case waiting, timedOut, settingsUnavailable, failed, unexpectedExit, cancelFailed, unconfirmedSettingsChange
+
+        var offersRetry: Bool {
+            switch self {
+            case .timedOut, .settingsUnavailable, .failed, .unexpectedExit: true
+            case .waiting, .cancelFailed, .unconfirmedSettingsChange: false
+            }
+        }
+    }
 
     @Published private(set) var startup: Startup?
     @Published private(set) var attemptedPort: UInt16?
     @Published private(set) var startError: StartError?
     @Published private(set) var urlChanged = false
     @Published private(set) var cancellingStart = false
-    let portEditDiscarded = PassthroughSubject<SessionStatus, Never>()
+    let portEditEnded = PassthroughSubject<Void, Never>()
     @Published var confirmingReset = false
     private var wasRunning = false
     private var probingLaunchStatus = false
@@ -265,7 +274,7 @@ final class MenuModel: ObservableObject {
         attemptedPort = nil
         startError = nil
         // Discard the edit before saving. A later reply may arrive after another edit.
-        portEditDiscarded.send(current)
+        portEditEnded.send()
         defer {
             cancellingStart = false
             scheduleRetryIfNeeded()
@@ -358,7 +367,8 @@ final class MenuModel: ObservableObject {
                startup == .waiting || (probingLaunchStatus && startup == nil) {
                 // A failed settings read interrupts automatic startup, even during verification.
                 startup = .settingsUnavailable
-            } else if startup == .cancelFailed || startup == .timedOut || startup == .settingsUnavailable {
+            } else if startup == .cancelFailed || startup == .timedOut || startup == .settingsUnavailable ||
+                      startup == .unconfirmedSettingsChange {
                 if snapshot.startupDisabled { startup = nil }
             } else if wasRunning && snapshot.server == .inactive && !disconnecting && busy != .remove {
                 startup = .unexpectedExit
@@ -367,7 +377,8 @@ final class MenuModel: ObservableObject {
             if wasRunning && startup != nil { startup = nil }
         }
         guard snapshot != current else { return }
-        if startup == nil { failedAction = nil }
+        // A status read cannot confirm token replacement or complete profile removal.
+        if startup == nil && failedAction != .resetHTTP && failedAction != .remove { failedAction = nil }
         let finishedResume = current.resuming == true && snapshot.resuming != true
         current = snapshot
         if snapshot.server != .active { stopFailed = false }
@@ -426,8 +437,38 @@ final class MenuModel: ObservableObject {
 
     func performAction(_ action: Action, port: UInt16? = nil) async {
         if action == .stop { return await disconnectClients() }
+        if action == .resetHTTP || action == .remove { return await changeSettings(action) }
         await refreshTask?.value
         await runAction(action, port: port)
+    }
+
+    private func changeSettings(_ action: Action) async {
+        let reset = action == .resetHTTP
+        guard canRunAction, reset ? confirmingReset : confirmingRemoval else { return }
+        busy = action
+        defer { busy = nil }
+        probingLaunchStatus = false
+        failedAction = nil
+        // Confirmation ends the attempt even if a pending poll invalidates the prompt
+        // or the helper finishes the change but loses its reply.
+        clearStartup()
+        portEditEnded.send()
+        await refreshTask?.value
+        guard !stopping else { return }
+        let allowed = reset
+            ? confirmingReset && current.canEdit && current.server == .inactive && current.httpSettingsInvalid == true
+            : confirmingRemoval
+        if reset { confirmingReset = false } else { confirmingRemoval = false }
+        if allowed {
+            let reply = try? await request([action.rawValue, "--confirm"], nil)
+            guard !stopping else { return }
+            if reply != nil && action == .remove { wasRunning = false }
+            await loadStatus()
+            if reply != nil { return }
+        }
+        failedAction = action
+        // The saved preference may still need cancellation, but verification must not start HTTP.
+        if current.server != .active && !current.startupDisabled { startup = .unconfirmedSettingsChange }
     }
 
     private func runAction(_ action: Action, port: UInt16? = nil) async {
@@ -440,23 +481,15 @@ final class MenuModel: ObservableObject {
                   let port, port > 0 else { return }
             arguments += ["--port", String(port)]
             attemptedPort = port
+            portEditEnded.send()
             startError = nil
             startup = nil
-        case .resetHTTP:
-            guard confirmingReset, current.httpSettingsInvalid == true,
-                  current.canEdit, current.server == .inactive else { return }
-            confirmingReset = false
-            arguments.append("--confirm")
         case .login, .verify:
             guard current.action == action else { return }
             if action == .login && current.state == .loginRequired && browser != "chrome" {
                 arguments += ["--browser", browser]
             }
-        case .remove:
-            guard confirmingRemoval else { return }
-            confirmingRemoval = false
-            arguments.append("--confirm")
-        case .stop, .token, .permissions, .review, .decision:
+        case .remove, .resetHTTP, .stop, .token, .permissions, .review, .decision:
             return
         }
         // An owner action during the launch delay supersedes the pending probe.
@@ -488,9 +521,7 @@ final class MenuModel: ObservableObject {
         }
         guard !stopping else { return }
         // Remember the acknowledged transition even if the next status read fails.
-        if succeeded && (action == .http || action == .remove) {
-            wasRunning = action == .http
-        }
+        if succeeded && action == .http { wasRunning = true }
         await loadStatus()
         failedAction = succeeded ? nil : action
         switch action {
@@ -500,11 +531,6 @@ final class MenuModel: ObservableObject {
                 urlChanged = previousPort != port
             } else {
                 startup = .failed
-            }
-        case .remove, .resetHTTP:
-            if succeeded {
-                clearStartup()
-                portEditDiscarded.send(current)
             }
         case .login, .verify:
             guard succeeded, startup == .waiting else { return }

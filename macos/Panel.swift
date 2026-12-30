@@ -27,7 +27,6 @@ struct Panel: View {
     }
 
     func statusChanged(from previous: SessionStatus, to snapshot: SessionStatus) {
-        setup.sync(from: previous, to: snapshot, model: model)
         if !snapshot.canEdit {
             permissions.lock()
         }
@@ -74,7 +73,7 @@ struct Panel: View {
                     Button("Remove connection…", role: .destructive) { model.confirmingRemoval = true }
                 }
             }
-            if model.failedAction == .remove { detail("Removal failed. Retry to finish clearing local data.") }
+            if model.failedAction == .remove { detail("Couldn’t confirm that all local data was removed.") }
             HStack {
                 Button {
                     Task { await model.refresh() }
@@ -147,7 +146,7 @@ struct Panel: View {
             default:
                 return ("Couldn’t start", .orange, "Check the port and your Teams session, then retry.")
             }
-        case nil:
+        case .unconfirmedSettingsChange, nil:
             return ("Stopped", .secondary, status.canEdit ? "Streamable HTTP on this Mac." : "Verify Teams to start the server.")
         }
     }
@@ -162,7 +161,7 @@ struct Panel: View {
         guard current.server == .inactive, current.httpSettingsInvalid != true,
               model.startup != .waiting, model.busy != .http else { return nil }
         let enabled = current.canEdit && model.busy == nil && !model.cancellingStart && setup.port != nil
-        let retry = model.startup != nil && model.startup != .cancelFailed
+        let retry = model.startup?.offersRetry == true
         return (retry ? "Retry" : "Start Server", enabled)
     }
 
@@ -173,6 +172,9 @@ struct Panel: View {
         return card {
             row("MCP Server", status.0, status.1)
             detail(status.2)
+            if model.failedAction == .resetHTTP && !model.confirmingReset {
+                detail("Couldn’t confirm the HTTP settings reset. Check the port and token before reconnecting clients.")
+            }
             if current.startOnLaunch == true && model.startup != .waiting {
                 detail("Starts after Teams verification on the next launch.")
             }
@@ -233,9 +235,6 @@ struct Panel: View {
         } else {
             Button("Reset HTTP Settings…") { model.confirmingReset = true }
                 .controlSize(.small).disabled(model.busy != nil)
-            if model.failedAction == .resetHTTP {
-                detail("Couldn’t reset HTTP settings. Check the local profile and try again.")
-            }
         }
     }
 

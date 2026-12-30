@@ -23,6 +23,7 @@ same terms apply in the macOS menu and the MCP tools.
 - **HTTP settings** — The local port, client token and **server startup preference** for one installation. The **owner** can reset them while keeping the **Teams session**, **grants** and **operation journal**.
 - **Saved port** — The local port in an installation's **HTTP settings**. It can differ from the **attempted port** and from the number the **owner** is editing.
 - **Attempted port** — The port the server most recently tried to listen on. A failed start leaves the **saved port** unchanged.
+- **Unsubmitted port edit** — A change the **owner** has made to the port field in **Client Setup** and has yet to try with **Start Server** or **Retry**. The field can be empty or contain an incomplete number.
 - **Readiness** — Teams MCP is ready when the MCP server is running and the **Teams session** is verified. The **owner** can have a **verified session** while the server is stopped.
 
 ### Conversations and activity
