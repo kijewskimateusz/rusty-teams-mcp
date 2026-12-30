@@ -412,17 +412,29 @@ impl Manager {
 
     async fn confirmation_cutoff(&self, mut deadlines: tokio::sync::watch::Receiver<Deadline>) {
         loop {
-            let phase = *deadlines.borrow_and_update();
-            if let Deadline::Confirmation(end) = phase {
-                let now = self.local.lock().unwrap().queue.now();
-                if end > now {
-                    tokio::time::sleep((end - now).to_std().unwrap_or_default()).await;
-                }
+            // A journal failure can prevent the expiry notification. Bound the
+            // wait by the latest pending deadline until a transition replaces it.
+            let (now, end) = {
+                let local = self.local.lock().unwrap();
+                (
+                    local.queue.now(),
+                    deadlines.borrow_and_update().confirmation_limit(),
+                )
+            };
+            if end <= now {
                 return;
             }
-            if deadlines.changed().await.is_err() {
-                // A session or access change dropped the job. Let its worker report the error.
-                return std::future::pending().await;
+            let timer = tokio::time::sleep((end - now).to_std().unwrap_or_default());
+            tokio::pin!(timer);
+            tokio::select! {
+                biased;
+                update = deadlines.changed() => {
+                    if update.is_err() {
+                        timer.await;
+                        return;
+                    }
+                }
+                _ = &mut timer => return,
             }
         }
     }

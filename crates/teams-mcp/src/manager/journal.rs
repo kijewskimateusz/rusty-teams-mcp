@@ -190,6 +190,15 @@ pub(super) enum Deadline {
     Confirmation(DateTime<Utc>),
 }
 
+impl Deadline {
+    pub(super) fn confirmation_limit(self) -> DateTime<Utc> {
+        match self {
+            Self::Pending(end) => end + CONFIRMATION,
+            Self::Confirmation(end) => end,
+        }
+    }
+}
+
 pub struct Pending {
     schedule_cutoff: Option<DateTime<Utc>>,
     pub(super) timer: tokio::sync::watch::Sender<Deadline>,

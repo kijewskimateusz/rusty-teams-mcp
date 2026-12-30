@@ -66,6 +66,57 @@ fn block_expiry(profile: &Profile) -> rusqlite::Connection {
     db
 }
 
+#[tokio::test(start_paused = true)]
+async fn failed_expiry_still_bounds_confirmation_for_an_automatic_write() {
+    use super::client::{answer, connect, start_call};
+
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[React], true).await;
+    let client = connect(&server).await;
+    let arguments = json!({"conversation_id":CHAT,"message_id":"m1","emoji":"👍",
+        "idempotency_key":"slow-recheck"});
+    let freeze = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
+    let start = tokio::time::Instant::now();
+    let request = start_call(&client, "add_reaction", arguments.clone()).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    let database = block_expiry(&server.profile);
+
+    // Keep each browser request under 30 seconds, but delay the final
+    // identity check beyond the dispatch and confirmation windows.
+    tokio::time::advance(Duration::from_secs(20)).await;
+    let identity = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(identity.clone());
+    freeze.notify_one();
+    fake.until(|script| script.hold_identity.is_none()).await;
+    tokio::time::advance(Duration::from_secs(24)).await;
+    let target = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(target.clone());
+    identity.notify_one();
+    fake.until(|script| script.hold_target.is_none()).await;
+    tokio::time::advance(Duration::from_secs(24)).await;
+    fake.0.lock().unwrap().hold_identity = Some(identity.clone());
+    target.notify_one();
+    fake.until(|script| script.hold_identity.is_none()).await;
+
+    let result = tokio::time::timeout(Duration::from_secs(23), answer(request))
+        .await
+        .expect("the original call must stop 60 seconds after expiry");
+    assert_eq!(start.elapsed(), Duration::from_secs(90));
+    assert_eq!(result["code"], "request_timeout");
+    assert_eq!(result["reason"], "confirmation_timeout");
+    assert!(result.get("state").is_none());
+    assert!(result["operation_id"].is_string());
+    database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+    identity.notify_one();
+    let retry = super::client::call(&client, "add_reaction", arguments).await;
+    assert_eq!(retry["operation_id"], result["operation_id"]);
+    assert_eq!(retry["error"], "dispatch_expired");
+    assert!(fake.sent().is_empty());
+}
+
 async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection {
     let db = block_expiry(profile);
     for scope in [Access::None, Access::Selected([CHAT.into()].into())] {
