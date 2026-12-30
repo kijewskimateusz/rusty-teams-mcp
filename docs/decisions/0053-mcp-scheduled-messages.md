@@ -6,6 +6,10 @@ superseded-by:
 
 # ADR 0053 — Keep scheduled delivery in Teams and scope channel notifications
 
+[ADR 0094](0094-write-deadlines.md) caps review and dispatch at the earliest
+applicable delivery time and covers expiry during preparation. The address,
+version and delivery checks below still apply. Teams still delivers the draft.
+
 ## Context
 
 The stdio process can exit at any time. Microsoft describes automatic delivery,

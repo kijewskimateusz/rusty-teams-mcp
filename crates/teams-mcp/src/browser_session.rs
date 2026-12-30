@@ -85,6 +85,7 @@ struct Script {
     hold_upload: Option<Arc<Notify>>,
     hold_search: Option<Arc<Notify>>,
     hold_message: Option<Arc<Notify>>,
+    hold_target: Option<Arc<Notify>>,
     after_message: Option<Box<dyn FnOnce() + Send>>,
     hold_send: Option<Arc<Notify>>,
     status: Option<u16>,
@@ -283,12 +284,20 @@ impl Transport for Fake {
                         let value = script.evaluate(expression);
                         let hold = if expression.contains("/v1.0/me?") {
                             script.hold_identity.take()
-                        } else if value["results"][0]["body"]["uploadUrl"].is_string() {
+                        } else if value["results"][0]["body"]["uploadUrl"].is_string()
+                            || expression.contains("sharingMode: 'Inline'")
+                        {
                             script.hold_upload.take()
                         } else if expression.contains("/searchservice/api/v2/query") {
                             script.hold_search.take()
                         } else if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
+                        } else if expression.contains("softDelete") {
+                            script.hold_send.take()
+                        } else if expression.contains("/messages/m1")
+                            || expression.contains("/users/ME/drafts")
+                        {
+                            script.hold_target.take()
                         } else if expression.contains(r#""method":"POST""#)
                             && expression.contains("/messages")
                         {

@@ -53,8 +53,10 @@ same terms apply in the macOS menu and the MCP tools.
 - **Feedback key** — A private reference that lets the requesting assistant retrieve **review feedback** for one **operation** while it still has access. It cannot authorize a change or approve a **proposal**.
 - **Feedback receipt** — The requesting assistant's explicit acknowledgement that it received the **review feedback** for one **operation**. It says nothing about delivery in Teams or whether the assistant acted on the comment.
 - **Follow-up operation** — A new **operation** requested in response to **review feedback**, such as a shorter reply after a decline or a pin after a successful post. It has its own permission and **approval** requirements.
-- **Review deadline** — The time when an unsent **proposal** expires, even if it has already been approved and is waiting for dispatch. A write already in progress can finish later.
-- **Confirmation deadline** — The time when the assistant stops actively waiting for the outcome of a message after sending has started. The same **operation** can still be checked later.
+- **Queued** (`queued`) — An **operation** awaiting execution after **approval** or under the **global review exception**. It can still expire before it starts.
+- **Review deadline** — The time before which the **owner** must approve or decline a **proposal**. A proposal still awaiting a decision at that time expires.
+- **Dispatch deadline** — The time before which a **queued** operation must start. A timely **approval** can allow a start after the **review deadline**.
+- **Confirmation deadline** — The time when the assistant stops actively waiting for a verified outcome of an **operation**. The operation can continue and the assistant can check its outcome later using the same operation ID.
 - **Global review exception** — The verified **owner**'s choice to let all clients skip individual approval by default for current and future permitted writes. It grants no access and leaves an **explicit request for review** in force.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets, **review decisions** and outcomes used to recognize retries across restarts. It excludes **review feedback**, message bodies, attachments and credentials.

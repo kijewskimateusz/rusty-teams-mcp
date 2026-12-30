@@ -747,6 +747,7 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
         }))))
         .await
         .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
     let third = manager
         .submit(write("third", "Same message"))
         .await
@@ -754,7 +755,16 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
     let selected = first["operation_id"].as_str().unwrap();
     let stale = manager.preview(selected).unwrap().unwrap();
     let rows = manager.review_queue().unwrap();
-    assert_eq!(first["created_at"], third["created_at"]);
+    assert_eq!(first["created_at"], reaction["created_at"]);
+    for (row, item) in rows.iter().zip([&first, &reaction]) {
+        assert_eq!(row["expires"], first["review_before"]);
+        assert_eq!(item["review_before"], row["expires"]);
+        let id = item["operation_id"].as_str().unwrap();
+        assert_eq!(
+            manager.preview(id).unwrap().unwrap()["expires"],
+            row["expires"]
+        );
+    }
     assert_eq!(rows[0]["operation_id"], first["operation_id"]);
     assert_eq!(rows[1]["operation_id"], reaction["operation_id"]);
     assert_eq!(rows[2]["operation_id"], third["operation_id"]);
@@ -762,13 +772,21 @@ async fn tied_arrivals_stay_in_order_and_expiry_never_redirects_a_selection() {
     assert_eq!(rows[1]["kind"], "group");
     assert_eq!(rows[1]["tool"], "add_reaction");
     assert!(rows[1]["context"].as_str().unwrap().contains("👍"));
-    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::time::advance(Duration::from_secs(299)).await;
     assert!(manager.preview(selected).unwrap().is_none());
     let OwnerCommand::RecordDecision(input) = decision(&stale, true) else {
         unreachable!()
     };
     assert_eq!(manager.acknowledge(&input), Err(Failure::ReviewExpired));
-    assert_eq!(manager.review_queue().unwrap(), vec![rows[1].clone()]);
+    assert_eq!(manager.review_queue().unwrap(), vec![rows[2].clone()]);
+    for item in [first, reaction] {
+        let expired = manager
+            .operation(item["operation_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "review_expired");
+    }
     assert!(fake.sent().is_empty());
 }
 
@@ -792,4 +810,109 @@ async fn channel_post_keeps_its_address_when_membership_changes() {
     let sent = fake.sent();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["body"]["subject"], "Tests");
+}
+
+#[tokio::test]
+async fn owner_decisions_blocked_by_a_journal_writer_must_still_beat_delivery() {
+    for approve in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let server = fake.writable(&directory).await;
+        grant(&server, Some(CHAT), &[Send, Permission::Schedule], false).await;
+        let (_, owner) = menu::launch(&server).await;
+        let client = connect(&server).await;
+        let delivery = (chrono::Utc::now() + chrono::Duration::minutes(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let arguments = json!({"conversation_id":CHAT,"text":"Review","send_at":delivery,
+            "idempotency_key":"decision"});
+        let pending = call(&client, "schedule_message", arguments.clone()).await;
+        assert_eq!(pending["state"], "pending_review", "{pending}");
+        let id = pending["operation_id"].as_str().unwrap();
+        let ticket = preview(&server, id).await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(59)).await;
+        let writer = rusqlite::Connection::open(server.profile.file("operations.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // SQLite blocks the runtime thread. Let the clock run during the last
+        // second and release the isolated writer from another thread.
+        tokio::time::resume();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            writer.execute_batch("ROLLBACK").unwrap();
+        });
+        let OwnerCommand::RecordDecision(mut input) = decision(&ticket, approve) else {
+            unreachable!()
+        };
+        input.feedback = Some("Late comment".into());
+        let result =
+            owner_request::<Value>(&server.profile, &OwnerCommand::RecordDecision(input)).await;
+        release.join().unwrap();
+        assert_eq!(result, Err(Failure::ReviewExpired));
+        let expired = call(
+            &client,
+            "get_operation",
+            json!({"operation_id":id,
+            "feedback_key":pending["feedback_key"]}),
+        )
+        .await;
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "schedule_expired");
+        assert!(expired.get("review_decision").is_none());
+        assert!(expired.get("feedback").is_none());
+        assert!(expired.get("receipt_code").is_none());
+        assert_eq!(call(&client, "schedule_message", arguments).await, expired);
+        assert!(queue(&server).await.is_empty());
+        assert!(fake.sent().is_empty());
+        owner.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_reader_blocking_journal_commit_cannot_delay_dispatch_past_the_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[React], false).await;
+    let (_, owner) = menu::launch(&server).await;
+    let client = connect(&server).await;
+    let pending = call(
+        &client,
+        "add_reaction",
+        json!({
+            "conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reader"
+        }),
+    )
+    .await;
+    let id = pending["operation_id"].as_str().unwrap();
+    let ticket = preview(&server, id).await.unwrap();
+    let target = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(target.clone());
+    let approved: Value = owner_request(&server.profile, &decision(&ticket, true))
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "queued");
+    fake.until(|script| script.hold_target.is_none()).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(29)).await;
+    let reader = rusqlite::Connection::open(server.profile.file("operations.sqlite3")).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    // Reading the schema holds a shared lock without inspecting any operation.
+    reader
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        .unwrap();
+    tokio::time::resume();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        reader.execute_batch("ROLLBACK").unwrap();
+    });
+    let parks = fake.0.lock().unwrap().idle.len();
+    target.notify_one();
+    fake.until(|script| script.idle.len() > parks).await;
+    release.join().unwrap();
+    let outcome = call(&client, "get_operation", json!({"operation_id":id})).await;
+    assert_eq!(outcome["state"], "expired", "{outcome}");
+    assert_eq!(outcome["error"], "dispatch_expired");
+    assert_eq!(outcome["review_decision"], "approved");
+    assert!(fake.sent().is_empty());
+    owner.abort();
 }

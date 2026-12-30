@@ -366,14 +366,20 @@ async fn long_data_directory_still_supports_owner_commands() {
 #[tokio::test]
 async fn shutdown_signal_works_while_stdin_is_still_open() {
     timeout(Duration::from_secs(15), async {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("data");
-        let mut server = Helper::start(&root).await;
-        let pid = server.child.id().unwrap() as libc::pid_t;
-        // SAFETY: this test owns the live child whose ID was just obtained.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-        assert!(server.child.wait().await.unwrap().success());
-        assert!(!root.join("p-work.sock").exists());
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("data");
+            let mut server = Helper::start(&root).await;
+            // Child::wait closes stdin unless we keep the pipe ourselves.
+            let parent_pipe = server.child.stdin.take().unwrap();
+            let pid = server.child.id().unwrap() as libc::pid_t;
+            // SAFETY: this test owns the live child whose ID was just obtained.
+            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+            let status = server.child.wait().await.unwrap();
+            drop(parent_pipe);
+            assert!(status.success(), "signal {signal}: {status}");
+            assert!(!root.join("p-work.sock").exists());
+        }
     })
     .await
     .unwrap();

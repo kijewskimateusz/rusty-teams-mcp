@@ -683,3 +683,295 @@ async fn moving_a_schedule_later_preserves_the_original_review_deadline() {
     );
     assert_eq!(fake.sent().len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn approval_cannot_extend_the_earliest_draft_cutoff_while_queued() {
+    for change in ["create", "earlier", "later", "cancel"] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let manager = fake.writable(&dir).await;
+        grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
+        let soon = future(1);
+        let later = future(30);
+        let original = manager
+            .submit(create(
+                "original",
+                CHAT,
+                None,
+                if change == "earlier" { &later } else { &soon },
+                false,
+            ))
+            .await
+            .unwrap();
+        skip(&manager, false);
+        let action = match change {
+            "create" => create("new", CHAT, None, &soon, false),
+            "earlier" => update("earlier", &original, Some(&soon), None),
+            "later" => update("later", &original, Some(&later), None),
+            _ => cancel("cancel", &original),
+        };
+        let pending = manager.submit(action).await.unwrap();
+        assert_eq!(pending["review_before"], soon);
+        let preview = manager.review().unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(55)).await;
+        let gate = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_identity = Some(gate.clone());
+        let decision = decide(&manager, &preview, true);
+        tokio::pin!(decision);
+        assert!(futures_util::poll!(&mut decision).is_pending());
+        fake.until(|script| script.hold_identity.is_none()).await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        gate.notify_one();
+        assert_eq!(decision.await, Err(Failure::ReviewExpired), "{change}");
+        let expired = manager
+            .operation(pending["operation_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "schedule_expired");
+        assert_eq!(fake.sent().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_due_during_preparation_expires_with_a_reusable_id_and_no_prompt() {
+    for auto in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let manager = fake.writable(&dir).await;
+        grant(&manager, Some(CHAT), &[Send, Permission::Schedule], true).await;
+        let original = manager
+            .submit(create("first", CHAT, None, &future(1), false))
+            .await
+            .unwrap();
+        skip(&manager, auto);
+        let later = future(30);
+        let change = || update("move", &original, Some(&later), None);
+        tokio::time::advance(Duration::from_secs(55)).await;
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+        let request = manager.submit(change());
+        tokio::pin!(request);
+        assert!(futures_util::poll!(&mut request).is_pending());
+        fake.until(|script| script.hold_identity.is_none()).await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        hold.notify_one();
+        let expired = request.await.unwrap();
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "schedule_expired");
+        assert!(expired["operation_id"].is_string());
+        assert!(expired.get("review_before").is_none());
+        assert!(expired.get("next_action").is_none());
+        assert!(manager.review_queue().unwrap().is_empty());
+        assert_eq!(manager.submit(change()).await.unwrap(), expired);
+        assert_eq!(fake.sent().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_time_must_be_valid_at_submission_even_if_preparation_runs_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let manager = fake.writable(&dir).await;
+    grant(&manager, Some(CHAT), &[Send, Permission::Schedule], false).await;
+    let at =
+        (Utc::now() + chrono::Duration::seconds(15)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let request = manager.submit(create("valid", CHAT, None, &at, false));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_identity.is_none()).await;
+    tokio::time::advance(Duration::from_secs(16)).await;
+    hold.notify_one();
+    let expired = request.await.unwrap();
+    assert_eq!(expired["state"], "expired");
+    assert_eq!(expired["error"], "schedule_expired");
+    assert_eq!(
+        manager
+            .submit(create("valid", CHAT, None, &at, false))
+            .await
+            .unwrap(),
+        expired
+    );
+    assert_eq!(
+        manager.submit(create("late", CHAT, None, &at, false)).await,
+        Err(Failure::InvalidRequest)
+    );
+    assert!(manager.review_queue().unwrap().is_empty());
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn approval_prompts_reflect_draft_expiry_while_parking_the_tab() {
+    use super::client::{answer, call, connect, start_call};
+
+    for source in ["submission", "retry", "lookup"] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let server = fake.writable(&directory).await;
+        grant(&server, Some(CHAT), &[Send, Permission::Schedule], false).await;
+        let client = connect(&server).await;
+        let arguments = json!({"conversation_id":CHAT,"text":"Later","send_at":future(1),
+            "idempotency_key":"parked-draft"});
+        if source != "submission" {
+            let pending = call(&client, "schedule_message", arguments.clone()).await;
+            assert_eq!(pending["state"], "pending_review");
+        }
+        let freeze = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
+        let request = if source == "lookup" {
+            let id = server.review_queue().unwrap()[0]["operation_id"].clone();
+            start_call(&client, "get_operation", json!({"operation_id":id})).await
+        } else {
+            start_call(&client, "schedule_message", arguments.clone()).await
+        };
+        fake.until(|script| script.hold_freeze.is_none()).await;
+        let id = server.review_queue().unwrap()[0]["operation_id"].clone();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        freeze.notify_one();
+        let result = answer(request).await;
+        assert_eq!(result["state"], "expired", "{source}: {result}");
+        assert_eq!(result["error"], "schedule_expired");
+        assert_eq!(result["operation_id"], id);
+        for field in ["review_before", "review_location", "next_action"] {
+            assert!(result.get(field).is_none());
+        }
+        assert!(server.review_queue().unwrap().is_empty());
+        assert_eq!(call(&client, "schedule_message", arguments).await, result);
+        assert!(fake.sent().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_queue_still_records_an_overdue_draft_and_its_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, Permission::Schedule], false).await;
+    for index in 0..16 {
+        server
+            .submit(write(&format!("queued-{index}"), "Review"))
+            .await
+            .unwrap();
+    }
+    let queue = server.review_queue().unwrap();
+    assert_eq!(queue.len(), 16);
+    let at =
+        (Utc::now() + chrono::Duration::seconds(15)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let draft = || create("due", CHAT, None, &at, false);
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+    let request = server.submit(draft());
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_identity.is_none()).await;
+    tokio::time::advance(Duration::from_secs(16)).await;
+    hold.notify_one();
+
+    let expired = request.await.unwrap();
+    assert_eq!(expired["state"], "expired");
+    assert_eq!(expired["error"], "schedule_expired");
+    assert!(expired["operation_id"].is_string());
+    assert_eq!(server.submit(draft()).await.unwrap(), expired);
+    assert_eq!(
+        server
+            .submit(create("later", CHAT, None, &future(2), false))
+            .await,
+        Err(Failure::QueueFull)
+    );
+    assert_eq!(server.review_queue().unwrap(), queue);
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn crossing_delivery_cannot_establish_the_original_draft_version_or_address() {
+    for missing in [false, true] {
+        for cancel_draft in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let fake = Fake::default();
+            let server = fake.writable(&directory).await;
+            grant(&server, Some(CHAT), &[Send, Permission::Schedule], true).await;
+            let original = server
+                .submit(create("first", CHAT, None, &future(1), false))
+                .await
+                .unwrap();
+            skip(&server, false);
+            let change = if cancel_draft {
+                cancel("cancel", &original)
+            } else {
+                update("move", &original, Some(&future(30)), None)
+            };
+            tokio::time::advance(Duration::from_secs(55)).await;
+            let hold = Arc::new(Notify::new());
+            fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+            let request = server.submit(change);
+            tokio::pin!(request);
+            assert!(futures_util::poll!(&mut request).is_pending());
+            fake.until(|script| script.hold_identity.is_none()).await;
+            tokio::time::advance(Duration::from_secs(6)).await;
+            fake.service(|service| {
+                if missing {
+                    service.scheduled.rows.clear();
+                } else {
+                    service.scheduled.rows[0]["properties"]["deliveryState"] = json!("sent");
+                }
+            });
+            hold.notify_one();
+            let expected = if missing {
+                Failure::NotFound
+            } else {
+                Failure::VersionConflict
+            };
+            assert_eq!(request.await, Err(expected));
+            assert!(server.review_queue().unwrap().is_empty());
+            assert_eq!(fake.sent().len(), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_an_automatic_draft_to_review_cannot_prompt_after_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, Permission::Schedule], true).await;
+    let draft = server
+        .submit(create("original", CHAT, None, &future(1), false))
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(55)).await;
+    let freeze = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
+    let request = server.submit(cancel("handoff", &draft));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    let target = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(target.clone());
+    fake.service(|service| service.scheduled.hide = true);
+    freeze.notify_one();
+    fake.until(|script| script.hold_target.is_none()).await;
+    skip(&server, false);
+    let ticket = server.review().unwrap().unwrap();
+    // Review wakes the original caller immediately. Reach delivery before
+    // yielding to that caller or to the expiry timer.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let result = request.await.unwrap();
+    target.notify_one();
+    assert_eq!(result["operation_id"], ticket["operation_id"]);
+    assert_eq!(result["state"], "expired");
+    assert_eq!(result["error"], "schedule_expired");
+    assert!(result.get("next_action").is_none());
+    assert!(result.get("feedback_key").is_none());
+    assert!(result.get("review_decision").is_none());
+    assert_eq!(
+        server
+            .operation(ticket["operation_id"].as_str().unwrap())
+            .await
+            .unwrap(),
+        result
+    );
+    assert!(server.review_queue().unwrap().is_empty());
+    assert_eq!(fake.sent().len(), 1);
+}

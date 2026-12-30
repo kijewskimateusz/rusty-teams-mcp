@@ -852,7 +852,15 @@ async fn revoking_send_during_upload_setup_prevents_the_first_byte_even_after_re
         );
     }
     hold.notify_one();
-    assert_eq!(in_flight.await.unwrap().unwrap()["state"], "expired");
+    let outcome = in_flight.await.unwrap().unwrap();
+    assert_eq!(outcome["state"], "expired");
+    assert_eq!(outcome["error"], "access_denied");
+    let id = outcome["operation_id"].as_str().unwrap();
+    assert_eq!(manager.operation(id).await.unwrap(), outcome);
+    assert_eq!(
+        manager.submit(upload("paused", CHANNEL)).await.unwrap(),
+        outcome
+    );
     // Dropping Graph's pending upload asynchronously deletes the empty session.
     fake.until(|s| s.service.as_ref().unwrap().sent.len() >= 2)
         .await;
@@ -869,4 +877,106 @@ async fn revoking_send_during_upload_setup_prevents_the_first_byte_even_after_re
             .unwrap()
             .ends_with(":/createUploadSession")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoking_send_after_the_start_deadline_still_prevents_file_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, Permission::Upload], true).await;
+    let setup = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_upload = Some(setup.clone());
+    let request = server.submit(upload("interrupted", CHAT));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_upload.is_none()).await;
+    tokio::time::advance(Duration::from_secs(22)).await;
+
+    let identity = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(identity.clone());
+    setup.notify_one();
+    fake.until(|script| script.hold_identity.is_none()).await;
+    tokio::time::advance(Duration::from_secs(13)).await;
+    for scope in [Access::None, Access::Selected([CHAT.into()].into())] {
+        edit(
+            &server,
+            crate::PermissionChange {
+                send_chats: Some(scope),
+                ..Default::default()
+            },
+        );
+    }
+    identity.notify_one();
+    let result = request.await.unwrap();
+    assert_eq!(result["state"], "unknown");
+    assert_eq!(result["error"], "delivery_unknown");
+    assert_eq!(result["file_may_remain"], true);
+    assert_eq!(
+        server.submit(upload("interrupted", CHAT)).await.unwrap(),
+        result
+    );
+    let writes = fake.sent();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0]["method"], "POST");
+    assert_eq!(writes[1]["method"], "PUT");
+}
+
+#[tokio::test]
+async fn stopping_during_upload_setup_preserves_cancellation_on_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, Permission::Upload], true).await;
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_upload = Some(hold.clone());
+    let (_, owner) = menu::launch(&server).await;
+    let request = server.submit(upload("stop", CHAT));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_upload.is_none()).await;
+    crate::control::owner_request::<()>(&server.profile, &OwnerCommand::Stop)
+        .await
+        .unwrap();
+    owner.abort();
+    hold.notify_one();
+    assert_eq!(request.await, Err(Failure::AccessDenied));
+    let recovered = server.submit(upload("stop", CHAT)).await.unwrap();
+    assert_eq!(recovered["state"], "expired");
+    assert_eq!(recovered["error"], "request_cancelled");
+    assert!(fake.sent().iter().all(|request| request["method"] != "PUT"));
+}
+
+#[tokio::test]
+async fn revocation_after_an_inline_image_upload_preserves_a_partial_outcome() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], true).await;
+    let client = super::client::connect(&server).await;
+    let arguments = json!({"conversation_id":CHAT,"text":"Pictures","idempotency_key":"images",
+        "images":[{"mime_type":"image/png","data_base64":png()},
+                  {"mime_type":"image/png","data_base64":png()}]});
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_upload = Some(hold.clone());
+    let request = super::client::start_call(&client, "write_message", arguments.clone()).await;
+    fake.until(|script| script.hold_upload.is_none()).await;
+    edit(
+        &server,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    grant(&server, Some(CHAT), &[Send], true).await;
+    hold.notify_one();
+    let result = super::client::answer(request).await;
+    assert_eq!(result["state"], "unknown", "{result}");
+    assert_eq!(result["error"], "delivery_unknown");
+    assert_eq!(
+        super::client::call(&client, "write_message", arguments).await,
+        result
+    );
+    assert_eq!(fake.service(|service| service.uploads), 1);
+    assert!(fake.sent().is_empty());
 }

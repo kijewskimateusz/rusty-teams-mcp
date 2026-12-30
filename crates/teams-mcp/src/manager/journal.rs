@@ -5,7 +5,7 @@ mod feedback;
 mod review;
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use crate::error::{Failure, Result};
 use crate::operations::{Intent, Scope, hash};
-use crate::policy::Permission;
 use crate::profile::{Profile, Settings};
 
 const MAX_PENDING: usize = 16;
@@ -23,10 +22,11 @@ const MAX_PENDING: usize = 16;
 const MAX_COMMENTS: usize = 1024;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 const RETENTION_DAYS: i64 = 7;
-const MESSAGE_REVIEW: Duration = Duration::minutes(5);
-const MESSAGE_CONFIRMATION: Duration = Duration::minutes(5);
-const OTHER_REVIEW: Duration = Duration::minutes(10);
-const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,'$.state','expired')
+const REVIEW: Duration = Duration::minutes(5);
+const DISPATCH: Duration = Duration::seconds(30);
+const CONFIRMATION: Duration = Duration::seconds(60);
+const EXPIRE_UNSENT: &str = "UPDATE operations SET record=json_set(record,
+    '$.state','expired','$.confirmation_deadline',?1)
     WHERE json_extract(record,'$.state') IN ('pending_review','queued')";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -94,16 +94,12 @@ pub struct Record {
 }
 
 impl Record {
-    pub(super) fn automatic_wait_deadline(&self) -> Option<DateTime<Utc>> {
-        if self.scope.permission != Permission::Send {
-            return None;
-        }
-        // Even a rejection or expiry needs verification before it can be disclosed.
-        // Without a dispatch time, use the outer limit from message creation.
-        Some(
-            self.confirmation_deadline
-                .unwrap_or(self.created_at + MESSAGE_REVIEW + MESSAGE_CONFIRMATION),
-        )
+    pub(super) fn automatic_wait_deadline(&self) -> DateTime<Utc> {
+        // Older records may only carry the last deadline before execution.
+        let latest = self.deadline + CONFIRMATION;
+        // Recovery can discover an already overdue proposal.
+        self.confirmation_deadline
+            .map_or(latest, |end| end.min(latest))
     }
 
     pub(super) fn entered_review(&self) -> bool {
@@ -188,7 +184,24 @@ pub struct Proposal {
     pub activity: Value,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Deadline {
+    Pending(DateTime<Utc>),
+    Confirmation(DateTime<Utc>),
+}
+
+impl Deadline {
+    pub(super) fn confirmation_limit(self) -> DateTime<Utc> {
+        match self {
+            Self::Pending(end) => end + CONFIRMATION,
+            Self::Confirmation(end) => end,
+        }
+    }
+}
+
 pub struct Pending {
+    schedule_cutoff: Option<DateTime<Utc>>,
+    pub(super) timer: tokio::sync::watch::Sender<Deadline>,
     arrival: u64,
     pub action: Arc<Intent>,
     pub record: Record,
@@ -200,16 +213,34 @@ pub struct Pending {
     bytes: usize,
 }
 
+impl Pending {
+    fn missed_deadline(&self, now: DateTime<Utc>) -> Option<Failure> {
+        if now < self.record.deadline {
+            None
+        } else if self.schedule_cutoff == Some(self.record.deadline) {
+            Some(Failure::ScheduleExpired)
+        } else if self.record.state == State::Queued {
+            Some(Failure::DispatchExpired)
+        } else {
+            Some(Failure::ReviewExpired)
+        }
+    }
+
+    pub(super) fn queued_for(&self, automatic: bool) -> bool {
+        self.record.state == State::Queued && self.automatic.is_some() == automatic
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     arrivals: u64,
     feedback: BTreeMap<String, feedback::Comment>,
     latest_comment: Option<String>,
     db: Option<Connection>,
+    needs_recovery: bool,
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
     clock: std::sync::OnceLock<(DateTime<Utc>, tokio::time::Instant)>,
-    retry_expiry: bool,
     pub pending: BTreeMap<String, Pending>,
     retry_changes: BTreeMap<String, Record>,
 }
@@ -236,15 +267,8 @@ impl Queue {
     }
 
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
-        if let Some(db) = &self.db {
-            if self.retry_expiry {
-                db.execute(EXPIRE_UNSENT, [])?;
-                self.retry_expiry = false;
-            }
-            while let Some((id, item)) = self.retry_changes.first_key_value() {
-                self.persist(item)?;
-                self.retry_changes.remove(&id.clone());
-            }
+        if self.db.is_some() && !self.needs_recovery {
+            self.flush_changes()?;
             return self.expire();
         }
         let path = profile.file("operations.sqlite3");
@@ -267,22 +291,28 @@ impl Queue {
         )?;
         // Never reconstruct a job. A crash may have happened after the remote commit.
         db.execute_batch(
-            "UPDATE operations SET record=json_set(record,'$.state',
-            CASE json_extract(record,'$.state') WHEN 'executing' THEN 'unknown' ELSE 'expired' END)
-            WHERE json_extract(record,'$.state') IN ('executing','queued','pending_review')",
+            "UPDATE operations SET record=json_set(record,'$.state','unknown')
+             WHERE json_extract(record,'$.state')='executing'",
         )?;
+        // Restore known expiries before assigning a recovery time to orphaned rows.
+        for item in self.retry_changes.values() {
+            Self::update(&db, item)?;
+        }
+        self.retry_changes.clear();
+        db.execute(EXPIRE_UNSENT, [(self.now() + CONFIRMATION).to_rfc3339()])?;
         self.db = Some(db);
+        self.needs_recovery = false;
         self.expire()
     }
 
     fn db(&self) -> Result<&Connection> {
-        if self.retry_expiry || !self.retry_changes.is_empty() {
+        if self.needs_recovery || !self.retry_changes.is_empty() {
             return Err(Failure::JournalUnavailable);
         }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
     }
 
-    fn expire(&mut self) -> Result<()> {
+    pub(super) fn expire(&mut self) -> Result<()> {
         let now = self.now();
         let stale: Vec<_> = self
             .pending
@@ -300,41 +330,66 @@ impl Queue {
         Ok(())
     }
 
-    pub fn revoke(&mut self) {
-        self.changes.send_replace(());
-        self.pending.clear();
-        self.feedback.clear();
-        self.latest_comment = None;
-        self.retry_changes.clear();
-        // Block lookups and reservations until expiry succeeds. A live dispatch
-        // still needs the connection to record its receipt.
-        self.retry_expiry = self
-            .db
-            .as_ref()
-            .is_some_and(|db| db.execute(EXPIRE_UNSENT, []).is_err());
+    fn flush_changes(&mut self) -> Result<()> {
+        while let Some((id, item)) = self.retry_changes.first_key_value() {
+            self.persist(item)?;
+            self.retry_changes.remove(&id.clone());
+        }
+        Ok(())
     }
 
-    // Keep unrelated proposals alive even if persisting a revocation fails.
-    // Retry just the affected records on the next authorized lookup.
+    pub fn revoke(&mut self) {
+        self.feedback.clear();
+        self.latest_comment = None;
+        self.restrict_pending(None);
+    }
+
     pub fn restrict(&mut self, settings: &Settings) {
         self.restrict_feedback(settings);
+        self.restrict_pending(Some(settings));
+    }
+
+    // A session ending revokes every pending write. A permissions change
+    // leaves unrelated proposals and their deadlines alone.
+    fn restrict_pending(&mut self, settings: Option<&Settings>) {
         self.changes.send_replace(());
+        let now = self.now();
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
-            if job.record.scope.authorize(settings).is_err() {
+            let missed = job.missed_deadline(now);
+            if missed.is_some()
+                || settings.is_none_or(|current| job.record.scope.authorize(current).is_err())
+            {
                 job.record.state = State::Expired;
+                job.record.error = missed;
+                let end = now.min(job.record.deadline) + CONFIRMATION;
+                job.record.confirmation_deadline = Some(end);
+                job.timer.send_replace(Deadline::Confirmation(end));
                 changes.push(job.record.clone());
                 return false;
             }
-            if !settings.skip_review
+            if settings.is_some_and(|current| !current.skip_review)
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
                 job.record.state = State::PendingReview;
+                let review = job.record.created_at + REVIEW;
+                job.record.deadline = job.schedule_cutoff.map_or(review, |at| at.min(review));
+                job.timer
+                    .send_replace(Deadline::Pending(job.record.deadline));
                 changes.push(job.record.clone());
             }
             true
         });
+        if settings.is_none() {
+            // Keep the original confirmation deadline of any earlier revocation
+            // that failed to persist. New expirations replace pending edits.
+            for item in changes {
+                self.retry_changes.insert(item.operation_id.clone(), item);
+            }
+            let _ = self.flush_changes();
+            return;
+        }
         for item in changes {
             if self.persist(&item).is_err() {
                 self.retry_changes.insert(item.operation_id.clone(), item);
@@ -385,33 +440,35 @@ impl Queue {
         bytes: usize,
         draft: Option<DraftProof>,
     ) -> Result<Record> {
-        if self.pending.len() >= MAX_PENDING
-            || self.pending.values().map(|job| job.bytes).sum::<usize>() + bytes > MAX_PENDING_BYTES
-        {
-            return Err(Failure::QueueFull);
-        }
         let scope = action.scope();
         scope.authorize(settings)?;
         let automatic = action.can_skip_review(settings);
         let now = self.now();
-        let mut deadline = now
-            + if scope.permission == Permission::Send {
-                MESSAGE_REVIEW
-            } else {
-                OTHER_REVIEW
-            };
+        let mut schedule_cutoff = None;
         if let Some(proof) = &draft {
-            deadline = deadline.min(proof.send_at);
+            let mut cutoff = proof.send_at;
             // Moving a draft later still has to beat the original delivery time.
             if let Some(current) = proposal.target["destination"]["current_send_at"].as_str() {
-                deadline = deadline.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
+                cutoff = cutoff.min(current.parse().map_err(|_| Failure::InvalidRequest)?);
             }
+            schedule_cutoff = Some(cutoff);
         }
-        let state = if automatic {
+        let deadline = now + if automatic { DISPATCH } else { REVIEW };
+        let deadline = schedule_cutoff.map_or(deadline, |at| at.min(deadline));
+        let state = if deadline <= now {
+            State::Expired
+        } else if automatic {
             State::Queued
         } else {
             State::PendingReview
         };
+        if state != State::Expired
+            && (self.pending.len() >= MAX_PENDING
+                || self.pending.values().map(|job| job.bytes).sum::<usize>() + bytes
+                    > MAX_PENDING_BYTES)
+        {
+            return Err(Failure::QueueFull);
+        }
         let item = Record {
             review_decision: None,
             operation_id: Uuid::new_v4().simple().to_string(),
@@ -419,10 +476,10 @@ impl Queue {
             state,
             created_at: now,
             deadline,
-            confirmation_deadline: None,
+            confirmation_deadline: (state == State::Expired).then_some(deadline + CONFIRMATION),
             expires: now + Duration::days(RETENTION_DAYS),
             client_id: chatsvc::new_client_message_id(),
-            error: None,
+            error: (state == State::Expired).then_some(Failure::ScheduleExpired),
             receipt: Receipt::default(),
             draft,
             digest,
@@ -438,10 +495,15 @@ impl Queue {
                 encode(&item)?
             ],
         )?;
+        if state == State::Expired {
+            return Ok(item);
+        }
         self.arrivals += 1;
         self.pending.insert(
             item.operation_id.clone(),
             Pending {
+                schedule_cutoff,
+                timer: tokio::sync::watch::Sender::new(Deadline::Pending(deadline)),
                 arrival: self.arrivals,
                 action,
                 proposal,
@@ -456,26 +518,33 @@ impl Queue {
     }
 
     pub fn save(&mut self, item: &Record) -> Result<()> {
-        let saved = self.persist(item);
+        self.after_save(item, self.persist(item))
+    }
+
+    fn after_save(&mut self, item: &Record, saved: Result<()>) -> Result<()> {
         self.changes.send_replace(());
         self.retry_changes.remove(&item.operation_id);
         if saved.is_err() {
-            // The on-disk state may precede the last network request. Reopen
-            // through crash recovery before accepting a new operation.
-            // Earlier durable decisions still have their original feedback deadlines.
-            *self = Self {
-                feedback: std::mem::take(&mut self.feedback),
-                latest_comment: self.latest_comment.take(),
-                #[cfg(test)]
-                clock: std::mem::take(&mut self.clock),
-                ..Self::default()
-            };
+            // Block reads and reservations until crash recovery. Keep the
+            // connection for expiry repairs if shutdown precedes the next lookup.
+            self.needs_recovery = true;
+            if item.state == State::Expired {
+                self.pending.remove(&item.operation_id);
+                self.retry_changes
+                    .insert(item.operation_id.clone(), item.clone());
+            }
+            // Earlier durable decisions retain their own private feedback.
+            self.restrict_pending(None);
         }
         saved
     }
 
     fn persist(&self, item: &Record) -> Result<()> {
         let db = self.db.as_ref().ok_or(Failure::JournalUnavailable)?;
+        Self::update(db, item)
+    }
+
+    fn update(db: &Connection, item: &Record) -> Result<()> {
         if db.execute(
             "UPDATE operations SET record=?1 WHERE id=?2 AND account=?3",
             params![encode(item)?, item.operation_id, item.account],
@@ -513,25 +582,22 @@ impl Queue {
             return Err(Failure::ReviewExpired);
         }
         self.expire()?;
-        let job = self
+        let key = self
             .pending
-            .get_mut(id)
+            .get(id)
             .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
-            .ok_or(Failure::ReviewExpired)?;
-        let key = job.feedback_key.take();
-        job.record.review_decision = Some(if approve {
-            ReviewDecision::Approved
-        } else {
-            ReviewDecision::Declined
-        });
-        let item = if approve {
-            job.record.state = State::Queued;
-            let item = job.record.clone();
-            self.save(&item)?;
-            item
-        } else {
-            self.finish_pending(id, State::Rejected, None)?
-        };
+            .ok_or(Failure::ReviewExpired)?
+            .feedback_key
+            .clone();
+        let item = self.finish_pending(
+            id,
+            if approve {
+                State::Queued
+            } else {
+                State::Rejected
+            },
+            None,
+        )?;
         if let (Some(key), Some(text)) = (key, feedback) {
             self.record_feedback(id, key, text, &item.scope);
         }
@@ -544,26 +610,51 @@ impl Queue {
         state: State,
         error: Option<Failure>,
     ) -> Result<Record> {
+        let job = self.pending.get(id).ok_or(Failure::ReviewExpired)?;
+        // Acquire the commit lock before sampling time. Even a reader can
+        // otherwise delay the transition past the deadline.
+        // A separate revocation repair blocks lookups and reservations, but
+        // this authorized job still owns its row, just like a live receipt.
+        let db = self.db.as_ref().ok_or(Failure::JournalUnavailable)?;
+        let transaction = Transaction::new_unchecked(db, TransactionBehavior::Exclusive)?;
         let now = self.now();
-        if state == State::Executing
-            && self
-                .pending
-                .get(id)
-                .is_some_and(|job| job.record.deadline <= now)
-        {
+        let mut item = job.record.clone();
+        let missed = job.missed_deadline(now);
+        if missed.is_some() {
+            // A recheck can finish before the timer runs at the same deadline.
+            item.error = missed;
+            item.state = State::Expired;
+        } else {
+            item.state = state;
+            item.error = error;
+            match state {
+                State::Queued => item.review_decision = Some(ReviewDecision::Approved),
+                State::Rejected => item.review_decision = Some(ReviewDecision::Declined),
+                _ => {}
+            }
+        }
+        let deadline = if item.state == State::Queued {
+            let dispatch = now + DISPATCH;
+            item.deadline = job.schedule_cutoff.map_or(dispatch, |at| at.min(dispatch));
+            Deadline::Pending(item.deadline)
+        } else {
+            let confirm_by = now.min(item.deadline) + CONFIRMATION;
+            item.confirmation_deadline = Some(confirm_by);
+            Deadline::Confirmation(confirm_by)
+        };
+        let saved = Self::update(&transaction, &item).and_then(|_| Ok(transaction.commit()?));
+        self.after_save(&item, saved)?;
+        let job = self.pending.get_mut(id).unwrap();
+        job.timer.send_replace(deadline);
+        if item.state == State::Queued {
+            job.feedback_key = None;
+            job.record = item.clone();
+        } else {
+            self.pending.remove(id);
+        }
+        if missed.is_some() && matches!(state, State::Queued | State::Rejected | State::Executing) {
             return Err(Failure::ReviewExpired);
         }
-        let mut item = self
-            .pending
-            .remove(id)
-            .ok_or(Failure::ReviewExpired)?
-            .record;
-        item.state = state;
-        if state == State::Executing && item.scope.permission == Permission::Send {
-            item.confirmation_deadline = Some(now + MESSAGE_CONFIRMATION);
-        }
-        item.error = error;
-        self.save(&item)?;
         Ok(item)
     }
 }
@@ -618,7 +709,7 @@ mod tests {
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
-        queue
+        let manual = queue
             .decide(&manual.operation_id, &proof, true, None)
             .unwrap();
         settings.skip_review = true;
@@ -635,7 +726,12 @@ mod tests {
             ] {
                 let item = queue.get(&settings, &record.operation_id).unwrap();
                 assert_eq!(item.state, state);
-                assert_eq!(item.deadline, record.deadline);
+                let expected = if record.operation_id == auto.operation_id {
+                    record.created_at + Duration::minutes(5)
+                } else {
+                    record.deadline
+                };
+                assert_eq!(item.deadline, expected);
             }
         }
         assert!(
@@ -710,7 +806,7 @@ mod tests {
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
             automatic.deadline,
-            automatic.created_at + Duration::minutes(5)
+            automatic.created_at + Duration::seconds(30)
         );
         let past = Utc::now() - Duration::seconds(1);
         settings.skip_review = false;

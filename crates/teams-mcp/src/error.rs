@@ -19,6 +19,8 @@ pub enum Failure {
     VersionConflict,
     TargetChanged,
     ReviewExpired,
+    DispatchExpired,
+    ScheduleExpired,
     OperationUnavailable,
     QueueFull,
     UnsupportedContent,
@@ -64,11 +66,12 @@ pub(crate) enum CallReason {
 
 /// Captured while the request still owns the tab. Current status can already
 /// describe a different session when the client receives the response.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct CallError {
     pub code: Failure,
     pub session_lost: bool,
     pub reason: Option<CallReason>,
+    pub operation_id: Option<String>,
 }
 
 pub(crate) type CallResult<T> = std::result::Result<T, CallError>;
@@ -79,6 +82,7 @@ impl From<Failure> for CallError {
             code,
             session_lost: false,
             reason: None,
+            operation_id: None,
         }
     }
 }
@@ -89,6 +93,7 @@ impl CallError {
             code,
             session_lost: true,
             reason: None,
+            operation_id: None,
         }
     }
 }

@@ -149,14 +149,24 @@ async fn unsuccessful_post_stops_the_pin_even_with_approved_feedback() {
             let busy = client::start_call(&client, "get_me", json!({})).await;
             fake.until(|script| script.hold_identity.is_none()).await;
             approve(&server, &post, PIN);
-            tokio::time::advance(Duration::from_secs(1)).await;
+            // The late approval has its own 30 seconds to start. Split the
+            // wait so the identity check stays within its service timeout.
+            tokio::time::advance(Duration::from_secs(15)).await;
+            let freeze = Arc::new(Notify::new());
+            fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
             hold.notify_one();
+            fake.until(|script| script.hold_freeze.is_none()).await;
+            tokio::time::advance(Duration::from_secs(15)).await;
+            freeze.notify_one();
             client::answer(busy).await;
         }
         let mut assistant = Assistant::default();
         for _ in 0..2 {
             let result = call(&client, "get_operation", lookup(&post)).await;
             assert_eq!(result["state"], expected, "{result}");
+            if expected == "expired" {
+                assert_eq!(result["error"], "dispatch_expired");
+            }
             assert_eq!(result["review_decision"], "approved");
             assert_eq!(result["feedback"], PIN);
             assert!(assistant.observe(&client, &result).await.is_none());
@@ -181,7 +191,7 @@ async fn unconfirmed_publication_at_the_confirmation_deadline_stops_the_pin() {
     fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
     approve(&server, &post, PIN);
     fake.until(|script| script.hold_freeze.is_none()).await;
-    tokio::time::advance(Duration::from_secs(298)).await;
+    tokio::time::advance(Duration::from_secs(58)).await;
     let mut wait = lookup(&post);
     wait["wait_seconds"] = json!(30);
     let result = call(&client, "get_operation", wait).await;

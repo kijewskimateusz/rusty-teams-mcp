@@ -29,8 +29,8 @@ const MESSAGE_REVIEW_GUIDANCE: &str = concat!(
 const WAIT_GUIDANCE: &str = concat!(
     "If given a feedback_key, call get_operation with it even if the first response is final. Include it on every check. Acknowledge any private feedback with acknowledge_feedback(operation_id, receipt_code) before stopping or acting, even on rejection. ",
     "Repeat get_operation on pending_review, queued or executing. ",
-    "On wait_timeout, retry the same ID only for write_message, post_to_channel or reply_to_message. ",
-    "For other writes, stop waiting on the first wait_timeout. ",
+    "On wait_timeout, retry the same ID for any write. ",
+    "All clients share 60 seconds to confirm the outcome from execution start, or from rejection or expiry before execution. ",
     "On confirmation_timeout or unknown, always stop. ",
     "When stopping without a result, report the outcome as unconfirmed and keep the ID for a later lookup without wait_seconds. ",
     "Never resend automatically."
@@ -59,8 +59,12 @@ impl LiveTools {
             code,
             session_lost,
             reason,
+            operation_id,
         } = error.into();
         let mut data = json!({"code": code, "session_lost":session_lost});
+        if let Some(id) = operation_id {
+            data["operation_id"] = json!(id);
+        }
         if let Some(reason) = reason {
             data["reason"] = json!(reason);
             if reason == CallReason::SendingNotAllowed {
@@ -848,7 +852,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Check an operation by ID. Omit wait_seconds for an immediate lookup or wait 1–30 seconds for a change. Unknown delivery is reconciled by reading only."
+        description = "Check an operation by ID. Set wait_seconds to 1–30 to wait for a change. Without it, a lookup may wait for the Teams session beyond the confirmation deadline. Unknown delivery is reconciled by reading only."
     )]
     async fn get_operation(
         &self,
