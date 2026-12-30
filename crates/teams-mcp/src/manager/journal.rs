@@ -228,6 +228,7 @@ pub struct Queue {
     feedback: BTreeMap<String, feedback::Comment>,
     latest_comment: Option<String>,
     db: Option<Connection>,
+    needs_recovery: bool,
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
     clock: std::sync::OnceLock<(DateTime<Utc>, tokio::time::Instant)>,
@@ -257,7 +258,7 @@ impl Queue {
     }
 
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
-        if self.db.is_some() {
+        if self.db.is_some() && !self.needs_recovery {
             self.flush_changes()?;
             return self.expire();
         }
@@ -291,11 +292,12 @@ impl Queue {
         self.retry_changes.clear();
         db.execute(EXPIRE_UNSENT, [(self.now() + CONFIRMATION).to_rfc3339()])?;
         self.db = Some(db);
+        self.needs_recovery = false;
         self.expire()
     }
 
     fn db(&self) -> Result<&Connection> {
-        if !self.retry_changes.is_empty() {
+        if self.needs_recovery || !self.retry_changes.is_empty() {
             return Err(Failure::JournalUnavailable);
         }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
@@ -514,16 +516,15 @@ impl Queue {
         self.changes.send_replace(());
         self.retry_changes.remove(&item.operation_id);
         if saved.is_err() {
-            // The on-disk state may precede the last network request. Reopen
-            // through crash recovery before accepting a new operation.
-            self.db = None;
-            self.pending.clear();
-            self.retry_changes
-                .retain(|_, record| record.state == State::Expired);
+            // Block reads and reservations until crash recovery. Keep the
+            // connection for expiry repairs if shutdown precedes the next lookup.
+            self.needs_recovery = true;
             if item.state == State::Expired {
+                self.pending.remove(&item.operation_id);
                 self.retry_changes
                     .insert(item.operation_id.clone(), item.clone());
             }
+            self.revoke();
         }
         saved
     }

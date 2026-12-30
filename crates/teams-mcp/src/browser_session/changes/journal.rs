@@ -493,3 +493,34 @@ async fn an_unrelated_revocation_repair_cannot_strand_an_approved_reaction() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_repairs_all_tied_expiries_before_the_next_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let first = server.submit(write("first", "Review")).await.unwrap();
+    let second = server.submit(write("second", "Review")).await.unwrap();
+    assert_eq!(first["review_before"], second["review_before"]);
+    let database = block_expiry(&server.profile);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert_eq!(
+        server
+            .operation(first["operation_id"].as_str().unwrap())
+            .await,
+        Err(Failure::JournalUnavailable)
+    );
+    database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+    drop(database);
+    server.shutdown().await.unwrap();
+    drop(server);
+    let restored = fake.manager(&directory);
+    for (key, pending) in [("first", first), ("second", second)] {
+        let expired = restored.submit(write(key, "Review")).await.unwrap();
+        assert_eq!(expired["operation_id"], pending["operation_id"]);
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "review_expired");
+    }
+    assert!(fake.sent().is_empty());
+}
