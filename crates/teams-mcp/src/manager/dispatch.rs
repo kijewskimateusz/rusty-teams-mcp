@@ -55,8 +55,8 @@ impl Local {
         Ok(())
     }
 
-    // A decision or expiry can happen while parking the tab. Only a pending
-    // or queued operation can change without another owner of the tab.
+    // Owner decisions and deadlines can change a pending or queued operation
+    // while we park the tab or recheck a superseded automatic write.
     fn current_record(&mut self, item: Record) -> Result<Record> {
         item.scope.authorize(&self.settings)?;
         if matches!(item.state, State::PendingReview | State::Queued) {
@@ -64,12 +64,9 @@ impl Local {
             if matches!(latest.state, State::PendingReview | State::Queued)
                 && self.queue.now() >= latest.deadline
             {
-                return Ok(self
-                    .queue
-                    .finish_pending(&latest.operation_id, State::Expired, None)?
-                    .view());
+                return self.queue.finish_pending(&latest.operation_id, State::Expired, None);
             }
-            return Ok(latest.view());
+            return Ok(latest);
         }
         Ok(item)
     }
@@ -485,7 +482,7 @@ impl Manager {
                 return Err(Failure::ReviewExpired.into());
             };
             if !job.queued_for(automatic) {
-                return Ok(job.record.view());
+                return Ok(local.current_record(item)?.view());
             }
             if let Err(err) = local.check_scope(&item.scope, &local.settings) {
                 local
@@ -562,7 +559,7 @@ impl Manager {
                                 .finish_pending(&item.operation_id, state, Some(error))?;
                         } else if error != Failure::AccessDenied {
                             // A new decision owns this operation.
-                            return Ok(job.record.view());
+                            return Ok(local.current_record(item)?.view());
                         }
                     }
                 }

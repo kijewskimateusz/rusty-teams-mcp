@@ -284,6 +284,11 @@ impl Queue {
             "UPDATE operations SET record=json_set(record,'$.state','unknown')
              WHERE json_extract(record,'$.state')='executing'",
         )?;
+        // Restore known expiries before assigning a recovery time to orphaned rows.
+        for item in self.retry_changes.values() {
+            Self::update(&db, item)?;
+        }
+        self.retry_changes.clear();
         db.execute(EXPIRE_UNSENT, [(self.now() + CONFIRMATION).to_rfc3339()])?;
         self.db = Some(db);
         self.expire()
@@ -511,20 +516,24 @@ impl Queue {
         if saved.is_err() {
             // The on-disk state may precede the last network request. Reopen
             // through crash recovery before accepting a new operation.
-            // Earlier durable decisions still have their original feedback deadlines.
-            *self = Self {
-                feedback: std::mem::take(&mut self.feedback),
-                latest_comment: self.latest_comment.take(),
-                #[cfg(test)]
-                clock: std::mem::take(&mut self.clock),
-                ..Self::default()
-            };
+            self.db = None;
+            self.pending.clear();
+            self.retry_changes
+                .retain(|_, record| record.state == State::Expired);
+            if item.state == State::Expired {
+                self.retry_changes
+                    .insert(item.operation_id.clone(), item.clone());
+            }
         }
         saved
     }
 
     fn persist(&self, item: &Record) -> Result<()> {
         let db = self.db.as_ref().ok_or(Failure::JournalUnavailable)?;
+        Self::update(db, item)
+    }
+
+    fn update(db: &Connection, item: &Record) -> Result<()> {
         if db.execute(
             "UPDATE operations SET record=?1 WHERE id=?2 AND account=?3",
             params![encode(item)?, item.operation_id, item.account],
@@ -593,7 +602,10 @@ impl Queue {
         let job = self.pending.get(id).ok_or(Failure::ReviewExpired)?;
         // Acquire the commit lock before sampling time. Even a reader can
         // otherwise delay the transition past the deadline.
-        let transaction = Transaction::new_unchecked(self.db()?, TransactionBehavior::Exclusive)?;
+        // A separate revocation repair blocks lookups and reservations, but
+        // this authorized job still owns its row, just like a live receipt.
+        let db = self.db.as_ref().ok_or(Failure::JournalUnavailable)?;
+        let transaction = Transaction::new_unchecked(db, TransactionBehavior::Exclusive)?;
         let now = self.now();
         let mut item = job.record.clone();
         let missed = job.missed_deadline(now);
@@ -619,7 +631,7 @@ impl Queue {
             item.confirmation_deadline = Some(confirm_by);
             Deadline::Confirmation(confirm_by)
         };
-        let saved = self.persist(&item).and_then(|_| Ok(transaction.commit()?));
+        let saved = Self::update(&transaction, &item).and_then(|_| Ok(transaction.commit()?));
         self.after_save(&item, saved)?;
         let job = self.pending.get_mut(id).unwrap();
         job.timer.send_replace(deadline);

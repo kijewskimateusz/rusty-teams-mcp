@@ -55,7 +55,7 @@ fn approval(ticket: &Value) -> OwnerCommand {
     })
 }
 
-async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection {
+fn block_expiry(profile: &Profile) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(profile.file("operations.sqlite3")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER stop_expiry BEFORE UPDATE ON operations
@@ -63,6 +63,11 @@ async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection 
          BEGIN SELECT RAISE(ABORT,'synthetic disk error'); END;",
     )
     .unwrap();
+    db
+}
+
+async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection {
+    let db = block_expiry(profile);
     for scope in [Access::None, Access::Selected([CHAT.into()].into())] {
         let before: crate::PermissionSnapshot =
             owner_request(profile, &OwnerCommand::Permissions(Default::default()))
@@ -319,6 +324,7 @@ async fn revoke_with_live_send(fail_receipt: bool) {
     let fake = Fake::default();
     let manager = fake.writable(&dir).await;
     grant(&manager, Some(CHAT), &[Send], false).await;
+    let recovery = super::client::connect(&manager).await;
     with_server(manager, async |client, profile| {
         let first = send("first", "submitted");
         let second = send("second", "queued");
@@ -359,6 +365,11 @@ async fn revoke_with_live_send(fail_receipt: bool) {
             assert_eq!(delivery.unwrap()["state"], "succeeded");
         }
         assert_eq!(waiting.await.unwrap(), Err(Failure::ReviewExpired));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::time::resume();
+        // Keep the synthetic jumps independent of the HTTP keepalive timer.
+        let client = &recovery;
         assert_eq!(call(client, &second).await["code"], "journal_unavailable");
         db.execute_batch("DROP TRIGGER stop_expiry; DROP TRIGGER IF EXISTS stop_receipt")
             .unwrap();
@@ -377,6 +388,17 @@ async fn revoke_with_live_send(fail_receipt: bool) {
         let expired = call(client, &second).await;
         assert_eq!(expired["operation_id"], queued["operation_id"]);
         assert_eq!(expired["state"], "expired");
+        // Confirmation starts at revocation, including time spent waiting for storage.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(41)).await;
+        tokio::time::resume();
+        let timed = request(
+            "get_operation",
+            json!({
+                "operation_id": queued["operation_id"], "wait_seconds":30
+            }),
+        );
+        assert_eq!(call(client, &timed).await["reason"], "confirmation_timeout");
         let refreshed = call(client, &status(&submitted)).await;
         assert_eq!(refreshed["state"], "succeeded");
         assert_eq!(refreshed["message_id"], "sent1");
@@ -424,4 +446,50 @@ async fn shutdown_recovers_a_failed_revocation_without_renewing_confirmation() {
     let timed = super::client::call(&client, "get_operation", lookup).await;
     assert_eq!(timed["reason"], "confirmation_timeout", "{timed}");
     assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_expiry_retains_the_original_reason_after_journal_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let pending = server.submit(write("recovery", "Review")).await.unwrap();
+    let id = pending["operation_id"].as_str().unwrap();
+    let database = block_expiry(&server.profile);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert_eq!(server.operation(id).await, Err(Failure::JournalUnavailable));
+    database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+    let recovered = server.submit(write("recovery", "Review")).await.unwrap();
+    assert_eq!(recovered["operation_id"], id);
+    assert_eq!(recovered["state"], "expired");
+    assert_eq!(recovered["error"], "review_expired");
+    assert!(server.review_queue().unwrap().is_empty());
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test]
+async fn an_unrelated_revocation_repair_cannot_strand_an_approved_reaction() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, React], false).await;
+    with_server(server, async |client, profile| {
+        let reaction = call(client, &request("add_reaction", json!({
+            "conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reaction"
+        }))).await;
+        let message = call(client, &send("send", "Review")).await;
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_target = Some(hold.clone());
+        let approved = start_approval(profile, &reaction).await;
+        fake.until(|script| script.hold_target.is_none()).await;
+        let database = revoke_during_storage_fault(profile).await;
+        database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+        hold.notify_one();
+        assert_eq!(approved.await.unwrap().unwrap()["state"], "succeeded");
+        assert_eq!(call(client, &status(&reaction)).await["state"], "succeeded");
+        assert_eq!(call(client, &status(&message)).await["state"], "expired");
+        assert_eq!(fake.sent().len(), 1);
+    })
+    .await;
 }

@@ -294,7 +294,9 @@ impl Transport for Fake {
                             script.hold_message.take()
                         } else if expression.contains("softDelete") {
                             script.hold_send.take()
-                        } else if expression.contains("/messages/m1") {
+                        } else if expression.contains("/messages/m1")
+                            || expression.contains("/users/ME/drafts")
+                        {
                             script.hold_target.take()
                         } else if expression.contains(r#""method":"POST""#)
                             && expression.contains("/messages")

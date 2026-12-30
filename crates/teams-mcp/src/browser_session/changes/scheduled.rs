@@ -929,3 +929,41 @@ async fn crossing_delivery_cannot_establish_the_original_draft_version_or_addres
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn returning_an_automatic_draft_to_review_cannot_prompt_after_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send, Permission::Schedule], true).await;
+    let draft = server
+        .submit(create("original", CHAT, None, &future(1), false))
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(55)).await;
+    let freeze = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
+    let request = server.submit(cancel("handoff", &draft));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    let target = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(target.clone());
+    fake.service(|service| service.scheduled.hide = true);
+    freeze.notify_one();
+    fake.until(|script| script.hold_target.is_none()).await;
+    skip(&server, false);
+    let ticket = server.review().unwrap().unwrap();
+    // Let the timer observe the change to individual review.
+    tokio::time::advance(Duration::from_millis(100)).await;
+    // Resume the old automatic worker ahead of the timer at the cutoff.
+    target.notify_one();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let result = request.await.unwrap();
+    assert_eq!(result["operation_id"], ticket["operation_id"]);
+    assert_eq!(result["state"], "expired", "{result}");
+    assert_eq!(result["error"], "schedule_expired");
+    assert!(result.get("next_action").is_none());
+    assert!(server.review_queue().unwrap().is_empty());
+    assert_eq!(fake.sent().len(), 1);
+}
