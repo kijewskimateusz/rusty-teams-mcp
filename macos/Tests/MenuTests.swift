@@ -2487,7 +2487,7 @@ extension MenuTests {
         await change.value
         // The helper may have finished while the popover was closed.
         await model.prepareForDisplay()
-        precondition(model.failedAction == (lostReply ? action : nil), "Reopening must preserve the warning")
+        precondition(model.settingsWarning == (lostReply ? action : nil), "Reopening must preserve the warning")
         if action == .remove { await model.performAction(.login) }
         precondition(requestedPort == nil && panel.startButton?.title == "Start Server")
         precondition(setup.port == expectedPort && ClientSetup(model: model).port == expectedPort)
@@ -2549,7 +2549,7 @@ extension MenuTests {
         }
         let panel = await openSettingsPrompt(action, model: model) { state = $0 }
         await model.performAction(action)
-        precondition(model.failedAction == action)
+        precondition(model.settingsWarning == action)
         state = #"{"server":"active","owner_only":true,"state":"unverified","http_port":41134\#(preference)}"#
         await model.refresh()
         precondition(panel.showsCancelStart == startupEnabled, "The saved startup choice must remain cancellable")
@@ -2560,6 +2560,35 @@ extension MenuTests {
             await model.cancelStart()
             precondition(!panel.showsCancelStart && model.current.startupDisabled)
         }
+    }
+
+    @MainActor static func testSettingsWarningAfterNetworkRecovery(_ action: Action) async {
+        let saved = #"{"server":"active","owner_only":true,"state":"ready","verified":true,"http_port":41134}"#
+        var state = saved
+        let model = MenuModel { arguments, _ in
+            switch arguments {
+            case ["menu-status"]: return Data(state.utf8)
+            case [action.rawValue, "--confirm"]:
+                state = #"{"server":"active","owner_only":true,"state":"offline","last_error":"offline","http_port":41134}"#
+                throw CocoaError(.executableLoad)
+            case ["menu-resume"]: state = saved
+            default: preconditionFailure("Unexpected command during recovery")
+            }
+            return Data()
+        }
+        _ = await openSettingsPrompt(action, model: model, afterConflict: false) { state = $0 }
+        await model.performAction(action)
+        model.networkChanged(online: true)
+        await waitFor { model.current.canEdit && model.busy == nil }
+        await model.prepareForDisplay()
+        let normal = MenuModel { _, _ in Data(saved.utf8) }
+        await normal.refresh()
+        func height(_ model: MenuModel) -> CGFloat {
+            let panel = Panel(model: model, setup: ClientSetup(model: model),
+                              permissions: PermissionPage(), review: MessageReviewPage()) {}
+            return NSHostingView(rootView: panel).fittingSize.height
+        }
+        precondition(height(model) > height(normal), "Automatic verification must preserve the settings warning")
     }
 
     @MainActor static func testPortConfirmationDuringRefresh(_ action: Action, confirmed: Bool) async {
@@ -2657,6 +2686,7 @@ extension MenuTests {
         await testPortEditBeforeFirstStart()
         await testUnconfirmedResetWarning()
         for action in [Action.resetHTTP, .remove] {
+            await testSettingsWarningAfterNetworkRecovery(action)
             for confirmed in [true, false] {
                 await testPortConfirmationDuringRefresh(action, confirmed: confirmed)
             }

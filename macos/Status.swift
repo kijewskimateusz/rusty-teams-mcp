@@ -196,6 +196,8 @@ final class MenuModel: ObservableObject {
     @Published private var refreshTask: Task<Void, Never>?
     private var pollingDuringAction = false
     @Published private(set) var failedAction: Action?
+    // Background verification can change failedAction before the owner reopens the menu.
+    @Published private(set) var settingsWarning: Action?
     @Published private(set) var disconnecting = false
     @Published private(set) var stopFailed = false
     @Published private(set) var stopping = false
@@ -271,6 +273,7 @@ final class MenuModel: ObservableObject {
         cancellingStart = true
         startup = nil
         failedAction = nil
+        settingsWarning = nil
         attemptedPort = nil
         startError = nil
         // Discard the edit before saving. A later reply may arrive after another edit.
@@ -377,8 +380,7 @@ final class MenuModel: ObservableObject {
             if wasRunning && startup != nil { startup = nil }
         }
         guard snapshot != current else { return }
-        // A status read cannot confirm token replacement or complete profile removal.
-        if startup == nil && failedAction != .resetHTTP && failedAction != .remove { failedAction = nil }
+        if startup == nil { failedAction = nil }
         let finishedResume = current.resuming == true && snapshot.resuming != true
         current = snapshot
         if snapshot.server != .active { stopFailed = false }
@@ -449,6 +451,7 @@ final class MenuModel: ObservableObject {
         defer { busy = nil }
         probingLaunchStatus = false
         failedAction = nil
+        settingsWarning = nil
         // Confirmation ends the attempt even if a pending poll invalidates the prompt
         // or the helper finishes the change but loses its reply.
         clearStartup()
@@ -466,7 +469,7 @@ final class MenuModel: ObservableObject {
             await loadStatus()
             if reply != nil { return }
         }
-        failedAction = action
+        settingsWarning = action
         // The saved preference may still need cancellation, but verification must not start HTTP.
         if current.server != .active && !current.startupDisabled { startup = .unconfirmedSettingsChange }
     }
@@ -494,6 +497,7 @@ final class MenuModel: ObservableObject {
         }
         // An owner action during the launch delay supersedes the pending probe.
         probingLaunchStatus = false
+        if action != .verify { settingsWarning = nil }
         failedAction = nil
         busy = action
         defer { busy = disconnecting ? .stop : nil }

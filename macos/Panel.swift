@@ -75,7 +75,7 @@ struct Panel: View {
                         .disabled(!model.canRunAction)
                 }
             }
-            if model.failedAction == .remove { detail("Couldn’t confirm that all local data was removed.") }
+            if model.settingsWarning == .remove { detail("Couldn’t confirm that all local data was removed.") }
             HStack {
                 Button {
                     Task { await model.refresh() }
@@ -174,7 +174,7 @@ struct Panel: View {
         return card {
             row("MCP Server", status.0, status.1)
             detail(status.2)
-            if model.failedAction == .resetHTTP && !model.confirmingReset {
+            if model.settingsWarning == .resetHTTP && !model.confirmingReset {
                 detail("Couldn’t confirm the HTTP settings reset. Check the port and token before reconnecting clients.")
             }
             if current.startOnLaunch == true && model.startup != .waiting {
