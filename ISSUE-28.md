@@ -10,7 +10,7 @@ I have **Skip individual approvals** on. When I say “Reply ‘I agree’ to
 the Planning message, but send it only after I approve”, I want to see
 the reply in **Teams MCP → Write Approvals**. I can decline it or let it
 expire without sending anything. My next routine message can still go
-out immediately.
+out without individual approval if there is room in the shared queue.
 
 ## What the assistant does
 
@@ -62,9 +62,11 @@ lookup is optional. Check read and send access even when review is
 requested. Preserve the
 [local denial guidance](docs/decisions/0074-message-sending-policy.md)
 for a readable destination without Send. Keep unreadable destinations
-private. If the queue is full or the journal is unavailable, report the
-error without sending. A lost response alone cannot establish whether a
-proposal exists.
+private. All clients share the [same limits](crates/teams-mcp/README.md#review-a-write)
+of 16 writes and 48 MiB while waiting for review or dispatch. A new
+`direct` send can also return `queue_full`. If the queue is full or the
+journal is unavailable, report the error without sending. A lost response
+alone cannot establish whether a proposal exists.
 
 ## Review and delivery
 
@@ -117,14 +119,16 @@ These checks use synthetic requests. For assistant behavior, they cover
 the instructions and data supplied by the server. Each client is responsible
 for interpreting the user's words and presenting the response.
 
-- [x] Check the three input schemas and assistant instructions against the examples above. Invalid values create no proposals and no Teams writes.
+- [x] Check the three input schemas and assistant instructions against the examples above. Reject invalid values, misspelled or misplaced arguments and the option on forwards, uploads and schedules. Create no proposals or Teams writes for these calls.
 - [x] Run the table for each tool. With `true`, include a chat, a channel post and replies in a chat and a channel thread. Include supported images and mentions. Check the exact preview, one queue entry per proposal and zero sends or image uploads before approval.
 - [x] Check the same pending guidance on submission, duplicate calls and `get_operation`. The assistant instructions call for one prompt with the menu location and deadline, and require `succeeded` before dependent work. The prompt fields disappear when the proposal leaves review.
 - [x] Change the global setting after a policy read, during submission, while pending and after approval while queued. The explicit request keeps its deadline and needs exactly one decision. A permitted ordinary send from the second client still follows the owner's policy.
 - [x] Close the preview and verify the proposal stays pending. Approve once and try the same decision again. Verify one send to the intended address with the approved content. Check that MCP cannot approve or retrieve the private proof.
 - [x] Decline a proposal. Separately let one expire while pending and another after approval while queued. Verify zero sends in each case.
-- [x] Revoke and restore read or send access before dispatch. The operation stays expired. Check a full queue, unavailable journal and unreadable destination separately. None allows an automatic send.
-- [x] Submit identical calls concurrently and repeat after a lost response. While authorized and within retention, both clients see one operation, one deadline and at most one send. Switching between `true` and the default with that key conflicts in both directions. Omission and `false` match each other and existing ordinary records.
+- [x] Revoke and restore read or send access before dispatch. The operation stays expired. Check an unavailable journal and unreadable destination separately. Neither allows an automatic send.
+- [x] Fill the queue with explicit requests. A new proposal and a second client's direct send both return `queue_full`. Decline one proposal and verify the ordinary request can then send exactly once.
+- [x] Submit identical calls concurrently. Separately, disconnect the first client after registration but before it receives the response. An authorized retry from another client within retention returns the original operation and deadline. Verify at most one send.
+- [x] Switching between `true` and the default with the same key conflicts in both directions. Omission and `false` match each other and ordinary records from before the upgrade.
 - [x] Restart with a proposal pending. An identical request returns the expired operation. After expiry or rejection, an explicit “try again” creates a new ID and requires another approval. Simulate an interrupted delivery separately and verify status checks never send again.
 
 ## Scope

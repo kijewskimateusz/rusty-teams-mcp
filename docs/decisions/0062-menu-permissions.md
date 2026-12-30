@@ -5,6 +5,11 @@ date: 2026-12-17
 
 # ADR 0062 — Manage access and direct sending from the menu
 
+[ADR 0087](0087-explicit-message-review.md) lets a user require approval
+for one chat message, channel post or reply even when direct sending is
+enabled. The owner's setting and grants stay unchanged. Read and send
+access are still checked at submission and dispatch.
+
 ## Context
 
 The owner wants to control access from the [macOS menu](0058-menu-bar.md)

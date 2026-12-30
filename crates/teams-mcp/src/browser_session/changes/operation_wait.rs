@@ -72,19 +72,20 @@ async fn approval_in_the_last_second_cannot_extend_a_queued_send() {
 }
 
 async fn check_review_deadline(explicit: bool) {
-    let dir = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHAT), &[Send], explicit).await;
     let client = connect(&server).await;
-    let mut args = json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"last-second"});
+    let mut arguments =
+        json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"last-second"});
     if explicit {
-        args["require_approval"] = json!(true);
+        arguments["require_approval"] = json!(true);
     }
-    let pending = call(&client, "write_message", args.clone()).await;
+    let pending = call(&client, "write_message", arguments.clone()).await;
     assert_eq!(pending["state"], "pending_review");
     let preview = server.review().unwrap().unwrap();
-    let mut unanswered = args.clone();
+    let mut unanswered = arguments.clone();
     unanswered["idempotency_key"] = json!("unanswered");
     let other = call(&client, "write_message", unanswered.clone()).await;
     assert_eq!(other["state"], "pending_review");
@@ -107,7 +108,7 @@ async fn check_review_deadline(explicit: bool) {
     hold.notify_one();
     busy.await.unwrap().unwrap();
     assert_eq!(decision.await, Err(Failure::ReviewExpired));
-    for (request, original) in [(args, pending), (unanswered, other)] {
+    for (request, original) in [(arguments, pending), (unanswered, other)] {
         let expired = call(&client, "write_message", request).await;
         assert_eq!(expired["operation_id"], original["operation_id"]);
         assert_eq!(expired["state"], "expired");

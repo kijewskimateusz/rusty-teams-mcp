@@ -82,10 +82,76 @@ async fn revoke_during_storage_fault(profile: &Profile) -> rusqlite::Connection 
 }
 
 #[tokio::test]
+async fn retries_after_upgrade_reuse_ordinary_sends_from_before_explicit_review() {
+    // Parameter digests from successful synthetic sends on 46dda1aa.
+    for (name, mut arguments, digest) in [
+        (
+            "write_message",
+            json!({"conversation_id":CHAT,"idempotency_key":"upgrade-chat",
+            "text":"Hi @Alex","mentions":[{"user_id":"user-b","name":"Alex"}]}),
+            "0a15b910b46964197ddce95b5f1581caacec6bed54cc5d1b04e82a0cb10b0552",
+        ),
+        (
+            "post_to_channel",
+            json!({"conversation_id":CHANNEL,"idempotency_key":"upgrade-post",
+            "text":"hi","subject":"Plan"}),
+            "54644e006978229afd3cf1003cb3784f08749ecf58cf1ea064a0de9141c3988f",
+        ),
+        (
+            "reply_to_message",
+            json!({"target":{"conversation_id":CHAT,"message_id":"m1"},
+            "idempotency_key":"upgrade-reply","text":"hi"}),
+            "9c8bb44bc33431a57b782ae96918d5d7fb9970812ef23bfa790f7ee7caa6f70d",
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let manager = fake.writable(&directory).await;
+        grant(&manager, Some(CHAT), &[Send], true).await;
+        grant(&manager, Some(CHANNEL), &[Send], true).await;
+        let database = manager.profile.file("operations.sqlite3");
+        let original = request(name, arguments.clone());
+        let receipt = with_server(manager, async |client, _| call(client, &original).await).await;
+        assert_eq!(receipt["state"], "succeeded", "{name}: {receipt}");
+
+        // Keep fresh IDs and retention dates, but seed the journal with the old digest.
+        let operation_id = receipt["operation_id"].as_str().unwrap();
+        let updated = rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE operations SET record=json_set(record,'$.digest',?1) WHERE id=?2",
+                [digest, operation_id],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let restored = fake.manager(&directory);
+        restored.call_read(Read::Me).await.unwrap();
+        with_server(restored, async |client, profile| {
+            assert_eq!(call(client, &original).await, receipt, "{name}");
+            arguments["require_approval"] = json!(false);
+            assert_eq!(
+                call(client, &request(name, arguments.clone())).await,
+                receipt,
+                "{name}"
+            );
+            arguments["require_approval"] = json!(true);
+            assert_eq!(
+                call(client, &request(name, arguments)).await["code"],
+                "idempotency_conflict"
+            );
+            assert!(review(profile, OwnerCommand::Review).await.is_none());
+            assert_eq!(fake.sent().len(), 1);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn restart_expires_explicit_review_and_only_a_new_approval_can_send() {
-    let dir = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let manager = fake.writable(&dir).await;
+    let manager = fake.writable(&directory).await;
     grant(&manager, Some(CHAT), &[Send], true).await;
     let proposal = |key: &str| {
         request(
@@ -99,7 +165,7 @@ async fn restart_expires_explicit_review_and_only_a_new_approval_can_send() {
     let pending = with_server(manager, async |client, _| call(client, &first).await).await;
     assert_eq!(pending["state"], "pending_review");
 
-    let restored = fake.manager(&dir);
+    let restored = fake.manager(&directory);
     restored.call_read(Read::Me).await.unwrap();
     with_server(restored, async |client, profile| {
         let expired = call(client, &first).await;
@@ -115,15 +181,15 @@ async fn restart_expires_explicit_review_and_only_a_new_approval_can_send() {
         let ticket = review(profile, OwnerCommand::Review).await.unwrap();
         assert_eq!(ticket["operation_id"], next["operation_id"]);
         assert!(fake.sent().is_empty());
-        fake.service(|s| {
-            s.lose_reply = true;
-            s.hide_delivery = true;
+        fake.service(|service| {
+            service.lose_reply = true;
+            service.hide_delivery = true;
         });
         let interrupted = review(profile, approval(&ticket)).await.unwrap();
         assert_eq!(interrupted["state"], "unknown");
         assert_eq!(call(client, &status(&next)).await["state"], "unknown");
         assert_eq!(call(client, &again).await["state"], "unknown");
-        fake.service(|s| s.hide_delivery = false);
+        fake.service(|service| service.hide_delivery = false);
         assert_eq!(call(client, &status(&next)).await["state"], "succeeded");
         assert_eq!(fake.sent().len(), 1);
     })
@@ -133,21 +199,22 @@ async fn restart_expires_explicit_review_and_only_a_new_approval_can_send() {
 #[tokio::test]
 async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal() {
     for (retry_first, explicit) in [(false, false), (true, false), (true, true)] {
-        let dir = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let fake = Fake::default();
-        let manager = fake.writable(&dir).await;
+        let manager = fake.writable(&directory).await;
         grant(&manager, Some(CHAT), &[Send], explicit).await;
         grant(&manager, Some(CHANNEL), &[Send], explicit).await;
         let (requests, expired) = with_server(manager, async |client, profile| {
             let message = |key: &str, text: &str| {
-                let mut req = send(key, text);
+                let mut request = send(key, text);
                 if explicit {
-                    req.arguments
+                    request
+                        .arguments
                         .as_mut()
                         .unwrap()
                         .insert("require_approval".into(), json!(true));
                 }
-                req
+                request
             };
             let retry = message("original", "proposal");
             let proposal = call(client, &retry).await;
@@ -156,7 +223,7 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             let ticket = review(profile, OwnerCommand::Review).await.unwrap();
             assert_eq!(ticket["operation_id"], proposal["operation_id"]);
 
-            let db = revoke_during_storage_fault(profile).await;
+            let database = revoke_during_storage_fault(profile).await;
 
             assert!(review(profile, OwnerCommand::Review).await.is_none());
             assert_eq!(
@@ -169,14 +236,14 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
                 [status, retry]
             };
             let [first, second] = &requests;
-            for req in [first, second, &message("fresh", "blocked")] {
+            for request in [first, second, &message("fresh", "blocked")] {
                 assert_eq!(
-                    call(client, req).await,
+                    call(client, request).await,
                     json!({"code":"journal_unavailable","session_lost":false})
                 );
             }
 
-            db.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+            database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
             let expired = call(client, first).await;
             assert_eq!(expired["state"], "expired");
             assert_eq!(expired["operation_id"], proposal["operation_id"]);
@@ -194,11 +261,11 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
         })
         .await;
 
-        let restored = fake.manager(&dir);
+        let restored = fake.manager(&directory);
         restored.call_read(Read::Me).await.unwrap();
         with_server(restored, async |client, profile| {
-            for req in &requests {
-                assert_eq!(call(client, req).await, expired);
+            for request in &requests {
+                assert_eq!(call(client, request).await, expired);
             }
             let before: crate::PermissionSnapshot =
                 owner_request(profile, &OwnerCommand::Permissions(Default::default()))
@@ -214,9 +281,9 @@ async fn failed_revocation_recovers_by_id_or_key_without_recreating_the_proposal
             )
             .await
             .unwrap();
-            for req in &requests {
+            for request in &requests {
                 assert_eq!(
-                    call(client, req).await,
+                    call(client, request).await,
                     json!({"code":"access_denied","session_lost":false})
                 );
             }

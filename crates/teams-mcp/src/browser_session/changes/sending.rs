@@ -12,7 +12,9 @@ async fn message_tools_explain_submission_and_follow_up_in_the_mcp_contract() {
     let info = client.peer_info().unwrap();
     let instructions = info.instructions.as_deref().unwrap();
     for guidance in [
-        "require_approval=true",
+        "Never promise individual review based on sending_policy alone",
+        "require_approval=true to guarantee that the message cannot be sent without owner approval",
+        "Report that review is pending only after receiving pending_review",
         "explicitly requests review",
         "Never infer",
         "Never switch tools",
@@ -70,18 +72,18 @@ async fn message_tools_explain_submission_and_follow_up_in_the_mcp_contract() {
 
 #[tokio::test]
 async fn channel_post_requires_review_even_if_the_policy_changes_before_submission() {
-    let dir = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHANNEL), &[Send], false).await;
     let client = connect(&server).await;
     let list = call(&client, "list_channels", json!({})).await;
     assert_eq!(list["channels"][0]["sending_policy"], "approval_required");
     skip(&server, true);
 
-    let args = json!({"conversation_id":CHANNEL, "subject":"Planning", "text":"Update",
+    let arguments = json!({"conversation_id":CHANNEL, "subject":"Planning", "text":"Update",
         "idempotency_key":"review-post", "require_approval":true});
-    let pending = call(&client, "post_to_channel", args.clone()).await;
+    let pending = call(&client, "post_to_channel", arguments.clone()).await;
     assert_eq!(pending["state"], "pending_review", "{pending}");
     assert!(fake.sent().is_empty());
     let ticket = server.review().unwrap().unwrap();
@@ -90,11 +92,11 @@ async fn channel_post_requires_review_even_if_the_policy_changes_before_submissi
     skip(&server, false);
     skip(&server, true);
     assert_eq!(
-        call(&client, "post_to_channel", args.clone()).await,
+        call(&client, "post_to_channel", arguments.clone()).await,
         pending
     );
     decide(&server, &ticket, true).await.unwrap();
-    let result = call(&client, "post_to_channel", args).await;
+    let result = call(&client, "post_to_channel", arguments).await;
     assert_eq!(result["thread_root_id"], "sent1");
     assert_eq!(result["operation_id"], pending["operation_id"]);
     assert_eq!(fake.sent().len(), 1);
@@ -103,12 +105,12 @@ async fn channel_post_requires_review_even_if_the_policy_changes_before_submissi
 
 #[tokio::test]
 async fn two_clients_share_one_explicit_review_for_each_reply_target() {
-    let dir = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHAT), &[Send], true).await;
     grant(&server, Some(CHANNEL), &[Send], true).await;
-    let (one, two, http) = http_clients(&server).await;
+    let (first_client, second_client, http_server) = http_clients(&server).await;
     for (index, target) in [
         json!({"conversation_id":CHAT,"message_id":"m1"}),
         json!({"conversation_id":CHANNEL,"message_id":"post","thread_root_id":"post"}),
@@ -117,11 +119,11 @@ async fn two_clients_share_one_explicit_review_for_each_reply_target() {
     .into_iter()
     .enumerate()
     {
-        let args = json!({"target":target, "text":"I agree", "require_approval":true,
+        let arguments = json!({"target":target, "text":"I agree", "require_approval":true,
             "idempotency_key":format!("review-reply-{index}")});
         let (pending, duplicate) = tokio::join!(
-            call(&one, "reply_to_message", args.clone()),
-            call(&two, "reply_to_message", args.clone())
+            call(&first_client, "reply_to_message", arguments.clone()),
+            call(&second_client, "reply_to_message", arguments.clone())
         );
         assert_eq!(pending["state"], "pending_review", "{pending}");
         assert_eq!(pending, duplicate);
@@ -129,7 +131,10 @@ async fn two_clients_share_one_explicit_review_for_each_reply_target() {
         assert_eq!(pending["next_action"], "wait_for_owner_approval");
         assert_eq!(pending["target_message_id"], target["message_id"]);
         let status = json!({"operation_id":pending["operation_id"]});
-        assert_eq!(call(&two, "get_operation", status.clone()).await, pending);
+        assert_eq!(
+            call(&second_client, "get_operation", status.clone()).await,
+            pending
+        );
         let ticket = server.review().unwrap().unwrap();
         assert_eq!(ticket["expires"], pending["review_before"]);
         assert_eq!(
@@ -138,10 +143,13 @@ async fn two_clients_share_one_explicit_review_for_each_reply_target() {
         );
         assert_eq!(fake.sent().len(), index);
         decide(&server, &ticket, true).await.unwrap();
-        let result = call(&one, "get_operation", status).await;
+        let result = call(&first_client, "get_operation", status).await;
         assert_eq!(result["state"], "succeeded", "{result}");
         assert!(result.get("review_location").is_none());
-        assert_eq!(call(&two, "reply_to_message", args).await, result);
+        assert_eq!(
+            call(&second_client, "reply_to_message", arguments).await,
+            result
+        );
         assert_eq!(fake.sent().len(), index + 1);
     }
     let writes = fake.sent();
@@ -163,58 +171,68 @@ async fn two_clients_share_one_explicit_review_for_each_reply_target() {
             .unwrap()
             .contains("nested")
     );
-    http.abort();
+    http_server.abort();
 }
 
-#[tokio::test]
-async fn only_boolean_review_requests_are_valid_and_false_keeps_the_owner_policy() {
-    use rmcp::model::CallToolRequestParams;
-
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Fake::default();
-    let server = fake.writable(&dir).await;
-    grant(&server, Some(CHAT), &[Send], true).await;
-    grant(&server, Some(CHANNEL), &[Send], true).await;
-    let client = connect(&server).await;
-    for (name, mut args) in [
+fn message_requests() -> [(&'static str, Value); 3] {
+    [
         ("write_message", json!({"conversation_id":CHAT})),
         ("post_to_channel", json!({"conversation_id":CHANNEL})),
         (
             "reply_to_message",
             json!({"target":{"conversation_id":CHAT,"message_id":"m1"}}),
         ),
-    ] {
-        args["text"] = json!("Review");
-        args["idempotency_key"] = json!(name);
+    ]
+    .map(|(name, mut arguments)| {
+        arguments["text"] = json!("Review");
+        arguments["idempotency_key"] = json!(name);
+        (name, arguments)
+    })
+}
+
+#[tokio::test]
+async fn only_boolean_review_requests_are_valid_and_false_keeps_the_owner_policy() {
+    use rmcp::model::CallToolRequestParams;
+
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], true).await;
+    grant(&server, Some(CHANNEL), &[Send], true).await;
+    let client = connect(&server).await;
+    for (name, mut arguments) in message_requests() {
         skip(&server, true);
         let before = fake.sent().len();
         for invalid in [Value::Null, json!("false"), json!(0), json!([]), json!({})] {
-            args["require_approval"] = invalid;
-            let request =
-                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone());
+            arguments["require_approval"] = invalid;
+            let request = CallToolRequestParams::new(name)
+                .with_arguments(arguments.as_object().unwrap().clone());
             let result = client.call_tool(request).await.unwrap();
-            assert_eq!(result.is_error, Some(true), "{name}: {args}");
+            assert_eq!(result.is_error, Some(true), "{name}: {arguments}");
         }
         assert!(server.review().unwrap().is_none());
         assert_eq!(fake.sent().len(), before);
 
         skip(&server, false);
-        args["require_approval"] = json!(false);
-        let pending = call(&client, name, args.clone()).await;
+        arguments["require_approval"] = json!(false);
+        let pending = call(&client, name, arguments.clone()).await;
         assert_eq!(pending["state"], "pending_review", "{name}: {pending}");
-        args.as_object_mut().unwrap().remove("require_approval");
-        assert_eq!(call(&client, name, args.clone()).await, pending);
-        args["require_approval"] = json!(true);
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .remove("require_approval");
+        assert_eq!(call(&client, name, arguments.clone()).await, pending);
+        arguments["require_approval"] = json!(true);
         assert_eq!(
-            call(&client, name, args.clone()).await["code"],
+            call(&client, name, arguments.clone()).await["code"],
             "idempotency_conflict"
         );
         let ticket = server.review().unwrap().unwrap();
         decide(&server, &ticket, false).await.unwrap();
 
-        args["idempotency_key"] = json!(format!("{name}-explicit"));
+        arguments["idempotency_key"] = json!(format!("{name}-explicit"));
         assert_eq!(
-            call(&client, name, args.clone()).await["state"],
+            call(&client, name, arguments.clone()).await["state"],
             "pending_review"
         );
         let ticket = server.review().unwrap().unwrap();
@@ -222,28 +240,93 @@ async fn only_boolean_review_requests_are_valid_and_false_keeps_the_owner_policy
         assert_eq!(fake.sent().len(), before);
 
         skip(&server, true);
-        args["idempotency_key"] = json!(format!("{name}-ordinary"));
-        args["require_approval"] = json!(false);
-        let sent = call(&client, name, args.clone()).await;
+        arguments["idempotency_key"] = json!(format!("{name}-ordinary"));
+        arguments["require_approval"] = json!(false);
+        let sent = call(&client, name, arguments.clone()).await;
         assert_eq!(sent["state"], "succeeded", "{sent}");
-        args.as_object_mut().unwrap().remove("require_approval");
-        assert_eq!(call(&client, name, args).await, sent);
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .remove("require_approval");
+        assert_eq!(call(&client, name, arguments).await, sent);
         assert_eq!(fake.sent().len(), before + 1);
     }
 }
 
 #[tokio::test]
-async fn explicit_review_survives_policy_changes_without_affecting_other_sends() {
-    let dir = tempfile::tempdir().unwrap();
+async fn misplaced_review_options_never_fall_back_to_automatic_writes() {
+    use rmcp::model::CallToolRequestParams;
+
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
+    grant(
+        &server,
+        Some(CHAT),
+        &[Send, Permission::Upload, Permission::Schedule],
+        true,
+    )
+    .await;
+    grant(&server, Some(CHANNEL), &[Send, Permission::Forward], true).await;
+    let client = connect(&server).await;
+    let send_at = (chrono::Utc::now() + chrono::Duration::minutes(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let before = fake.calls();
+    for (name, arguments) in [
+        (
+            "write_message",
+            json!({"conversation_id":CHAT, "text":"Review",
+            "idempotency_key":"camel", "requireApproval":true}),
+        ),
+        (
+            "write_message",
+            json!({"conversation_id":CHAT, "text":"Review",
+            "idempotency_key":"typo", "require_aproval":true}),
+        ),
+        (
+            "reply_to_message",
+            json!({"text":"Review", "idempotency_key":"nested",
+            "target":{"conversation_id":CHAT, "message_id":"m1", "require_approval":true}}),
+        ),
+        (
+            "forward_messages",
+            json!({"conversation_id":CHANNEL, "source_conversation_id":CHAT,
+            "message_ids":["m1"], "idempotency_key":"forward", "require_approval":true}),
+        ),
+        (
+            "upload_file",
+            json!({"conversation_id":CHAT, "name":"test.txt",
+            "data_base64":"aGVsbG8=", "idempotency_key":"upload", "require_approval":true}),
+        ),
+        (
+            "schedule_message",
+            json!({"conversation_id":CHAT, "text":"Review",
+            "send_at":send_at, "idempotency_key":"schedule", "require_approval":true}),
+        ),
+    ] {
+        let request =
+            CallToolRequestParams::new(name).with_arguments(arguments.as_object().unwrap().clone());
+        let result = client.call_tool(request).await.unwrap();
+        assert_eq!(result.is_error, Some(true), "{name}: {arguments}");
+    }
+    assert_eq!(fake.calls(), before);
+    assert!(server.review_queue().unwrap().is_empty());
+    assert!(fake.sent().is_empty());
+    assert_eq!(fake.service(|service| service.uploads), 0);
+}
+
+#[tokio::test]
+async fn explicit_review_survives_policy_changes_without_affecting_other_sends() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHAT), &[Send], true).await;
-    let (one, two, http) = http_clients(&server).await;
-    let mut args = json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"first",
+    let (first_client, second_client, http_server) = http_clients(&server).await;
+    let mut arguments = json!({"conversation_id":CHAT,"text":"Review","idempotency_key":"first",
         "require_approval":true});
     let hold = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_identity = Some(hold.clone());
-    let first = start_call(&one, "write_message", args.clone()).await;
+    let first = start_call(&first_client, "write_message", arguments.clone()).await;
     fake.until(|script| script.hold_identity.is_none()).await;
     skip(&server, false);
     skip(&server, true);
@@ -251,44 +334,47 @@ async fn explicit_review_survives_policy_changes_without_affecting_other_sends()
     let pending = answer(first).await;
     assert_eq!(pending["state"], "pending_review", "{pending}");
 
-    let mut ordinary = args.clone();
+    let mut ordinary = arguments.clone();
     ordinary.as_object_mut().unwrap().remove("require_approval");
     assert_eq!(
-        call(&two, "write_message", ordinary.clone()).await["code"],
+        call(&second_client, "write_message", ordinary.clone()).await["code"],
         "idempotency_conflict"
     );
     ordinary["require_approval"] = json!(false);
     assert_eq!(
-        call(&two, "write_message", ordinary.clone()).await["code"],
+        call(&second_client, "write_message", ordinary.clone()).await["code"],
         "idempotency_conflict"
     );
     ordinary["idempotency_key"] = json!("other");
     ordinary["text"] = json!("Routine");
     assert_eq!(
-        call(&two, "write_message", ordinary).await["state"],
+        call(&second_client, "write_message", ordinary).await["state"],
         "succeeded"
     );
-    assert_eq!(call(&two, "write_message", args.clone()).await, pending);
+    assert_eq!(
+        call(&second_client, "write_message", arguments.clone()).await,
+        pending
+    );
     let ticket = server.review().unwrap().unwrap();
     decide(&server, &ticket, false).await.unwrap();
     assert_eq!(
-        call(&one, "write_message", args.clone()).await["state"],
+        call(&first_client, "write_message", arguments.clone()).await["state"],
         "rejected"
     );
-    args["idempotency_key"] = json!("try-again");
-    let again = call(&one, "write_message", args).await;
+    arguments["idempotency_key"] = json!("try-again");
+    let again = call(&first_client, "write_message", arguments).await;
     assert_eq!(again["state"], "pending_review");
     assert_ne!(again["operation_id"], pending["operation_id"]);
     assert_eq!(fake.sent().len(), 1);
     assert_eq!(fake.sent()[0]["body"]["content"], "Routine");
-    http.abort();
+    http_server.abort();
 }
 
 #[tokio::test]
-async fn explicit_review_never_grants_send_or_discloses_an_unreadable_target() {
-    let dir = tempfile::tempdir().unwrap();
+async fn review_options_never_grant_send_or_disclose_an_unreadable_target() {
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     edit(
         &server,
         PermissionChange {
@@ -331,18 +417,20 @@ async fn explicit_review_never_grants_send_or_discloses_an_unreadable_target() {
             json!({"code":"access_denied","session_lost":false})
         };
         let before = fake.calls();
-        for (name, mut args) in [
-            ("write_message", json!({"conversation_id":CHAT})),
-            ("post_to_channel", json!({"conversation_id":CHANNEL})),
-            (
-                "reply_to_message",
-                json!({"target":{"conversation_id":CHAT,"message_id":"m1"}}),
-            ),
-        ] {
-            args["idempotency_key"] = json!(name);
-            args["text"] = json!("Review");
-            args["require_approval"] = json!(true);
-            assert_eq!(call(&client, name, args).await, expected, "{name}");
+        for (name, mut arguments) in message_requests() {
+            assert_eq!(
+                call(&client, name, arguments.clone()).await,
+                expected,
+                "{name}: omitted"
+            );
+            for required in [false, true] {
+                arguments["require_approval"] = json!(required);
+                assert_eq!(
+                    call(&client, name, arguments.clone()).await,
+                    expected,
+                    "{name}: require_approval={required}"
+                );
+            }
         }
         assert_eq!(fake.calls(), before);
         assert!(server.review().unwrap().is_none());

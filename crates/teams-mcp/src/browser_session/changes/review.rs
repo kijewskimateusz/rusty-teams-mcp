@@ -1,4 +1,4 @@
-use super::client::{call, connect};
+use super::client::{answer, call, connect, start_call};
 use super::*;
 use crate::control::owner_request;
 use crate::profile::WriteDecision;
@@ -25,9 +25,9 @@ fn decision(ticket: &Value, approve: bool) -> OwnerCommand {
 
 #[tokio::test]
 async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
-    let dir = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHAT), &[Send], true).await;
     let (port, owner) = menu::launch(&server).await;
     let client = menu::connect(port, &menu::token(&server, false).await).await;
@@ -42,11 +42,11 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
     )
     .await;
     assert_eq!(pending["state"], "pending_review", "{pending}");
-    let id = pending["operation_id"].as_str().unwrap();
+    let operation_id = pending["operation_id"].as_str().unwrap();
     let rows = queue(&server).await;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["operation_id"], id);
-    let ticket = preview(&server, id).await.unwrap();
+    assert_eq!(rows[0]["operation_id"], operation_id);
+    let ticket = preview(&server, operation_id).await.unwrap();
     assert_eq!(ticket["request"]["text"], "Hi @Alex");
     assert_eq!(ticket["request"]["conversation_id"], CHAT);
     assert_eq!(ticket["request"]["mentions"][0]["user_id"], "user-b");
@@ -55,20 +55,18 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
             .to_string()
             .contains(ticket["proof"].as_str().unwrap())
     );
-    assert_eq!(
-        call(&client, "get_operation", json!({"operation_id":id})).await,
-        pending
-    );
+    let status = json!({"operation_id":operation_id});
+    assert_eq!(call(&client, "get_operation", status).await, pending);
     assert_eq!(queue(&server).await, rows);
     // The menu renders every request field in Details.
     assert!(ticket["request"].get("require_approval").is_none());
     assert!(ticket["target"]["destination"]["image_previews"][0]["rgb"].is_string());
     assert!(fake.sent().is_empty());
-    assert_eq!(fake.service(|s| s.uploads), 0);
+    assert_eq!(fake.service(|service| service.uploads), 0);
 
     let approve = decision(&ticket, true);
-    let ack: Value = owner_request(&server.profile, &approve).await.unwrap();
-    assert_eq!(ack["state"], "queued");
+    let acknowledgement: Value = owner_request(&server.profile, &approve).await.unwrap();
+    assert_eq!(acknowledgement["state"], "queued");
     assert_eq!(
         owner_request::<Value>(&server.profile, &approve).await,
         Err(Failure::ReviewExpired)
@@ -76,11 +74,11 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
     let sent = call(
         &client,
         "get_operation",
-        json!({"operation_id":id,"wait_seconds":2}),
+        json!({"operation_id":operation_id,"wait_seconds":2}),
     )
     .await;
     assert_eq!(sent["state"], "succeeded", "{sent}");
-    assert_eq!(fake.service(|s| s.uploads), 1);
+    assert_eq!(fake.service(|service| service.uploads), 1);
     let writes = fake.sent();
     assert_eq!(writes.len(), 1);
     assert!(writes[0]["url"].as_str().unwrap().contains("alpha"));
@@ -95,28 +93,160 @@ async fn explicit_review_holds_one_chat_message_until_the_owner_approves() {
 }
 
 #[tokio::test]
-async fn explicit_review_stops_at_a_full_queue_and_expires_when_read_access_is_revoked() {
-    let dir = tempfile::tempdir().unwrap();
+async fn another_client_recovers_the_same_proposal_after_a_lost_submission_response() {
+    let directory = tempfile::tempdir().unwrap();
     let fake = Fake::default();
-    let server = fake.writable(&dir).await;
+    let server = fake.writable(&directory).await;
     grant(&server, Some(CHAT), &[Send], true).await;
     let (port, owner) = menu::launch(&server).await;
-    let client = menu::connect(port, &menu::token(&server, false).await).await;
-    let args = |i| {
-        json!({"conversation_id":CHAT,"text":"Review","idempotency_key":format!("fill-{i}"),
+    let token = menu::token(&server, false).await;
+    let mut first = menu::connect(port, &token).await;
+    let second = menu::connect(port, &token).await;
+    let arguments = json!({"target":{"conversation_id":CHAT,"message_id":"m1"},
+        "text":"I agree", "require_approval":true, "idempotency_key":"lost-response"});
+
+    // Parking the tab holds the response after registration, before the client can read it.
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_freeze = Some(hold.clone());
+    let submission = start_call(&first, "reply_to_message", arguments.clone()).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
+    let original = queue(&server).await;
+    assert_eq!(original.len(), 1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        first.close().await.unwrap();
+        assert!(submission.await_response().await.is_err());
+    })
+    .await
+    .expect("closing the first client must end the unanswered call");
+    hold.notify_one();
+
+    let pending = call(&second, "reply_to_message", arguments).await;
+    assert_eq!(pending["state"], "pending_review", "{pending}");
+    assert_eq!(pending["operation_id"], original[0]["operation_id"]);
+    assert_eq!(pending["review_before"], original[0]["expires"]);
+    assert_eq!(queue(&server).await, original);
+    assert!(fake.sent().is_empty());
+
+    let operation_id = pending["operation_id"].as_str().unwrap();
+    let ticket = preview(&server, operation_id).await.unwrap();
+    let acknowledgement: Value = owner_request(&server.profile, &decision(&ticket, true))
+        .await
+        .unwrap();
+    assert_eq!(acknowledgement["state"], "queued");
+    let sent = call(
+        &second,
+        "get_operation",
+        json!({"operation_id":operation_id,"wait_seconds":2}),
+    )
+    .await;
+    assert_eq!(sent["state"], "succeeded", "{sent}");
+    assert_eq!(fake.sent().len(), 1);
+    assert!(queue(&server).await.is_empty());
+    owner.abort();
+}
+
+#[tokio::test]
+async fn one_approval_survives_policy_changes_before_dispatch() {
+    for reenable_skip_review in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let server = fake.writable(&directory).await;
+        grant(&server, Some(CHAT), &[Send], true).await;
+        let (port, owner) = menu::launch(&server).await;
+        let client = menu::connect(port, &menu::token(&server, false).await).await;
+        let pending = call(
+            &client,
+            "write_message",
+            json!({
+                "conversation_id":CHAT, "text":"Review", "require_approval":true,
+                "idempotency_key":"approved-while-busy"
+            }),
+        )
+        .await;
+        assert_eq!(pending["state"], "pending_review");
+        let operation_id = pending["operation_id"].as_str().unwrap();
+        let ticket = preview(&server, operation_id).await.unwrap();
+
+        // Keep the tab busy so the owner can change the policy before dispatch starts.
+        let hold = Arc::new(Notify::new());
+        fake.0.lock().unwrap().hold_identity = Some(hold.clone());
+        let busy = start_call(&client, "get_me", json!({})).await;
+        fake.until(|script| script.hold_identity.is_none()).await;
+        let acknowledgement: Value = owner_request(&server.profile, &decision(&ticket, true))
+            .await
+            .unwrap();
+        assert_eq!(acknowledgement["state"], "queued");
+        skip(&server, false);
+        assert!(queue(&server).await.is_empty());
+        if reenable_skip_review {
+            skip(&server, true);
+            assert!(queue(&server).await.is_empty());
+        }
+        assert!(fake.sent().is_empty());
+        hold.notify_one();
+        answer(busy).await;
+
+        let sent = call(
+            &client,
+            "get_operation",
+            json!({"operation_id":operation_id,"wait_seconds":2}),
+        )
+        .await;
+        assert_eq!(sent["state"], "succeeded", "{sent}");
+        assert_eq!(fake.sent().len(), 1);
+        assert!(queue(&server).await.is_empty());
+        owner.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_full_queue_blocks_direct_sends_and_revocation_expires_the_remaining_proposals() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], true).await;
+    let (port, owner) = menu::launch(&server).await;
+    let token = menu::token(&server, false).await;
+    let client = menu::connect(port, &token).await;
+    let other_client = menu::connect(port, &token).await;
+    let arguments = |index| {
+        json!({"conversation_id":CHAT,"text":"Review","idempotency_key":format!("fill-{index}"),
         "require_approval":true})
     };
-    for i in 0..16 {
-        let pending = call(&client, "write_message", args(i)).await;
+    for index in 0..16 {
+        let pending = call(&client, "write_message", arguments(index)).await;
         assert_eq!(pending["state"], "pending_review");
     }
-    let first = call(&client, "write_message", args(0)).await;
+    let first = call(&client, "write_message", arguments(0)).await;
     assert_eq!(first["state"], "pending_review");
     assert_eq!(
-        call(&client, "write_message", args(16)).await["code"],
+        call(&client, "write_message", arguments(16)).await["code"],
         "queue_full"
     );
-    assert_eq!(queue(&server).await.len(), 16);
+    let ordinary = json!({"conversation_id":CHAT,"text":"Routine","idempotency_key":"routine"});
+    assert_eq!(
+        call(&other_client, "write_message", ordinary.clone()).await["code"],
+        "queue_full"
+    );
+    assert!(fake.sent().is_empty());
+    let rows = queue(&server).await;
+    assert_eq!(rows.len(), 16);
+    assert_eq!(rows[0]["operation_id"], first["operation_id"]);
+    let ticket = preview(&server, rows[1]["operation_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let declined: Value = owner_request(&server.profile, &decision(&ticket, false))
+        .await
+        .unwrap();
+    assert_eq!(declined["state"], "rejected");
+    assert_eq!(
+        call(&other_client, "write_message", ordinary).await["state"],
+        "succeeded"
+    );
+    assert_eq!(queue(&server).await.len(), 15);
+    assert_eq!(fake.sent().len(), 1);
+    assert_eq!(fake.sent()[0]["body"]["content"], "Routine");
+
     edit(
         &server,
         crate::PermissionChange {
@@ -132,11 +262,11 @@ async fn explicit_review_stops_at_a_full_queue_and_expires_when_read_access_is_r
         },
     );
     grant(&server, Some(CHAT), &[Send], true).await;
-    let expired = call(&client, "write_message", args(0)).await;
+    let expired = call(&client, "write_message", arguments(0)).await;
     assert_eq!(expired["operation_id"], first["operation_id"]);
     assert_eq!(expired["state"], "expired");
     assert!(queue(&server).await.is_empty());
-    assert!(fake.sent().is_empty());
+    assert_eq!(fake.sent().len(), 1);
     owner.abort();
 }
 
