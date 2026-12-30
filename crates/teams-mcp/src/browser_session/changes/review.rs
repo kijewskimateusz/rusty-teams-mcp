@@ -840,12 +840,26 @@ async fn owner_decisions_blocked_by_a_journal_writer_must_still_beat_delivery() 
             std::thread::sleep(Duration::from_millis(1200));
             writer.execute_batch("ROLLBACK").unwrap();
         });
-        let result = owner_request::<Value>(&server.profile, &decision(&ticket, approve)).await;
+        let OwnerCommand::RecordDecision(mut input) = decision(&ticket, approve) else {
+            unreachable!()
+        };
+        input.feedback = Some("Late comment".into());
+        let result =
+            owner_request::<Value>(&server.profile, &OwnerCommand::RecordDecision(input)).await;
         release.join().unwrap();
         assert_eq!(result, Err(Failure::ReviewExpired));
-        let expired = call(&client, "get_operation", json!({"operation_id":id})).await;
+        let expired = call(
+            &client,
+            "get_operation",
+            json!({"operation_id":id,
+            "feedback_key":pending["feedback_key"]}),
+        )
+        .await;
         assert_eq!(expired["state"], "expired");
         assert_eq!(expired["error"], "schedule_expired");
+        assert!(expired.get("review_decision").is_none());
+        assert!(expired.get("feedback").is_none());
+        assert!(expired.get("receipt_code").is_none());
         assert_eq!(call(&client, "schedule_message", arguments).await, expired);
         assert!(queue(&server).await.is_empty());
         assert!(fake.sent().is_empty());
@@ -898,6 +912,7 @@ async fn a_reader_blocking_journal_commit_cannot_delay_dispatch_past_the_deadlin
     let outcome = call(&client, "get_operation", json!({"operation_id":id})).await;
     assert_eq!(outcome["state"], "expired", "{outcome}");
     assert_eq!(outcome["error"], "dispatch_expired");
+    assert_eq!(outcome["review_decision"], "approved");
     assert!(fake.sent().is_empty());
     owner.abort();
 }

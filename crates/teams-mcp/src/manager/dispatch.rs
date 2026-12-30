@@ -64,7 +64,9 @@ impl Local {
             if matches!(latest.state, State::PendingReview | State::Queued)
                 && self.queue.now() >= latest.deadline
             {
-                return self.queue.finish_pending(&latest.operation_id, State::Expired, None);
+                return self
+                    .queue
+                    .finish_pending(&latest.operation_id, State::Expired, None);
             }
             return Ok(latest);
         }
@@ -344,6 +346,7 @@ impl Manager {
                 error
             })?;
         let (item, feedback_key, queued) = result;
+        let verified_on_submission = queued.is_none();
         if let Some((automatic, deadlines, task)) = queued {
             drop(active);
             let id = item.operation_id.clone();
@@ -374,7 +377,8 @@ impl Manager {
                 }
                 self.call_operation(&id, None, None).await
             };
-            // Dropping the handle detaches the write. Only the client stops waiting.
+            // Return the original caller's key as soon as review begins.
+            // Dropping the handle stops the wait without cancelling a write.
             tokio::select! {
                 biased;
                 _ = automatic.cancelled() => {}
@@ -392,14 +396,13 @@ impl Manager {
                 }
                 result = response => if !automatic.is_cancelled() { return result; }
             }
-        } else {
-            let mut local = self.local.lock().unwrap();
-            local.check(&generation)?;
-            local.verified();
         }
         let mut local = self.local.lock().unwrap();
         local.check(&generation)?;
         scope.authorize(&access.lock().unwrap())?;
+        if verified_on_submission {
+            local.verified();
+        }
         let current = local.current_record(item)?;
         let mut view = current.view();
         if let Some(key) = feedback_key

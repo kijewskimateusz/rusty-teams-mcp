@@ -533,7 +533,8 @@ impl Queue {
                 self.retry_changes
                     .insert(item.operation_id.clone(), item.clone());
             }
-            self.revoke();
+            // Earlier durable decisions retain their own private feedback.
+            self.restrict_pending(None);
         }
         saved
     }

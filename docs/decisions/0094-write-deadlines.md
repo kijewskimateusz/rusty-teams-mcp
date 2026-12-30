@@ -34,6 +34,11 @@ before the dispatch deadline.
 All clients share the deadlines. Previews, retries and status checks
 never reset them.
 
+Only a timely decision can carry [private feedback](0091-review-feedback.md).
+An approved write that misses its dispatch deadline keeps that decision.
+The [five-minute feedback window](0092-feedback-access.md) still runs from
+the decision, independently of confirmation.
+
 Turning off **Skip individual approvals** moves only unexpired automatic
 writes still in `queued` to `pending_review`. Count review time from
 original creation and allow 30 seconds after approval. Keep individual

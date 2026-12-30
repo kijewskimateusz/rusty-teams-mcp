@@ -954,16 +954,24 @@ async fn returning_an_automatic_draft_to_review_cannot_prompt_after_delivery() {
     fake.until(|script| script.hold_target.is_none()).await;
     skip(&server, false);
     let ticket = server.review().unwrap().unwrap();
-    // Let the timer observe the change to individual review.
-    tokio::time::advance(Duration::from_millis(100)).await;
-    // Resume the old automatic worker ahead of the timer at the cutoff.
-    target.notify_one();
+    // Review wakes the original caller immediately. Reach delivery before
+    // yielding to that caller or to the expiry timer.
     tokio::time::advance(Duration::from_secs(6)).await;
     let result = request.await.unwrap();
+    target.notify_one();
     assert_eq!(result["operation_id"], ticket["operation_id"]);
-    assert_eq!(result["state"], "expired", "{result}");
+    assert_eq!(result["state"], "expired");
     assert_eq!(result["error"], "schedule_expired");
     assert!(result.get("next_action").is_none());
+    assert!(result.get("feedback_key").is_none());
+    assert!(result.get("review_decision").is_none());
+    assert_eq!(
+        server
+            .operation(ticket["operation_id"].as_str().unwrap())
+            .await
+            .unwrap(),
+        result
+    );
     assert!(server.review_queue().unwrap().is_empty());
     assert_eq!(fake.sent().len(), 1);
 }
