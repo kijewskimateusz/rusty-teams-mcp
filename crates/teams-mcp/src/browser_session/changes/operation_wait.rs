@@ -540,25 +540,27 @@ async fn automatic_upload_returns_its_id_after_sixty_seconds_and_finishes_once()
     let freeze = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
     let request = start_call(&first, "upload_file", args.clone()).await;
-    fake.until(|s| s.hold_freeze.is_none()).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
     tokio::time::advance(Duration::from_secs(10)).await;
     let upload = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_upload = Some(upload.clone());
     let start = tokio::time::Instant::now();
     freeze.notify_one();
-    fake.until(|s| s.hold_upload.is_none()).await;
+    fake.until(|script| script.hold_upload.is_none()).await;
     skip(&server, false);
     assert!(server.review_queue().unwrap().is_empty());
     tokio::time::advance(Duration::from_secs(22)).await;
     let check = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_identity = Some(check.clone());
     upload.notify_one();
-    fake.until(|s| s.hold_identity.is_none()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
     tokio::time::advance(Duration::from_secs(22)).await;
     let send = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_send = Some(send.clone());
     check.notify_one();
-    fake.until(|s| s.hold_send.is_none()).await;
+    fake.until(|script| script.hold_send.is_none()).await;
+    let other = connect(&server).await;
+    let retry = start_call(&other, "upload_file", args.clone()).await;
     let result = tokio::time::timeout(Duration::from_secs(17), answer(request))
         .await
         .expect("the client must stop waiting while the upload continues");
@@ -585,6 +587,7 @@ async fn automatic_upload_returns_its_id_after_sixty_seconds_and_finishes_once()
     send.notify_one();
     let receipt = call(&two, "get_operation", json!({"operation_id":id})).await;
     assert_eq!(receipt["state"], "succeeded", "{receipt}");
+    assert_eq!(answer(retry).await, receipt);
     skip(&server, true);
     skip(&server, false);
     assert!(server.review_queue().unwrap().is_empty());
@@ -593,7 +596,7 @@ async fn automatic_upload_returns_its_id_after_sixty_seconds_and_finishes_once()
     let writes = fake.sent();
     let methods: Vec<_> = writes
         .iter()
-        .map(|req| req["method"].as_str().unwrap())
+        .map(|request| request["method"].as_str().unwrap())
         .collect();
     assert_eq!(methods, ["POST", "PUT", "POST", "POST"]);
 }
@@ -681,12 +684,12 @@ async fn fresh_approval_owns_dispatch_even_when_the_automatic_check_is_still_run
     let client = connect(&server).await;
     let args = json!({"conversation_id":CHAT,"text":"Automatic","idempotency_key":"handoff"});
     let request = start_call(&client, "write_message", args.clone()).await;
-    fake.until(|s| s.hold_freeze.is_none()).await;
+    fake.until(|script| script.hold_freeze.is_none()).await;
     tokio::time::advance(Duration::from_secs(20)).await;
     let check = Arc::new(Notify::new());
     fake.0.lock().unwrap().hold_identity = Some(check.clone());
     freeze.notify_one();
-    fake.until(|s| s.hold_identity.is_none()).await;
+    fake.until(|script| script.hold_identity.is_none()).await;
     skip(&server, false);
     let preview = server.review().unwrap().unwrap();
     let decision = decide(&server, &preview, true);
@@ -705,7 +708,15 @@ async fn fresh_approval_owns_dispatch_even_when_the_automatic_check_is_still_run
 
 #[tokio::test(start_paused = true)]
 async fn a_late_target_check_preserves_access_errors_and_the_recorded_expiry() {
-    for code in [404, 403] {
+    for (code, timer_first) in [
+        (Some(503), false),
+        (Some(408), false),
+        (Some(404), true),
+        (Some(403), true),
+        (Some(503), true),
+        (Some(429), true),
+        (None, true),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
         let server = fake.writable(&dir).await;
@@ -715,20 +726,33 @@ async fn a_late_target_check_preserves_access_errors_and_the_recorded_expiry() {
         let freeze = Arc::new(Notify::new());
         fake.0.lock().unwrap().hold_freeze = Some(freeze.clone());
         let request = start_call(&client, "add_reaction", args.clone()).await;
-        fake.until(|s| s.hold_freeze.is_none()).await;
+        fake.until(|script| script.hold_freeze.is_none()).await;
         tokio::time::advance(Duration::from_secs(20)).await;
-        fake.service(|s| s.reject_target = Some(code));
+        fake.service(|service| service.reject_target = code);
         let target = Arc::new(Notify::new());
         fake.0.lock().unwrap().hold_target = Some(target.clone());
         freeze.notify_one();
-        fake.until(|s| s.hold_target.is_none()).await;
-        tokio::time::advance(Duration::from_secs(11)).await;
-        target.notify_one();
+        fake.until(|script| script.hold_target.is_none()).await;
+        if !timer_first {
+            // Make the failed check runnable before waking the deadline timer.
+            target.notify_one();
+        }
+        if code.is_none() {
+            // Hold the GET until the browser's own evaluation timeout fires.
+            let parks = fake.0.lock().unwrap().idle.len();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            fake.until(|script| script.idle.len() > parks).await;
+        } else {
+            tokio::time::advance(Duration::from_secs(11)).await;
+        }
+        if timer_first {
+            target.notify_one();
+        }
         let response = answer(request).await;
         let expired = call(&client, "add_reaction", args).await;
         assert_eq!(expired["state"], "expired", "{expired}");
         assert_eq!(expired["error"], "dispatch_expired");
-        if code == 403 {
+        if code == Some(403) {
             assert_eq!(
                 response,
                 json!({"code":"access_denied","session_lost":false})
@@ -759,10 +783,10 @@ async fn target_verification_must_finish_within_thirty_seconds_of_approval() {
         let decision = decide(&server, &preview, true);
         tokio::pin!(decision);
         assert!(futures_util::poll!(&mut decision).is_pending());
-        fake.until(|s| s.hold_identity.is_none()).await;
+        fake.until(|script| script.hold_identity.is_none()).await;
         tokio::time::advance(Duration::from_secs(delay / 2)).await;
         identity.notify_one();
-        fake.until(|s| s.hold_target.is_none()).await;
+        fake.until(|script| script.hold_target.is_none()).await;
         tokio::time::advance(Duration::from_secs(delay / 2)).await;
         target.notify_one();
         let result = decision.await;
@@ -783,4 +807,47 @@ async fn target_verification_must_finish_within_thirty_seconds_of_approval() {
             assert!(fake.sent().is_empty());
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmation_timeout_keeps_the_operation_id_after_a_delete_hides_its_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Delete], true).await;
+    let before = message(&server, "m1").await;
+    let client = connect(&server).await;
+    let arguments = json!({"target":{"conversation_id":CHAT,"message_id":"m1"},
+        "expected_version":before["message"]["version"],"idempotency_key":"slow-delete"});
+    let delete = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_send = Some(delete.clone());
+    let request = start_call(&client, "delete_message", arguments.clone()).await;
+    fake.until(|script| script.hold_send.is_none()).await;
+    tokio::time::advance(Duration::from_secs(25)).await;
+
+    let readback = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(readback.clone());
+    delete.notify_one();
+    fake.until(|script| script.hold_target.is_none()).await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let identity = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_identity = Some(identity.clone());
+    readback.notify_one();
+    fake.until(|script| script.hold_identity.is_none()).await;
+    let timeout = answer(request).await;
+    assert_eq!(timeout["reason"], "confirmation_timeout", "{timeout}");
+    assert!(timeout["operation_id"].is_string());
+    identity.notify_one();
+
+    let other = connect(&server).await;
+    let result = call(
+        &other,
+        "get_operation",
+        json!({"operation_id":timeout["operation_id"]}),
+    )
+    .await;
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["operation_id"], timeout["operation_id"]);
+    assert_eq!(call(&other, "delete_message", arguments).await, result);
+    assert_eq!(fake.sent().len(), 1);
 }

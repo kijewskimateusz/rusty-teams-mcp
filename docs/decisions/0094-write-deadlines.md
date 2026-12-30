@@ -26,7 +26,9 @@ Use three [deadlines](../../GLOSSARY.md#writes-and-delivery) for
 | Confirmation | 60 seconds from the start of execution, or from rejection or expiry if execution never starts | End the assistant's active wait and preserve the operation and its outcome. |
 
 The [menu](0079-choose-a-proposal.md) and MCP's `review_before` give the
-same cutoff for recording the decision. After approval, include the wait
+same cutoff for recording either decision, including [explicit review](0087-explicit-message-review.md).
+Time spent waiting for journal write access counts toward the cutoff.
+After approval, include the wait
 for the Teams session and the final permission and target checks in the
 30 seconds. Enter `executing` strictly before the dispatch deadline.
 All clients share the deadlines. Previews, retries and status checks
@@ -45,10 +47,21 @@ preparation of a valid request, return `expired` with its operation ID
 and skip review and dispatch. Distinguish missed review, dispatch and
 scheduled delivery deadlines in the result.
 
+An update or cancellation first needs a matching draft address and version.
+The version covers the whole row. A changed row cannot tell us whether the
+requested version was current when the call began. Keep `version_conflict`
+for a mismatched version and `not_found` for an absent draft. Once validated,
+an overdue request keeps its key and ID even when the queue is full.
+
 The initial automatic write call and timed `get_operation` checks share
 one confirmation deadline. Return a verified outcome as soon as possible.
 If the initial call reaches the deadline, report the outcome as unconfirmed
 and return the operation ID subject to the existing access checks.
+
+An identical retry can recover a lost ID from the journal. A lookup without
+`wait_seconds` can also reconcile an uncertain outcome. Both can wait longer
+than 60 seconds for the shared Teams session and verification. Neither renews
+the confirmation deadline or starts a second write.
 
 This replaces the five-minute confirmation period in
 [ADR 0075](0075-wait-for-operation.md) and the instruction in

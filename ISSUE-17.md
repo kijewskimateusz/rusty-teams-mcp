@@ -6,7 +6,8 @@ Related records cover [delivery checks](docs/decisions/0048-mcp-reviewed-writes.
 [waiting for the outcome](docs/decisions/0075-wait-for-operation.md).
 
 [#38](ISSUE-38.md) and [ADR 0094](docs/decisions/0094-write-deadlines.md)
-replace the timing examples below. The per-call limit, operation ID and
+replace the review, dispatch and confirmation limits below, including the
+examples and the ten-minute total. The per-call limit, operation ID and
 verification rules still apply.
 
 ---

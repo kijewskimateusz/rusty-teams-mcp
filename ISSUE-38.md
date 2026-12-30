@@ -64,6 +64,9 @@ delivery time is 12:30:00. Preserve the final Teams scheduling checks.
 If a valid request becomes overdue during preparation, return `expired`
 with its operation ID and retain its idempotency key. Show no proposal and
 make no Teams write. Keep validation errors for initially invalid inputs.
+For updates and cancellations, a missing draft or a version mismatch at
+the first read leaves the original request unverified. Keep `not_found`
+or `version_conflict` in that case.
 
 For a verified `expired` result, distinguish a missed owner decision,
 a missed start and a scheduled delivery cutoff. In the last case the

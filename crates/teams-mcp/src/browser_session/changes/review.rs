@@ -811,3 +811,44 @@ async fn channel_post_keeps_its_address_when_membership_changes() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["body"]["subject"], "Tests");
 }
+
+#[tokio::test]
+async fn owner_decisions_blocked_by_a_journal_writer_must_still_beat_delivery() {
+    for approve in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let server = fake.writable(&directory).await;
+        grant(&server, Some(CHAT), &[Send, Permission::Schedule], false).await;
+        let (_, owner) = menu::launch(&server).await;
+        let client = connect(&server).await;
+        let delivery = (chrono::Utc::now() + chrono::Duration::minutes(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let arguments = json!({"conversation_id":CHAT,"text":"Review","send_at":delivery,
+            "idempotency_key":"decision"});
+        let pending = call(&client, "schedule_message", arguments.clone()).await;
+        assert_eq!(pending["state"], "pending_review", "{pending}");
+        let id = pending["operation_id"].as_str().unwrap();
+        let ticket = preview(&server, id).await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(59)).await;
+        let writer = rusqlite::Connection::open(server.profile.file("operations.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // SQLite blocks the runtime thread. Let the clock run during the last
+        // second and release the isolated writer from another thread.
+        tokio::time::resume();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            writer.execute_batch("ROLLBACK").unwrap();
+        });
+        let result = owner_request::<Value>(&server.profile, &decision(&ticket, approve)).await;
+        release.join().unwrap();
+        assert_eq!(result, Err(Failure::ReviewExpired));
+        let expired = call(&client, "get_operation", json!({"operation_id":id})).await;
+        assert_eq!(expired["state"], "expired");
+        assert_eq!(expired["error"], "schedule_expired");
+        assert_eq!(call(&client, "schedule_message", arguments).await, expired);
+        assert!(queue(&server).await.is_empty());
+        assert!(fake.sent().is_empty());
+        owner.abort();
+    }
+}

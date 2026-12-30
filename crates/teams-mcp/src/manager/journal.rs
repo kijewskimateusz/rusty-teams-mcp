@@ -5,7 +5,7 @@ mod feedback;
 mod review;
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -344,7 +344,8 @@ impl Queue {
                 changes.push(job.record.clone());
                 return false;
             }
-            if !settings.skip_review && now < job.record.deadline
+            if !settings.skip_review
+                && now < job.record.deadline
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
@@ -407,11 +408,6 @@ impl Queue {
         bytes: usize,
         draft: Option<DraftProof>,
     ) -> Result<Record> {
-        if self.pending.len() >= MAX_PENDING
-            || self.pending.values().map(|job| job.bytes).sum::<usize>() + bytes > MAX_PENDING_BYTES
-        {
-            return Err(Failure::QueueFull);
-        }
         let scope = action.scope();
         scope.authorize(settings)?;
         let automatic = action.can_skip_review(settings);
@@ -434,6 +430,13 @@ impl Queue {
         } else {
             State::PendingReview
         };
+        if state != State::Expired
+            && (self.pending.len() >= MAX_PENDING
+                || self.pending.values().map(|job| job.bytes).sum::<usize>() + bytes
+                    > MAX_PENDING_BYTES)
+        {
+            return Err(Failure::QueueFull);
+        }
         let item = Record {
             review_decision: None,
             operation_id: Uuid::new_v4().simple().to_string(),
@@ -483,7 +486,10 @@ impl Queue {
     }
 
     pub fn save(&mut self, item: &Record) -> Result<()> {
-        let saved = self.persist(item);
+        self.after_save(item, self.persist(item))
+    }
+
+    fn after_save(&mut self, item: &Record, saved: Result<()>) -> Result<()> {
         self.changes.send_replace(());
         self.retry_changes.remove(&item.operation_id);
         if saved.is_err() {
@@ -540,32 +546,22 @@ impl Queue {
             return Err(Failure::ReviewExpired);
         }
         self.expire()?;
-        self.pending
+        let key = self
+            .pending
             .get(id)
             .filter(|p| p.record.state == State::PendingReview && p.proof == proof)
-            .ok_or(Failure::ReviewExpired)?;
-        let now = self.now();
-        let job = self.pending.get_mut(id).unwrap();
-        if now >= job.record.deadline {
-            return Err(Failure::ReviewExpired);
-        }
-        let key = job.feedback_key.take();
-        job.record.review_decision = Some(if approve {
-            ReviewDecision::Approved
-        } else {
-            ReviewDecision::Declined
-        });
-        let item = if approve {
-            job.record.state = State::Queued;
-            let dispatch = now + DISPATCH;
-            job.record.deadline = job.schedule_cutoff.map_or(dispatch, |at| at.min(dispatch));
-            job.timer.send_replace(Deadline::Pending(job.record.deadline));
-            let item = job.record.clone();
-            self.save(&item)?;
-            item
-        } else {
-            self.finish_pending(id, State::Rejected, None)?
-        };
+            .ok_or(Failure::ReviewExpired)?
+            .feedback_key
+            .clone();
+        let item = self.finish_pending(
+            id,
+            if approve {
+                State::Queued
+            } else {
+                State::Rejected
+            },
+            None,
+        )?;
         if let (Some(key), Some(text)) = (key, feedback) {
             self.record_feedback(id, key, text, &item.scope);
         }
@@ -578,33 +574,53 @@ impl Queue {
         state: State,
         error: Option<Failure>,
     ) -> Result<Record> {
+        let job = self.pending.get(id).ok_or(Failure::ReviewExpired)?;
+        // Waiting for another SQLite writer counts against the deadline.
+        let transaction = Transaction::new_unchecked(self.db()?, TransactionBehavior::Immediate)?;
         let now = self.now();
-        if state == State::Executing
-            && self
-                .pending
-                .get(id)
-                .is_some_and(|job| job.record.deadline <= now)
-        {
-            return Err(Failure::ReviewExpired);
-        }
-        let job = self.pending.remove(id).ok_or(Failure::ReviewExpired)?;
-        let mut item = job.record;
-        item.error = if state == State::Expired && now >= item.deadline {
-            Some(if job.schedule_cutoff == Some(item.deadline) {
+        let mut item = job.record.clone();
+        let overdue = now >= item.deadline;
+        if overdue {
+            // A recheck can finish before the timer runs at the same deadline.
+            item.error = Some(if job.schedule_cutoff == Some(item.deadline) {
                 Failure::ScheduleExpired
             } else if item.state == State::Queued {
                 Failure::DispatchExpired
             } else {
                 Failure::ReviewExpired
-            })
+            });
+            item.state = State::Expired;
         } else {
-            error
+            item.state = state;
+            item.error = error;
+            match state {
+                State::Queued => item.review_decision = Some(ReviewDecision::Approved),
+                State::Rejected => item.review_decision = Some(ReviewDecision::Declined),
+                _ => {}
+            }
+        }
+        let deadline = if item.state == State::Queued {
+            let dispatch = now + DISPATCH;
+            item.deadline = job.schedule_cutoff.map_or(dispatch, |at| at.min(dispatch));
+            Deadline::Pending(item.deadline)
+        } else {
+            let confirm_by = now.min(item.deadline) + CONFIRMATION;
+            item.confirmation_deadline = Some(confirm_by);
+            Deadline::Confirmation(confirm_by)
         };
-        item.state = state;
-        let confirm_by = now.min(item.deadline) + CONFIRMATION;
-        item.confirmation_deadline = Some(confirm_by);
-        self.save(&item)?;
-        job.timer.send_replace(Deadline::Confirmation(confirm_by));
+        let saved = self.persist(&item).and_then(|_| Ok(transaction.commit()?));
+        self.after_save(&item, saved)?;
+        let job = self.pending.get_mut(id).unwrap();
+        job.timer.send_replace(deadline);
+        if item.state == State::Queued {
+            job.feedback_key = None;
+            job.record = item.clone();
+        } else {
+            self.pending.remove(id);
+        }
+        if overdue && matches!(state, State::Queued | State::Rejected | State::Executing) {
+            return Err(Failure::ReviewExpired);
+        }
         Ok(item)
     }
 }
@@ -659,7 +675,9 @@ mod tests {
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
         let proof = queue.pending[&manual.operation_id].proof.clone();
-        let manual = queue.decide(&manual.operation_id, &proof, true, None).unwrap();
+        let manual = queue
+            .decide(&manual.operation_id, &proof, true, None)
+            .unwrap();
         settings.skip_review = true;
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");

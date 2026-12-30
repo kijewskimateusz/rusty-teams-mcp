@@ -55,6 +55,25 @@ impl Local {
         Ok(())
     }
 
+    // A decision or expiry can happen while parking the tab. Only a pending
+    // or queued operation can change without another owner of the tab.
+    fn current_record(&mut self, item: Record) -> Result<Record> {
+        item.scope.authorize(&self.settings)?;
+        if matches!(item.state, State::PendingReview | State::Queued) {
+            let latest = self.queue.get(&self.settings, &item.operation_id)?;
+            if matches!(latest.state, State::PendingReview | State::Queued)
+                && self.queue.now() >= latest.deadline
+            {
+                return Ok(self
+                    .queue
+                    .finish_pending(&latest.operation_id, State::Expired, None)?
+                    .view());
+            }
+            return Ok(latest.view());
+        }
+        Ok(item)
+    }
+
     fn invalidate_result(&mut self, record: &Record) {
         let scope = &record.scope;
         let target = scope
@@ -291,7 +310,11 @@ impl Manager {
                 draft,
             )?;
             let registration = local.queue.pending.get(&item.operation_id).map(|job| {
-                (job.timer.subscribe(), job.feedback_key.clone(), job.automatic.clone())
+                (
+                    job.timer.subscribe(),
+                    job.feedback_key.clone(),
+                    job.automatic.clone(),
+                )
             });
             Ok((item, registration))
         };
@@ -326,15 +349,35 @@ impl Manager {
         let (item, feedback_key, queued) = result;
         if let Some((automatic, deadlines, task)) = queued {
             drop(active);
-            let id = &item.operation_id;
+            let id = item.operation_id.clone();
             let response = async {
                 let result = task.await.map_err(|_| Failure::OperationUnavailable)?;
-                if matches!(&result, Err(error) if !error.session_lost && error.code == Failure::ReviewExpired) {
-                    scope.authorize(&access.lock().unwrap())?;
-                    return self.call_operation(id, None, None).await;
+                // Finish the original request first so a transport error still
+                // updates session health. Only a verified lookup can report expiry.
+                let Err(error) = result else {
+                    return result;
+                };
+                if error.session_lost || error.code == Failure::AccessDenied {
+                    return Err(error);
                 }
-                result
+                {
+                    let local = self.local.lock().unwrap();
+                    local.check(&generation)?;
+                    let continuous = access.lock().unwrap();
+                    scope.authorize(&continuous)?;
+                    if error.code != Failure::ReviewExpired {
+                        let record = local.queue.get(&continuous, &id)?;
+                        if !matches!(
+                            record.error,
+                            Some(Failure::DispatchExpired | Failure::ScheduleExpired)
+                        ) {
+                            return Err(error);
+                        }
+                    }
+                }
+                self.call_operation(&id, None, None).await
             };
+            // Dropping the handle detaches the write. Only the client stops waiting.
             tokio::select! {
                 biased;
                 _ = automatic.cancelled() => {}
@@ -344,30 +387,27 @@ impl Manager {
                         return Err(CallError::lost(error));
                     }
                     local.check(&generation)?;
+                    // A confirmed delete can already have hidden its own target.
                     scope.authorize(&access.lock().unwrap())?;
                     let mut error = super::operation_wait::timed_out(CallReason::ConfirmationTimeout);
                     error.operation_id = Some(id.clone());
                     return Err(error);
                 }
-                result = response => if !automatic.is_cancelled() {return result;}
+                result = response => if !automatic.is_cancelled() { return result; }
             }
         } else {
             let mut local = self.local.lock().unwrap();
             local.check(&generation)?;
-            scope.authorize(&access.lock().unwrap())?;
             local.verified();
         }
-        let Some(key) = feedback_key else {
-            return Ok(item.view());
-        };
-        // A decision may also race an initially manual submission while the tab parks.
-        let local = self.local.lock().unwrap();
+        let mut local = self.local.lock().unwrap();
         local.check(&generation)?;
-        let current = local
-            .queue
-            .get(&access.lock().unwrap(), &item.operation_id)?;
+        scope.authorize(&access.lock().unwrap())?;
+        let current = local.current_record(item)?;
         let mut view = current.view();
-        if current.entered_review() {
+        if let Some(key) = feedback_key
+            && current.entered_review()
+        {
             view["feedback_key"] = Value::String(key);
         }
         Ok(view)
@@ -501,48 +541,29 @@ impl Manager {
             .unwrap_or(Err(Failure::RequestTimeout));
         let (account, prepared, dispatch) = match result {
             Ok(data) => data,
-            Err(mut error) => {
+            Err(error) => {
                 if !stage.loses_session(error) {
                     let mut local = self.local.lock().unwrap();
-                    // A late inspection may fail after the queue has already expired the job.
-                    // Return that operation through the normal verified lookup.
-                    if matches!(
-                        error,
-                        Failure::NotFound | Failure::TargetChanged | Failure::VersionConflict
-                    ) && local.queue.now() >= item.deadline
-                    {
-                        local.queue.expire()?;
-                        if local
-                            .queue
-                            .get(&local.settings, &item.operation_id)
-                            .is_ok_and(|record| {
-                                matches!(
-                                    record.error,
-                                    Some(Failure::DispatchExpired | Failure::ScheduleExpired)
-                                )
-                            })
-                        {
-                            error = Failure::ReviewExpired;
-                        }
-                    }
                     if let Some(job) = local.queue.pending.get(&item.operation_id) {
-                        if !job.queued_for(automatic) {
+                        if job.queued_for(automatic) {
+                            let state = if matches!(
+                                error,
+                                Failure::ReviewExpired
+                                    | Failure::TargetChanged
+                                    | Failure::VersionConflict
+                                    | Failure::AccessDenied
+                            ) {
+                                State::Expired
+                            } else {
+                                State::Failed
+                            };
+                            local
+                                .queue
+                                .finish_pending(&item.operation_id, state, Some(error))?;
+                        } else if error != Failure::AccessDenied {
+                            // A new decision owns this operation.
                             return Ok(job.record.view());
                         }
-                        let state = if matches!(
-                            error,
-                            Failure::ReviewExpired
-                                | Failure::TargetChanged
-                                | Failure::VersionConflict
-                                | Failure::AccessDenied
-                        ) {
-                            State::Expired
-                        } else {
-                            State::Failed
-                        };
-                        local
-                            .queue
-                            .finish_pending(&item.operation_id, state, Some(error))?;
                     }
                 }
                 return self
@@ -568,7 +589,7 @@ impl Manager {
                 item.state = match error {
                     // File uploads can require another account check after the upload.
                     _ if stage == Stage::Verification => State::Unknown,
-                    Failure::ReviewExpired | Failure::ScheduleExpired => State::Expired,
+                    Failure::RequestCancelled | Failure::ScheduleExpired => State::Expired,
                     Failure::AccessDenied
                     | Failure::InvalidRequest
                     | Failure::RateLimited
@@ -577,10 +598,15 @@ impl Manager {
                     | Failure::LoginRequired => State::Failed,
                     _ => State::Unknown,
                 };
-                item.error = Some(if item.state == State::Unknown {
-                    Failure::DeliveryUnknown
-                } else {
-                    error
+                item.error = Some(match error {
+                    _ if item.state == State::Unknown => Failure::DeliveryUnknown,
+                    // Only a grant change cancels dispatch without stopping the session's requests.
+                    Failure::RequestCancelled
+                        if dispatch.is_cancelled() && !generation.request.is_cancelled() =>
+                    {
+                        Failure::AccessDenied
+                    }
+                    _ => error,
                 });
             }
         }
@@ -614,7 +640,7 @@ impl Manager {
         mut item: Record,
         stage: &mut Stage,
         outage: &mut Option<Failure>,
-    ) -> Result<Value> {
+    ) -> Result<Record> {
         let settings = reader.settings;
         self.local.lock().unwrap().check(generation)?;
         let reconcile = item.state == State::Unknown || item.receipt.cache_pending;
@@ -645,17 +671,15 @@ impl Manager {
         item.scope.authorize(&local.settings)?;
         if reconcile {
             local.queue.save(&item)?;
-            Ok(item.view())
-        } else {
-            Ok(local.queue.get(settings, &item.operation_id)?.view())
         }
+        Ok(item)
     }
 
     // A provider outcome can be known even when its optional refresh fails.
     async fn finish_write_readback(
         &self,
         active: &mut super::Active,
-        result: Result<Value>,
+        result: Result<Record>,
         stage: Stage,
         generation: &Generation,
         outage: Option<Failure>,
@@ -670,7 +694,7 @@ impl Manager {
             None => local.verified(),
             _ => {}
         }
-        Ok(value)
+        Ok(local.current_record(value)?.view())
     }
 
     pub(super) async fn execute_operation(

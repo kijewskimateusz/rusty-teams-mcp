@@ -37,7 +37,7 @@ fn current_reaction(row: &store::MessageRecord, me: &str, emoji: &str) -> bool {
 pub(super) fn still_allowed(record: &Record, generation: &CancellationToken) -> Result<()> {
     // The start deadline was enforced when execution began. Recheck access at every step.
     if record.state != State::Executing || generation.is_cancelled() {
-        return Err(Failure::ReviewExpired);
+        return Err(Failure::RequestCancelled);
     }
     Ok(())
 }

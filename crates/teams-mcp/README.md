@@ -692,10 +692,18 @@ Neither change affects an individual approval or a write already underway.
 Scheduled changes must also beat the earlier of the original and proposed
 delivery times, where applicable. A valid request that becomes overdue
 during preparation gets an operation ID and expires without a prompt.
+This also works with a full queue. An update or cancellation first needs
+the expected draft at the specified address. If the first read finds
+a different version (`version_conflict`) or no draft (`not_found`), the
+server cannot establish that the request was valid when it arrived.
+
 For an `expired` result, `error` distinguishes a missed decision
 (`review_expired`), a missed start (`dispatch_expired`) and a draft
 that became due (`schedule_expired`). The last case doesn't tell you
 whether Teams delivered the original draft.
+If you revoke permission during upload setup, the operation can expire
+with `access_denied` before any bytes are sent. If the file may already
+exist, check for `unknown` with `file_may_remain` and avoid resending.
 
 For an ordinary send, check the selected chat or channel, reply target,
 message, mentions and images. A new group or channel member may see it.
@@ -712,7 +720,7 @@ Reusing a key with identical arguments returns the existing operation. Different
 arguments give `idempotency_conflict`. Use a fresh key for a new intent.
 
 To wait for a change, pass `wait_seconds` (an integer from 1 through 30)
-with the same operation ID. Omitting it checks immediately. For example,
+with the same operation ID. Omitting it skips the wait for a change. For example,
 the following call waits up to 30 seconds, including verification.
 
 ```json
@@ -720,7 +728,7 @@ the following call waits up to 30 seconds, including verification.
 ```
 
 Repeat while the operation is pending, queued or executing. An unchanged
-result needs no reminder. If verification runs out of time, the tool
+result needs no reminder. If a timed check reaches its deadline, the tool
 returns `request_timeout` with a `reason` and no operation data.
 
 | `reason` | Next step |
@@ -734,6 +742,9 @@ The initial automatic write call uses the same deadline. If it times
 out at that point, it includes the `operation_id` with
 `confirmation_timeout`. Further timed checks return the same timeout.
 A timeout or cancelled wait leaves the write alone.
+An identical retry to recover a lost ID and a lookup without `wait_seconds`
+can each take longer than 60 seconds while waiting for the Teams session
+and verification. Neither resets the deadline.
 Never resend automatically. Continue tasks that depend on the write
 only after `succeeded`.
 
@@ -913,9 +924,10 @@ An edit removing the last permitted write resets it. A saved upload grant
 alone cannot keep it enabled. Permission to cancel a schedule can. Read-only
 changes with no writes granted preserve an explicit choice.
 
-Enabling the exception leaves existing proposals pending. Disabling it puts
-automatic writes awaiting dispatch back into review. Existing one-use approvals
-and deadlines remain valid for unchanged, authorized work. Revoking a required
+Enabling the exception leaves existing proposals pending. Disabling it
+returns only unexpired automatic writes still queued to review. Their
+five minutes run from creation. Individual approvals keep their dispatch
+deadlines. Revoking a required
 grant expires unsent work permanently. A later retry with the same key refers
 to that expired operation. Already dispatched writes can still finish.
 

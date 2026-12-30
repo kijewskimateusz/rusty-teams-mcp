@@ -762,7 +762,12 @@ async fn both_transports_explain_the_shared_confirmation_window_for_all_writes()
                 .as_deref()
                 .unwrap()
         };
-        for guidance in [instructions, description("get_operation")] {
+        let lookup = description("get_operation");
+        assert!(
+            lookup.contains("may wait for the Teams session"),
+            "{lookup}"
+        );
+        for guidance in [instructions, lookup] {
             assert!(guidance.contains("60 seconds"), "{guidance}");
             assert!(guidance.contains("wait_timeout"));
             assert!(guidance.contains("retry the same ID for any write"));

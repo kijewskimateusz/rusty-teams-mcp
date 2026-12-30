@@ -11,6 +11,10 @@ this option. A correction requested in private feedback on a declined
 message also requires fresh approval. Ordinary sends, permission checks
 and retry matching keep the rules below.
 
+[ADR 0094](0094-write-deadlines.md) updates the deadlines referenced below
+for both explicit and default review. The approval requirement and retry
+matching rules stay the same.
+
 ## Context
 
 The [sending policy](0074-message-sending-policy.md) can change between

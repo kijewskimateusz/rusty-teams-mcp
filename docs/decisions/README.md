@@ -73,7 +73,7 @@ from GitHub Actions to a local Mac.
 | [0050](0050-mcp-search-and-event-diagnostics.md) | Proposed for this fork — Bound search checks per page and explain gaps per wait |
 | [0051](0051-mcp-saved-pins-and-follow.md) | Proposed for this fork — Separate private saved items from shared pins |
 | [0052](0052-mcp-message-transfers.md) | Proposed for this fork — Bind forwards and file transfers to reviewed destinations |
-| [0053](0053-mcp-scheduled-messages.md) | Proposed for this fork — Keep scheduled delivery in Teams and scope channel notifications |
+| [0053](0053-mcp-scheduled-messages.md) | Keep scheduled delivery in Teams and scope channel notifications. [0094](0094-write-deadlines.md) caps review and dispatch and covers expiry during preparation. Draft checks still apply. |
 | [0054](0054-server-source-boundary.md) | Proposed for this fork — Keep the server source tree self-contained |
 | [0055](0055-release-approval.md) | Superseded by [0068](0068-local-release.md) — Prepare tested release drafts on demand |
 | [0056](0056-apple-silicon-only.md) | Superseded by [0067](0067-portable-ci.md) — Support only macOS on Apple Silicon |
@@ -107,7 +107,7 @@ from GitHub Actions to a local Mac.
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 | [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
 | [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
-| [0087](0087-explicit-message-review.md) | Proposed for this fork — Require owner approval for a single message. [0091](0091-review-feedback.md) extends the requirement to revisions requested on decline. Ordinary sends and retry matching stay the same. |
+| [0087](0087-explicit-message-review.md) | Proposed for this fork — Require owner approval for a single message. [0091](0091-review-feedback.md) extends the requirement to revisions requested on decline. [0094](0094-write-deadlines.md) updates the deadlines. Ordinary sends and retry matching stay the same. |
 | [0090](0090-cancel-start-port.md) | Proposed for this fork — Keep port edits in the open panel and restore the saved port on cancellation |
 | [0091](0091-review-feedback.md) | Proposed for this fork — Report the owner's review decision separately from the Teams outcome. [0092](0092-feedback-access.md) limits comment access. [0093](0093-feedback-receipt.md) adds a separate receipt for the latest comment. |
 | [0092](0092-feedback-access.md) | Proposed for this fork — Limit private feedback to the requesting assistant for five minutes. [0093](0093-feedback-receipt.md) adds a receipt with the same expiry. |

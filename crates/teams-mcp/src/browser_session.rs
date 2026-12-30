@@ -290,6 +290,8 @@ impl Transport for Fake {
                             script.hold_search.take()
                         } else if value["results"][0]["body"]["messages"].is_array() {
                             script.hold_message.take()
+                        } else if expression.contains("softDelete") {
+                            script.hold_send.take()
                         } else if expression.contains("/messages/m1") {
                             script.hold_target.take()
                         } else if expression.contains(r#""method":"POST""#)

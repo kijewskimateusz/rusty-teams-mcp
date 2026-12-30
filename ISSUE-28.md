@@ -75,16 +75,16 @@ requires approval. Tell the user once that the message is unsent, where
 to review it (`review_location`) and when it expires (`review_before` in
 local time). Follow `next_action: wait_for_owner_approval` using
 `get_operation` with the returned `operation_id` and `wait_seconds` of 1–30.
-Use the [usual waiting rules](docs/decisions/0075-wait-for-operation.md).
+Use the [usual waiting rules](docs/decisions/0094-write-deadlines.md).
 Only `succeeded` allows dependent work to proceed.
 
 Use the [same queue and preview](docs/decisions/0079-choose-a-proposal.md)
 with no special label. Only the verified owner can approve or decline
 the selected proposal in the macOS menu. Approval queues that exact
 message for delivery. Verify identity, destination and permissions again
-before dispatch. The five-minute deadline to start sending runs from
-creation, even after approval. Once execution begins, the existing
-five-minute confirmation period applies.
+before dispatch. The owner has five minutes from creation to decide.
+The server has 30 seconds from approval to start. Once execution begins,
+clients share 60 seconds to confirm the outcome.
 
 ## Status checks and new attempts
 

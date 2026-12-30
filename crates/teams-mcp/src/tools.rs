@@ -852,7 +852,7 @@ impl LiveTools {
 
     #[tool(
         annotations(read_only_hint = true),
-        description = "Check an operation by ID. Omit wait_seconds for an immediate lookup or wait 1–30 seconds for a change. Unknown delivery is reconciled by reading only."
+        description = "Check an operation by ID. Set wait_seconds to 1–30 to wait for a change. Without it, a lookup may wait for the Teams session beyond the confirmation deadline. Unknown delivery is reconciled by reading only."
     )]
     async fn get_operation(
         &self,
