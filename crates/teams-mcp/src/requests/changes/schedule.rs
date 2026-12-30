@@ -129,7 +129,9 @@ impl Reader<'_> {
         if d.send_at <= now
             || p.snapshot["current_send_at"]
                 .as_str()
-                .is_some_and(|s| !schedule_time(s).is_ok_and(|t| t > now))
+                .is_some_and(|original| {
+                    !schedule_time(original).is_ok_and(|delivery| delivery > now)
+                })
         {
             return Err(Failure::ScheduleExpired);
         }

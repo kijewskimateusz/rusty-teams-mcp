@@ -946,3 +946,37 @@ async fn stopping_during_upload_setup_preserves_cancellation_on_retry() {
     assert_eq!(recovered["error"], "request_cancelled");
     assert!(fake.sent().iter().all(|request| request["method"] != "PUT"));
 }
+
+#[tokio::test]
+async fn revocation_after_an_inline_image_upload_preserves_a_partial_outcome() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], true).await;
+    let client = super::client::connect(&server).await;
+    let arguments = json!({"conversation_id":CHAT,"text":"Pictures","idempotency_key":"images",
+        "images":[{"mime_type":"image/png","data_base64":png()},
+                  {"mime_type":"image/png","data_base64":png()}]});
+    let hold = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_upload = Some(hold.clone());
+    let request = super::client::start_call(&client, "write_message", arguments.clone()).await;
+    fake.until(|script| script.hold_upload.is_none()).await;
+    edit(
+        &server,
+        crate::PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    grant(&server, Some(CHAT), &[Send], true).await;
+    hold.notify_one();
+    let result = super::client::answer(request).await;
+    assert_eq!(result["state"], "unknown", "{result}");
+    assert_eq!(result["error"], "delivery_unknown");
+    assert_eq!(
+        super::client::call(&client, "write_message", arguments).await,
+        result
+    );
+    assert_eq!(fake.service(|service| service.uploads), 1);
+    assert!(fake.sent().is_empty());
+}

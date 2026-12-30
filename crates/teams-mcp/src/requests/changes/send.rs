@@ -327,9 +327,19 @@ impl Reader<'_> {
         let properties =
             teams_core::message_properties(quote.as_ref(), &p.mentions, None, &json!([]))
                 .ok_or(Failure::UnsupportedContent)?;
+        // A stored inline image can outlive a cancelled message.
+        let check_access = |uploaded: bool| {
+            still_allowed(record, generation).map_err(|error| {
+                if uploaded {
+                    Failure::DeliveryUnknown
+                } else {
+                    error
+                }
+            })
+        };
         let mut uploads = Vec::new();
         for img in &p.extras.images {
-            still_allowed(record, generation)?;
+            check_access(!uploads.is_empty())?;
             let file = teams_core::image_file_name(img);
             uploads.push(
                 chatsvc::ams::Ams::new(self.session)
@@ -343,7 +353,7 @@ impl Reader<'_> {
             quote.map(|q| q.html).unwrap_or_default(),
             teams_core::chatsvc_mention_html(&body, &p.mentions)
         );
-        still_allowed(record, generation)?;
+        check_access(!uploads.is_empty())?;
         Ok(Messages::new(self.session)
             .post_message_with_id(&target, &html, name, &properties, &record.client_id)
             .await?)

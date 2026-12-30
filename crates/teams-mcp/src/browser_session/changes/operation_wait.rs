@@ -851,3 +851,44 @@ async fn confirmation_timeout_keeps_the_operation_id_after_a_delete_hides_its_ta
     assert_eq!(call(&other, "delete_message", arguments).await, result);
     assert_eq!(fake.sent().len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn revocation_at_the_review_deadline_preserves_the_missed_decision() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let pending = server.submit(write("at-cutoff", "Review")).await.unwrap();
+    tokio::time::advance(Duration::from_secs(300)).await;
+    edit(
+        &server,
+        PermissionChange {
+            send_chats: Some(Access::None),
+            ..Default::default()
+        },
+    );
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let expired = server.submit(write("at-cutoff", "Review")).await.unwrap();
+    assert_eq!(expired["operation_id"], pending["operation_id"]);
+    assert_eq!(expired["state"], "expired");
+    assert_eq!(expired["error"], "review_expired");
+    assert!(fake.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_at_the_review_deadline_preserves_the_missed_decision_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let pending = server.submit(write("at-stop", "Review")).await.unwrap();
+    tokio::time::advance(Duration::from_secs(300)).await;
+    server.shutdown().await.unwrap();
+    drop(server);
+    let restored = fake.manager(&directory);
+    let expired = restored.submit(write("at-stop", "Review")).await.unwrap();
+    assert_eq!(expired["operation_id"], pending["operation_id"]);
+    assert_eq!(expired["state"], "expired");
+    assert_eq!(expired["error"], "review_expired");
+    assert!(fake.sent().is_empty());
+}

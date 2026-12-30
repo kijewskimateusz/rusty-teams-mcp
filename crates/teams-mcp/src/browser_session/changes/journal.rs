@@ -386,3 +386,42 @@ async fn revoke_with_live_send(fail_receipt: bool) {
     })
     .await;
 }
+
+#[tokio::test]
+async fn shutdown_recovers_a_failed_revocation_without_renewing_confirmation() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[Send], false).await;
+    let original = with_server(server, async |client, profile| {
+        let pending = call(client, &send("recovery", "Review")).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::resume();
+        let database = revoke_during_storage_fault(profile).await;
+        database.execute_batch("DROP TRIGGER stop_expiry").unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(40)).await;
+        tokio::time::resume();
+        pending
+    })
+    .await;
+    let restored = fake.manager(&directory);
+    let expired = restored.submit(write("recovery", "Review")).await.unwrap();
+    assert_eq!(expired["operation_id"], original["operation_id"]);
+    assert_eq!(expired["state"], "expired");
+    // The restarted synthetic clock starts near creation. The first
+    // revocation gave us until +70, even though shutdown happened at +50.
+    let client = super::client::connect(&restored).await;
+    tokio::time::pause();
+    let lookup = json!({"operation_id":original["operation_id"],"wait_seconds":30});
+    tokio::time::advance(Duration::from_secs(65)).await;
+    assert_eq!(
+        super::client::call(&client, "get_operation", lookup.clone()).await,
+        expired
+    );
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let timed = super::client::call(&client, "get_operation", lookup).await;
+    assert_eq!(timed["reason"], "confirmation_timeout", "{timed}");
+    assert!(fake.sent().is_empty());
+}

@@ -852,3 +852,52 @@ async fn owner_decisions_blocked_by_a_journal_writer_must_still_beat_delivery() 
         owner.abort();
     }
 }
+
+#[tokio::test]
+async fn a_reader_blocking_journal_commit_cannot_delay_dispatch_past_the_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let server = fake.writable(&directory).await;
+    grant(&server, Some(CHAT), &[React], false).await;
+    let (_, owner) = menu::launch(&server).await;
+    let client = connect(&server).await;
+    let pending = call(
+        &client,
+        "add_reaction",
+        json!({
+            "conversation_id":CHAT,"message_id":"m1","emoji":"👍","idempotency_key":"reader"
+        }),
+    )
+    .await;
+    let id = pending["operation_id"].as_str().unwrap();
+    let ticket = preview(&server, id).await.unwrap();
+    let target = Arc::new(Notify::new());
+    fake.0.lock().unwrap().hold_target = Some(target.clone());
+    let approved: Value = owner_request(&server.profile, &decision(&ticket, true))
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "queued");
+    fake.until(|script| script.hold_target.is_none()).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(29)).await;
+    let reader = rusqlite::Connection::open(server.profile.file("operations.sqlite3")).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    // Reading the schema holds a shared lock without inspecting any operation.
+    reader
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        .unwrap();
+    tokio::time::resume();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        reader.execute_batch("ROLLBACK").unwrap();
+    });
+    let parks = fake.0.lock().unwrap().idle.len();
+    target.notify_one();
+    fake.until(|script| script.idle.len() > parks).await;
+    release.join().unwrap();
+    let outcome = call(&client, "get_operation", json!({"operation_id":id})).await;
+    assert_eq!(outcome["state"], "expired", "{outcome}");
+    assert_eq!(outcome["error"], "dispatch_expired");
+    assert!(fake.sent().is_empty());
+    owner.abort();
+}

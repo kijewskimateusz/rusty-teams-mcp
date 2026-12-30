@@ -205,6 +205,18 @@ pub struct Pending {
 }
 
 impl Pending {
+    fn missed_deadline(&self, now: DateTime<Utc>) -> Option<Failure> {
+        if now < self.record.deadline {
+            None
+        } else if self.schedule_cutoff == Some(self.record.deadline) {
+            Some(Failure::ScheduleExpired)
+        } else if self.record.state == State::Queued {
+            Some(Failure::DispatchExpired)
+        } else {
+            Some(Failure::ReviewExpired)
+        }
+    }
+
     pub(super) fn queued_for(&self, automatic: bool) -> bool {
         self.record.state == State::Queued && self.automatic.is_some() == automatic
     }
@@ -219,7 +231,6 @@ pub struct Queue {
     pub(super) changes: tokio::sync::watch::Sender<()>,
     #[cfg(test)]
     clock: std::sync::OnceLock<(DateTime<Utc>, tokio::time::Instant)>,
-    retry_expiry: Option<DateTime<Utc>>,
     pub pending: BTreeMap<String, Pending>,
     retry_changes: BTreeMap<String, Record>,
 }
@@ -246,15 +257,8 @@ impl Queue {
     }
 
     pub fn open(&mut self, profile: &Profile) -> Result<()> {
-        if let Some(db) = &self.db {
-            if let Some(end) = self.retry_expiry {
-                db.execute(EXPIRE_UNSENT, [end.to_rfc3339()])?;
-                self.retry_expiry = None;
-            }
-            while let Some((id, item)) = self.retry_changes.first_key_value() {
-                self.persist(item)?;
-                self.retry_changes.remove(&id.clone());
-            }
+        if self.db.is_some() {
+            self.flush_changes()?;
             return self.expire();
         }
         let path = profile.file("operations.sqlite3");
@@ -286,7 +290,7 @@ impl Queue {
     }
 
     fn db(&self) -> Result<&Connection> {
-        if self.retry_expiry.is_some() || !self.retry_changes.is_empty() {
+        if !self.retry_changes.is_empty() {
             return Err(Failure::JournalUnavailable);
         }
         self.db.as_ref().ok_or(Failure::JournalUnavailable)
@@ -310,42 +314,45 @@ impl Queue {
         Ok(())
     }
 
-    pub fn revoke(&mut self) {
-        self.changes.send_replace(());
-        self.pending.clear();
-        self.feedback.clear();
-        self.latest_comment = None;
-        self.retry_changes.clear();
-        // Block lookups and reservations until expiry succeeds. A live dispatch
-        // still needs the connection to record its receipt.
-        let end = self
-            .retry_expiry
-            .unwrap_or_else(|| self.now() + CONFIRMATION);
-        self.retry_expiry = self
-            .db
-            .as_ref()
-            .filter(|db| db.execute(EXPIRE_UNSENT, [end.to_rfc3339()]).is_err())
-            .map(|_| end);
+    fn flush_changes(&mut self) -> Result<()> {
+        while let Some((id, item)) = self.retry_changes.first_key_value() {
+            self.persist(item)?;
+            self.retry_changes.remove(&id.clone());
+        }
+        Ok(())
     }
 
-    // Keep unrelated proposals alive even if persisting a revocation fails.
-    // Retry just the affected records on the next authorized lookup.
+    pub fn revoke(&mut self) {
+        self.feedback.clear();
+        self.latest_comment = None;
+        self.restrict_pending(None);
+    }
+
     pub fn restrict(&mut self, settings: &Settings) {
         self.restrict_feedback(settings);
+        self.restrict_pending(Some(settings));
+    }
+
+    // A session ending revokes every pending write. A permissions change
+    // leaves unrelated proposals and their deadlines alone.
+    fn restrict_pending(&mut self, settings: Option<&Settings>) {
         self.changes.send_replace(());
         let now = self.now();
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
-            if job.record.scope.authorize(settings).is_err() {
+            let missed = job.missed_deadline(now);
+            if missed.is_some()
+                || settings.is_none_or(|current| job.record.scope.authorize(current).is_err())
+            {
                 job.record.state = State::Expired;
+                job.record.error = missed;
                 let end = now.min(job.record.deadline) + CONFIRMATION;
                 job.record.confirmation_deadline = Some(end);
                 job.timer.send_replace(Deadline::Confirmation(end));
                 changes.push(job.record.clone());
                 return false;
             }
-            if !settings.skip_review
-                && now < job.record.deadline
+            if settings.is_some_and(|current| !current.skip_review)
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
@@ -358,6 +365,15 @@ impl Queue {
             }
             true
         });
+        if settings.is_none() {
+            // Keep the original confirmation deadline of any earlier revocation
+            // that failed to persist. New expirations replace pending edits.
+            for item in changes {
+                self.retry_changes.insert(item.operation_id.clone(), item);
+            }
+            let _ = self.flush_changes();
+            return;
+        }
         for item in changes {
             if self.persist(&item).is_err() {
                 self.retry_changes.insert(item.operation_id.clone(), item);
@@ -575,20 +591,15 @@ impl Queue {
         error: Option<Failure>,
     ) -> Result<Record> {
         let job = self.pending.get(id).ok_or(Failure::ReviewExpired)?;
-        // Waiting for another SQLite writer counts against the deadline.
-        let transaction = Transaction::new_unchecked(self.db()?, TransactionBehavior::Immediate)?;
+        // Acquire the commit lock before sampling time. Even a reader can
+        // otherwise delay the transition past the deadline.
+        let transaction = Transaction::new_unchecked(self.db()?, TransactionBehavior::Exclusive)?;
         let now = self.now();
         let mut item = job.record.clone();
-        let overdue = now >= item.deadline;
-        if overdue {
+        let missed = job.missed_deadline(now);
+        if missed.is_some() {
             // A recheck can finish before the timer runs at the same deadline.
-            item.error = Some(if job.schedule_cutoff == Some(item.deadline) {
-                Failure::ScheduleExpired
-            } else if item.state == State::Queued {
-                Failure::DispatchExpired
-            } else {
-                Failure::ReviewExpired
-            });
+            item.error = missed;
             item.state = State::Expired;
         } else {
             item.state = state;
@@ -618,7 +629,7 @@ impl Queue {
         } else {
             self.pending.remove(id);
         }
-        if overdue && matches!(state, State::Queued | State::Rejected | State::Executing) {
+        if missed.is_some() && matches!(state, State::Queued | State::Rejected | State::Executing) {
             return Err(Failure::ReviewExpired);
         }
         Ok(item)

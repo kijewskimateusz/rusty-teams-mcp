@@ -704,6 +704,8 @@ whether Teams delivered the original draft.
 If you revoke permission during upload setup, the operation can expire
 with `access_denied` before any bytes are sent. If the file may already
 exist, check for `unknown` with `file_may_remain` and avoid resending.
+An interrupted chat message can also be `unknown` if Teams already
+received an inline image. Check the original operation before trying again.
 
 For an ordinary send, check the selected chat or channel, reply target,
 message, mentions and images. A new group or channel member may see it.

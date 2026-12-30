@@ -28,9 +28,9 @@ Use three [deadlines](../../GLOSSARY.md#writes-and-delivery) for
 The [menu](0079-choose-a-proposal.md) and MCP's `review_before` give the
 same cutoff for recording either decision, including [explicit review](0087-explicit-message-review.md).
 Time spent waiting for journal write access counts toward the cutoff.
-After approval, include the wait
-for the Teams session and the final permission and target checks in the
-30 seconds. Enter `executing` strictly before the dispatch deadline.
+After approval, the 30 seconds include the wait for the Teams session
+and the final permission and target checks. Enter `executing` strictly
+before the dispatch deadline.
 All clients share the deadlines. Previews, retries and status checks
 never reset them.
 

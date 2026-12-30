@@ -284,7 +284,9 @@ impl Transport for Fake {
                         let value = script.evaluate(expression);
                         let hold = if expression.contains("/v1.0/me?") {
                             script.hold_identity.take()
-                        } else if value["results"][0]["body"]["uploadUrl"].is_string() {
+                        } else if value["results"][0]["body"]["uploadUrl"].is_string()
+                            || expression.contains("sharingMode: 'Inline'")
+                        {
                             script.hold_upload.take()
                         } else if expression.contains("/searchservice/api/v2/query") {
                             script.hold_search.take()
