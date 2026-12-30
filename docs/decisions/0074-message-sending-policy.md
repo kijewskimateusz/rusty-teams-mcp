@@ -9,6 +9,10 @@ date: 2026-12-24
 instructions to every write. The sending policy and the explanation of
 a blocked send still apply only to chat messages, channel posts and replies.
 
+[ADR 0087](0087-explicit-message-review.md) lets a user require approval
+for one of those messages even when the policy is `direct`. The policy
+still describes the default for a new send. A blocked send stays blocked.
+
 ## Context
 
 An assistant can read chats A and B while the owner permits sending only

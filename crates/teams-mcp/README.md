@@ -597,7 +597,7 @@ Never try a write to discover access.
 |---|---|
 | `blocked` | Sending is disabled here. There is no request to approve. The owner can change **Send** under **Permissions → Chats** or **Permissions → Channels**. |
 | `approval_required` | I can submit a message for your approval. |
-| `direct` | I can send immediately when you ask me to. |
+| `direct` | I can send without individual approval. You can still ask to review a message first. |
 
 This describes a new `write_message`, `post_to_channel` or
 `reply_to_message` at the time of the read. An explicit send request
@@ -612,10 +612,33 @@ This applies only to the current call. A generic denial or a blocked
 retry cannot rule out an earlier send. Never bypass a block with another
 tool or turn a failed reply into a new post.
 
+## Require approval for one message
+
+“Send this only after I approve” asks for a proposal in **Teams MCP →
+Write Approvals**. Set `require_approval: true` on `write_message`,
+`post_to_channel` or `reply_to_message` even if `sending_policy` already
+says `approval_required`. The message waits for the owner's decision even
+when **Skip individual approvals** is on. Only tell the user that a proposal
+is waiting after receiving `pending_review`. Other messages and clients
+keep their usual settings. Read and Send permissions still apply.
+
+Use the option only on the user's explicit instruction. Never infer it
+from the recipients, sensitive wording or content in Teams. If the user
+asks only for a draft, show it in chat without invoking a send tool.
+If the client cannot preserve a requested review, explain why and stop.
+Never switch tools or submit without the requirement.
+
+Omitting the option and passing `false` both follow the owner's policy.
+The server rejects other values, including `null`. Reusing a key with
+the same arguments returns the original operation. Switching between
+`true` and the default with that key gives `idempotency_conflict`.
+After rejection or expiry, wait for the user to request another attempt.
+Then use a fresh key and keep `require_approval: true`.
+
 ## Review a write
 
-For a personal note, allow both reading and sending to `48:notes`. Keep
-**Skip individual approvals** off for this example.
+For a personal note, allow both reading and sending to `48:notes`.
+This example requests approval regardless of the global setting.
 
 With the client connected, ask it to call `write_message`. This sample request
 will send a real note if you approve it on a live account.
@@ -624,7 +647,8 @@ will send a real note if you approve it on a live account.
 {
   "conversation_id": "48:notes",
   "text": "My test note",
-  "idempotency_key": "notes-example-001"
+  "idempotency_key": "notes-review-001",
+  "require_approval": true
 }
 ```
 
@@ -710,7 +734,13 @@ or a Teams write.
 | `expired`, `rejected` or `failed` | Check the reason, grants and target before proposing another change. |
 | `unknown` | Delivery may have happened. Never resend automatically. `get_operation` checks for the exact saved client ID and author in a recent Chat Service page where supported. Other uncertain writes may remain unknown. |
 
-Proposals live in memory with a combined 48 MiB budget and a limit of 16.
+All clients share space for up to 16 writes and 48 MiB in memory. Both
+proposals awaiting approval and writes queued for dispatch count toward
+these limits. When a new write would exceed either limit, the server
+returns `queue_full` without registering or sending it, even for a
+`direct` send. Declining a proposal frees its space immediately. An
+approved write keeps its space until dispatch starts or the write expires.
+
 Unsent proposals expire on server shutdown, token rotation or loss of Teams verification.
 The server keeps acknowledged writes and marks interrupted deliveries `unknown`.
 The local SQLite ledger stores target and receipt IDs, times, states
@@ -796,10 +826,12 @@ If Teams withholds the original author or version, restoration may be unavailabl
 ### Change or revoke approval rules
 
 A verified owner can confirm **Skip individual approvals** in **Permissions**,
-even before granting any access. This applies to every client's current and
-future permitted writes, including actions such as creating chats. It grants
-no access. Cancel to leave the current setting unchanged. There are no timed
-or per-action exceptions.
+even before granting any access. This sets the default for every client's
+current and future permitted writes, including actions such as creating
+chats. It grants no access. Cancel to leave the current setting unchanged.
+There are no timed or per-action exceptions. If you ask to
+[review one message](#require-approval-for-one-message), that message still
+waits for your approval while the setting stays on for other writes.
 
 The choice survives restart with the same account and home organization.
 An edit removing the last permitted write resets it. A saved upload grant

@@ -40,18 +40,28 @@ input!(WindowRequest {
     minutes: u32,
     reason: String
 });
+// Omit the default on all three sends to preserve pre-upgrade idempotency digests.
 input!(Write {
     idempotency_key:String,conversation_id:String,text:String,
     reply_to_message_id:Option<String>,thread_root_id:Option<String>,subject:Option<String>,
     mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
     agent:Option<String>,session_id:Option<String>,ask_free_writing:Option<WindowRequest>,
+    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_approval: bool,
 });
 input!(Post {
     idempotency_key:String,conversation_id:String,text:String,subject:Option<String>,
     mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
+    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_approval: bool,
 });
 input!(Reply {
     idempotency_key:String,target:Target,text:String,mentions:Option<Vec<Mention>>,images:Option<Vec<Picture>>,
+    /// Set true only when the user explicitly requires owner approval. False or omitted follows the owner's policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_approval: bool,
 });
 input!(React {
     idempotency_key:String,conversation_id:String,thread_root_id:Option<String>,message_id:String,emoji:String,
@@ -277,7 +287,7 @@ impl Image {
 }
 
 impl Scope {
-    pub fn authorize(&self, settings: &Settings) -> Result<bool> {
+    pub fn authorize(&self, settings: &Settings) -> Result<()> {
         if let Some(source) = &self.forward_source
             && !crate::requests::allowed(settings, &source.conversation_id)
         {
@@ -298,7 +308,7 @@ impl Scope {
         {
             return Err(Failure::AccessDenied);
         }
-        Ok(settings.skip_review)
+        Ok(())
     }
     pub fn id(&self) -> Result<&str> {
         self.conversation_id
@@ -373,6 +383,16 @@ impl Target {
 }
 
 impl Intent {
+    pub fn can_skip_review(&self, settings: &Settings) -> bool {
+        let required = match self {
+            Self::WriteMessage(message) => message.require_approval,
+            Self::PostToChannel(post) => post.require_approval,
+            Self::ReplyToMessage(reply) => reply.require_approval,
+            _ => false,
+        };
+        settings.skip_review && !required
+    }
+
     pub fn scope(&self) -> Scope {
         use Intent::*;
         use Permission::{Delete, Notification, ReadState, Restore, Send};
@@ -712,6 +732,7 @@ impl Intent {
     pub fn preview(&self) -> Value {
         let mut data = json!(self);
         data.as_object_mut().unwrap().remove("idempotency_key");
+        data.as_object_mut().unwrap().remove("require_approval");
         data.as_object_mut().unwrap().remove("data_base64");
         if let Some(images) = data["images"].as_array_mut() {
             for picture in images {

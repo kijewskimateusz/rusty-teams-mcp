@@ -12,6 +12,12 @@ text may change during review. The address, one-to-one recipient, authored
 content, account, permissions and explicit mentions remain bound to the
 proposal. Other writes retain their existing checks.
 
+[ADR 0087](0087-explicit-message-review.md) requires owner approval for
+a message submitted with an explicit request for review even when the
+global review exception is on. Only the owner can approve the proposal.
+Retry matching includes the explicit requirement. Ordinary requests keep
+their existing digests.
+
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

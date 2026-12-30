@@ -68,7 +68,7 @@ from GitHub Actions to a local Mac.
 | [0045](0045-isolated-browser-control.md) | Separate client profiles superseded by [0082](0082-http-only.md) — Keep browser control private to the MCP process |
 | [0046](0046-mcp-history.md) | Proposed for this fork — Read Teams history on demand and scope replies to their post |
 | [0047](0047-mcp-activity-and-events.md) | EOF handling superseded by [0082](0082-http-only.md) — Read Activity on demand and share a temporary listener |
-| [0048](0048-mcp-reviewed-writes.md) | Review Teams writes outside MCP and reconcile interrupted delivery — [0081](0081-message-approval-scope.md) narrows the dispatch comparison for ordinary sends. Other writes keep their checks. |
+| [0048](0048-mcp-reviewed-writes.md) | Review Teams writes outside MCP and reconcile interrupted delivery — [0081](0081-message-approval-scope.md) narrows the dispatch comparison for ordinary sends. Other writes keep their checks. [0087](0087-explicit-message-review.md) keeps explicitly requested message review in force under the global exception and includes it in retry matching. Ordinary request digests stay unchanged. |
 | [0049](0049-server-workspace-and-packaging.md) | Stdio and demo superseded by [0082](0082-http-only.md) — Build and distribute the standalone server |
 | [0050](0050-mcp-search-and-event-diagnostics.md) | Proposed for this fork — Bound search checks per page and explain gaps per wait |
 | [0051](0051-mcp-saved-pins-and-follow.md) | Proposed for this fork — Separate private saved items from shared pins |
@@ -82,7 +82,7 @@ from GitHub Actions to a local Mac.
 | [0059](0059-single-session.md) | Single-client limit superseded by [0082](0082-http-only.md) — Use one Teams session per installation |
 | [0060](0060-menu-server-start.md) | Refresh policy superseded by [0076](0076-menu-bar-readiness.md), stdio attachment by [0082](0082-http-only.md) and date display by [0085](0085-menu-teams-session.md) — Start one stdio session from the menu |
 | [0061](0061-streamable-http.md) | Transport choice superseded by [0082](0082-http-only.md) and manual startup by [0083](0083-server-startup.md) — Offer Streamable HTTP on loopback |
-| [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu |
+| [0062](0062-menu-permissions.md) | Proposed for this fork — Manage access and direct sending from the menu. [0087](0087-explicit-message-review.md) lets a user require approval for one message while direct sending stays enabled. Grants stay unchanged. |
 | [0063](0063-menu-message-review.md) | Review deadline superseded by [0075](0075-wait-for-operation.md) and pending count by [0076](0076-menu-bar-readiness.md) — [0079](0079-choose-a-proposal.md) keeps private menu review and lets the owner choose any request and continue on acknowledgement. |
 | [0064](0064-chrome-launch.md) | Proposed for this fork — Skip the temporary app clone for managed Google Chrome |
 | [0065](0065-conversation-picker.md) | Proposed for this fork — Select individual conversations in the macOS menu |
@@ -94,7 +94,7 @@ from GitHub Actions to a local Mac.
 | [0071](0071-pr-checks.md) | Proposed for this fork — Require separate results for code and pull request validation |
 | [0072](0072-pr-issue-references.md) | Superseded by [0073](0073-local-issue-guidance.md) — Declare which issues a pull request completes |
 | [0073](0073-local-issue-guidance.md) | Reference format superseded by [0077](0077-commit-and-pr-references.md) — Guide issue linking in the pull request workflow |
-| [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message. [0080](0080-pending-review-guidance.md) extends review guidance to all writes. Sending policy stays specific to messages. |
+| [0074](0074-message-sending-policy.md) | Proposed for this fork — Distinguish sending policy from the outcome of a message. [0080](0080-pending-review-guidance.md) extends review guidance to all writes. Sending policy stays specific to messages. [0087](0087-explicit-message-review.md) allows review of one message without changing that policy. |
 | [0075](0075-wait-for-operation.md) | Proposed for this fork — Wait for a message outcome by operation ID. [0080](0080-pending-review-guidance.md) extends review guidance and [0081](0081-message-approval-scope.md) clarifies approval scope. Message deadlines stay the same. |
 | [0076](0076-menu-bar-readiness.md) | Proposed for this fork — Show readiness and pending reviews in the macOS menu bar |
 | [0077](0077-commit-and-pr-references.md) | Superseded by [0078](0078-commit-issue-references.md) — Carry issue references from commits into pull requests |
@@ -107,6 +107,7 @@ from GitHub Actions to a local Mac.
 | [0084](0084-offline-transport-checks.md) | Proposed for this fork — Test MCP over HTTP separately from the packaged app |
 | [0085](0085-menu-teams-session.md) | Proposed for this fork — Keep the Teams session open when the owner stops MCP |
 | [0086](0086-menu-silent-resume.md) | Proposed for this fork — Resume the saved Teams sign-in when the menu app launches |
+| [0087](0087-explicit-message-review.md) | Proposed for this fork — Require owner approval for a single message |
 | [0090](0090-cancel-start-port.md) | Proposed for this fork — Keep port edits in the open panel and restore the saved port on cancellation |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).
