@@ -6,7 +6,7 @@ choice of a per-message option and how it affects retries.
 
 ## User need
 
-I have **Skip individual approvals** on. When I say “Reply ‘I agree’ to
+I have the [review exception](ISSUE-36.md) for replies on. When I say “Reply ‘I agree’ to
 the Planning message, but send it only after I approve”, I want to see
 the reply in **Teams MCP → Write Approvals**. I can decline it or let it
 expire without sending anything. My next routine message can still go
@@ -16,7 +16,7 @@ out without individual approval if there is room in the shared queue.
 
 | User request | Assistant behavior |
 |---|---|
-| “Can you send to Planning?” | Read `sending_policy`. Create no operation. |
+| “Can you send to Planning?” | Read the relevant entry in `write_policies`. Create no operation. |
 | “Draft a reply for me.” | Show a draft in the assistant conversation. Create no Teams proposal. |
 | “Send this confidential update.” | Submit once under the owner's usual policy. The word “confidential” alone does not request review. |
 | “Send this only after I approve.” | Submit once with `require_approval: true`, even if the last policy read already said `approval_required`. |
@@ -103,8 +103,8 @@ for [up to seven days](crates/teams-mcp/README.md#review-a-write).
 
 ## Acceptance criteria and synthetic tests
 
-Start with **Skip individual approvals** on and a readable chat with Send
-enabled. Submit `write_message` with `require_approval: true`. Expect one
+Select **New chat messages** in **Review exceptions** and grant Send in a
+readable chat. Submit `write_message` with `require_approval: true`. Expect one
 pending proposal and zero Teams writes until the owner approves it.
 Use an isolated profile and synthetic data throughout.
 
@@ -122,7 +122,7 @@ for interpreting the user's words and presenting the response.
 - [x] Check the three input schemas and assistant instructions against the examples above. Reject invalid values, misspelled or misplaced arguments and the option on forwards, uploads and schedules. Create no proposals or Teams writes for these calls.
 - [x] Run the table for each tool. With `true`, include a chat, a channel post and replies in a chat and a channel thread. Include supported images and mentions. Check the exact preview, one queue entry per proposal and zero sends or image uploads before approval.
 - [x] Check the same pending guidance on submission, duplicate calls and `get_operation`. The assistant instructions call for one prompt with the menu location and deadline, and require `succeeded` before dependent work. The prompt fields disappear when the proposal leaves review.
-- [x] Change the global setting after a policy read, during submission, while pending and after approval while queued. The explicit request keeps its deadline and needs exactly one decision. A permitted ordinary send from the second client still follows the owner's policy.
+- [x] Change the group exception after a policy read, during submission, while pending and after approval while queued. The explicit request keeps its deadline and needs exactly one decision. A permitted ordinary send from the second client still follows the owner's policy.
 - [x] Close the preview and verify the proposal stays pending. Approve once and try the same decision again. Verify one send to the intended address with the approved content. Check that MCP cannot approve or retrieve the private proof.
 - [x] Decline a proposal. Separately let one expire while pending and another after approval while queued. Verify zero sends in each case.
 - [x] Revoke and restore read or send access before dispatch. The operation stays expired. Check an unavailable journal and unreadable destination separately. Neither allows an automatic send.

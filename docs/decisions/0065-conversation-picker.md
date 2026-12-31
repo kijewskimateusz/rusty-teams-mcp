@@ -1,9 +1,15 @@
 ---
-status: proposed
+status: superseded
 date: 2026-12-18
+superseded-by: 0095-review-exceptions.md
 ---
 
 # ADR 0065 — Select individual conversations in the macOS menu
+
+[ADR 0095](0095-review-exceptions.md#when-access-changes) replaces the
+blanket reset on selection changes. A review exception survives while
+the profile still permits an action in its group. Picker access remains
+private and edits still require the current revision.
 
 ## Context
 

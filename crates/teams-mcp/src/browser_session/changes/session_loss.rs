@@ -16,7 +16,7 @@ async fn pending(manager: &Arc<Manager>) -> Value {
     grant(manager, Some(CHAT), &[Send, React], false).await;
     let pending = manager.submit(write("pending", "Review")).await.unwrap();
     assert_eq!(pending["state"], "pending_review");
-    assert_eq!(manager.status()["skip_review"], false);
+    assert!(manager.settings().review_exceptions.is_empty());
     pending
 }
 
@@ -70,7 +70,7 @@ async fn verification_outage_has_the_same_effect_for_every_entry_point() {
         assert_eq!(status["state"], snapshot["state"]);
         assert_eq!(status["last_error"], snapshot["last_error"]);
         assert!(snapshot.get("pending_messages").is_none());
-        assert_eq!(status["skip_review"], false);
+        assert!(manager.settings().review_exceptions.is_empty());
         assert!(snapshot.get("verified").is_none());
         assert!(manager.menu_permissions(Default::default()).is_err());
         assert_eq!(status["chat_access"], "selected");
@@ -150,7 +150,7 @@ async fn feature_failure_preserves_work_and_only_verified_success_restores_the_c
     fake.service(|s| s.messages.insert("m2".into(), raw("m2", "Second")));
     let item = pending(&manager).await;
     skip(&manager, true);
-    let original = manager.status();
+    let original = manager.settings();
     let client = connect(&manager).await;
     let cache = || {
         call(
@@ -180,7 +180,10 @@ async fn feature_failure_preserves_work_and_only_verified_success_restores_the_c
         json!({"code":"offline","session_lost":false})
     );
     assert_eq!(manager.status()["state"], "degraded");
-    assert_eq!(manager.status()["skip_review"], original["skip_review"]);
+    assert_eq!(
+        manager.settings().review_exceptions,
+        original.review_exceptions
+    );
     assert_eq!(
         manager.review().unwrap().unwrap()["expires"],
         item["review_before"]
@@ -248,7 +251,7 @@ async fn missing_sender_at_the_last_dispatch_check_blocks_only_that_send() {
         manager.review().unwrap().unwrap()["operation_id"],
         other["operation_id"]
     );
-    assert_eq!(manager.status()["skip_review"], false);
+    assert!(manager.settings().review_exceptions.is_empty());
 }
 
 #[tokio::test]
@@ -289,7 +292,7 @@ async fn loss_stops_waits_expires_consent_and_cursors_and_keeps_receipts() {
     assert_eq!(failed, json!({"code":"offline","session_lost":true}));
     assert_eq!(wait, failed);
     assert_eq!(manager.status()["listening"], false);
-    assert_eq!(manager.status()["skip_review"], true);
+    assert!(!manager.settings().review_exceptions.is_empty());
     assert!(manager.review().is_err());
     assert_eq!(fake.0.lock().unwrap().stopped, 1);
     let before = fake.calls();

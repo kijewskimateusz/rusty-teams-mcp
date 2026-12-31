@@ -17,6 +17,13 @@ proposal's ID and one-use proof. See the
 [menu permissions guide](../../crates/teams-mcp/README.md#menu-permissions)
 for current sending scopes and review settings.
 
+[ADR 0095](0095-review-exceptions.md) replaces the shared sending mode
+and scope-wide reset with separate review choices that survive while
+access remains in the group. [ADR 0096](0096-review-exception-migration.md)
+preserves the global exception on upgrade. The earlier direct-send mode
+alone carries over only the sending scope. Private decisions still apply
+to one proposal.
+
 ## Context
 
 The [menu permissions](0062-menu-permissions.md) let the owner disable sending

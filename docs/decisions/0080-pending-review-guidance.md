@@ -11,6 +11,10 @@ after the first `wait_timeout` for other writes. All writes share the
 same rules for timed checks. The review location, deadline and one-time
 prompt still apply to every pending proposal.
 
+[ADR 0097](0097-write-policies.md) adds guidance for checking each
+action before submission. The review instructions for an existing
+operation still depend on its actual state.
+
 ## Context
 
 A chat message and a reaction can wait in the same review queue.

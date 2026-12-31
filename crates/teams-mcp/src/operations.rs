@@ -293,28 +293,17 @@ impl Image {
 }
 
 impl Scope {
-    pub fn authorize(&self, settings: &Settings) -> Result<()> {
+    // The returned exception applies to the group. A request can still require review.
+    pub fn authorize(&self, settings: &Settings) -> Result<bool> {
         if let Some(source) = &self.forward_source
             && !crate::requests::allowed(settings, &source.conversation_id)
         {
             return Err(Failure::AccessDenied);
         }
-        let publishing = matches!(
-            self.permission,
-            Permission::Send | Permission::Forward | Permission::Upload
-        ) || (self.permission == Permission::Schedule
-            && self.tool != "cancel_scheduled");
-        if publishing && !settings.sends_to(self.id()?) {
-            return Err(Failure::AccessDenied);
-        }
-        if self.permission != Permission::Send
-            && settings
-                .grant(self.permission, self.conversation_id.as_deref())
-                .is_none()
-        {
-            return Err(Failure::AccessDenied);
-        }
-        Ok(())
+        let action = crate::policy::Action::from_tool(&self.tool, self.message_id.is_some())
+            .filter(|action| action.permission() == self.permission)
+            .ok_or(Failure::AccessDenied)?;
+        action.authorize(settings, self.conversation_id.as_deref())
     }
     pub fn id(&self) -> Result<&str> {
         self.conversation_id
@@ -389,14 +378,14 @@ impl Target {
 }
 
 impl Intent {
-    pub fn can_skip_review(&self, settings: &Settings) -> bool {
+    pub fn can_skip_review(&self, group_exception: bool) -> bool {
         let required = match self {
             Self::WriteMessage(message) => message.require_approval,
             Self::PostToChannel(post) => post.require_approval,
             Self::ReplyToMessage(reply) => reply.require_approval,
             _ => false,
         };
-        settings.skip_review && !required
+        group_exception && !required
     }
 
     pub fn scope(&self) -> Scope {

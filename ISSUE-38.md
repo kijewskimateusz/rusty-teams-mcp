@@ -42,8 +42,8 @@ to start it, even if another change occupies the Teams session.
 
 ### Changes to automatic approval
 
-If the owner turns off **Skip individual approvals**, return only
-unexpired, unsent automatic writes still in `queued` to review. A write
+If the owner turns off a [review exception](ISSUE-36.md), return only
+that group's unexpired automatic writes still in `queued` to review. A write
 created at 12:00:00 and moved to review at 12:00:20 has until 12:05:00
 for a decision. Its former 12:00:30 dispatch deadline no longer applies.
 Approval at 12:01:00 gives it until 12:01:30 to start.

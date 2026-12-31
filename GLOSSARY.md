@@ -17,7 +17,8 @@ same terms apply in the macOS menu and the MCP tools.
 - **Conversation scope** — The chats and channels the **owner** lets clients read. Each category can include none, a selection or all available conversations.
 - **Grant** — Permission from the **owner** to read data or perform a particular action within its scope. A grant can cover many requests, each of which may still require **approval**.
 - **Sending scope** — The readable chats and channels where clients may publish. Forwarding, posting files and creating or updating scheduled messages each need an additional grant at the destination.
-- **Sending policy** — The **owner**'s default rule for a new chat message, channel post or reply in a readable **conversation**. Sending is blocked, requires individual **approval** or can proceed without it under the **global review exception**.
+- **Write policy** — Whether the requested action is supported for the destination and how the **owner**'s current **grants** and **review exceptions** apply to a new request. A supported action can be blocked, require individual **approval** or proceed directly.
+- **Sending policy** — The default **write policy** for a new chat message, channel post or reply in a readable **conversation**. A reply can have a different policy from a new message in the same conversation.
 - **Verified session** — A running session that has checked the account and home organization and is ready or operating with limited features. A saved timestamp alone cannot unlock settings.
 - **Server startup preference** — The **owner**'s saved choice to start the server after Teams verification on each app launch or to leave it stopped. The preference can be on while the server is still waiting for a **verified session**.
 - **HTTP settings** — The local port, client token and **server startup preference** for one installation. The **owner** can reset them while keeping the **Teams session**, **grants** and **operation journal**.
@@ -48,16 +49,19 @@ same terms apply in the macOS menu and the MCP tools.
 - **Review queue** — The **proposals** awaiting the **owner**'s decision across all **MCP clients**, listed in order of arrival. The owner can decide on any proposal, which then leaves the queue even if delivery is still in progress.
 - **Review decision** — The **owner**'s choice to approve or decline one **proposal**. An approved **operation** can still fail, expire or have an **unknown outcome**.
 - **Approval** — The **owner**'s one-use consent to a particular **proposal**. The target and permissions must still be valid at dispatch.
-- **Explicit request for review** — The user's instruction to require the **owner**'s **approval** for one chat message, channel post or reply even when the **global review exception** is on. The request leaves the **sending policy** and **grants** unchanged.
+- **Explicit request for review** — The user's instruction to require the **owner**'s **approval** for one chat message, channel post or reply even when its **action group** has a **review exception**. The request leaves the **sending policy** and **grants** unchanged.
 - **Review feedback** — An optional private comment from the **owner** to the requesting assistant about a **review decision**. It stays out of the Teams conversation and carries no **grant** or **approval**.
 - **Feedback key** — A private reference that lets the requesting assistant retrieve **review feedback** for one **operation** while it still has access. It cannot authorize a change or approve a **proposal**.
 - **Feedback receipt** — The requesting assistant's explicit acknowledgement that it received the **review feedback** for one **operation**. It says nothing about delivery in Teams or whether the assistant acted on the comment.
 - **Follow-up operation** — A new **operation** requested in response to **review feedback**, such as a shorter reply after a decline or a pin after a successful post. It has its own permission and **approval** requirements.
-- **Queued** (`queued`) — An **operation** awaiting execution after **approval** or under the **global review exception**. It can still expire before it starts.
+- **Queued** (`queued`) — An **operation** awaiting execution after **approval** or under a **review exception**. It can still expire before it starts.
 - **Review deadline** — The time before which the **owner** must approve or decline a **proposal**. A proposal still awaiting a decision at that time expires.
 - **Dispatch deadline** — The time before which a **queued** operation must start. A timely **approval** can allow a start after the **review deadline**.
 - **Confirmation deadline** — The time when the assistant stops actively waiting for a verified outcome of an **operation**. The operation can continue and the assistant can check its outcome later using the same operation ID.
-- **Global review exception** — The verified **owner**'s choice to let all clients skip individual approval by default for current and future permitted writes. It grants no access and leaves an **explicit request for review** in force.
+- **Action group** — One or more actions that share a single review choice. Creating, updating and cancelling a **scheduled message** belong to the same group even though cancellation has different access requirements.
+- **Review exception** — The verified **owner**'s standing choice to skip individual **approval** for an **action group** across all **MCP clients** sharing a **profile**. Each action still requires its usual **grants**.
+- **Inactive review exception** — A saved **review exception** for which the **profile** currently lacks the **grants** to perform any action in the group.
+- **Global review exception** — The former choice to skip individual **approval** for all permitted writes. [Upgrading](crates/teams-mcp/README.md#upgrading-permissions) converts it to the original 18 **action groups**.
 - **Idempotency key** — A client-supplied identifier for one intended write. During the deduplication period, identical retries refer to the same **operation** and different arguments with that key conflict.
 - **Operation journal** — The local record of recent write attempts, targets, **review decisions** and outcomes used to recognize retries across restarts. It excludes **review feedback**, message bodies, attachments and credentials.
 - **Unknown outcome** (`unknown`) — The server cannot tell whether Teams applied some or all of an **operation**. Check the existing operation before considering another write and never resend automatically.

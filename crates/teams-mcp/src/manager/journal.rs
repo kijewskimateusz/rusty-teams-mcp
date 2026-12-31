@@ -357,9 +357,8 @@ impl Queue {
         let mut changes = Vec::new();
         self.pending.retain(|_, job| {
             let missed = job.missed_deadline(now);
-            if missed.is_some()
-                || settings.is_none_or(|current| job.record.scope.authorize(current).is_err())
-            {
+            let exception = settings.and_then(|current| job.record.scope.authorize(current).ok());
+            if missed.is_some() || exception.is_none() {
                 job.record.state = State::Expired;
                 job.record.error = missed;
                 let end = now.min(job.record.deadline) + CONFIRMATION;
@@ -368,7 +367,7 @@ impl Queue {
                 changes.push(job.record.clone());
                 return false;
             }
-            if settings.is_some_and(|current| !current.skip_review)
+            if exception == Some(false)
                 && let Some(automatic) = job.automatic.take()
             {
                 automatic.cancel();
@@ -441,8 +440,7 @@ impl Queue {
         draft: Option<DraftProof>,
     ) -> Result<Record> {
         let scope = action.scope();
-        scope.authorize(settings)?;
-        let automatic = action.can_skip_review(settings);
+        let automatic = action.can_skip_review(scope.authorize(settings)?);
         let now = self.now();
         let mut schedule_cutoff = None;
         if let Some(proof) = &draft {
@@ -687,7 +685,17 @@ mod tests {
     }
 
     fn reserve(queue: &mut Queue, settings: &Settings, key: &str) -> Record {
-        let args = json!({"conversation_id":"48:notes","text":"synthetic","idempotency_key":key});
+        reserve_message(queue, settings, key, None)
+    }
+
+    fn reserve_message(
+        queue: &mut Queue,
+        settings: &Settings,
+        key: &str,
+        reply_to: Option<&str>,
+    ) -> Record {
+        let args = json!({"conversation_id":"48:notes","text":"synthetic","idempotency_key":key,
+            "reply_to_message_id":reply_to});
         let action = Arc::new(Intent::WriteMessage(
             serde_json::from_value(args.clone()).unwrap(),
         ));
@@ -705,6 +713,8 @@ mod tests {
 
     #[test]
     fn changing_review_only_requeues_automatic_jobs_and_never_renews_a_deadline() {
+        use crate::ReviewGroup::{NewChatMessage, Reply};
+
         let (_temp, profile, mut settings, mut queue) = fixture();
         let pending = reserve(&mut queue, &settings, "waiting");
         let manual = reserve(&mut queue, &settings, "approved");
@@ -712,17 +722,24 @@ mod tests {
         let manual = queue
             .decide(&manual.operation_id, &proof, true, None)
             .unwrap();
-        settings.skip_review = true;
+        settings.review_exceptions.extend([NewChatMessage, Reply]);
         queue.restrict(&settings);
         let auto = reserve(&mut queue, &settings, "automatic");
+        let reply = reserve_message(&mut queue, &settings, "reply", Some("m1"));
         assert_eq!(auto.state, State::Queued);
+        assert_eq!(reply.state, State::Queued);
         for enabled in [false, true] {
-            settings.skip_review = enabled;
+            if enabled {
+                settings.review_exceptions.insert(NewChatMessage);
+            } else {
+                settings.review_exceptions.remove(&NewChatMessage);
+            }
             queue.restrict(&settings);
             for (record, state) in [
                 (&manual, State::Queued),
                 (&pending, State::PendingReview),
                 (&auto, State::PendingReview),
+                (&reply, State::Queued),
             ] {
                 let item = queue.get(&settings, &record.operation_id).unwrap();
                 assert_eq!(item.state, state);
@@ -744,7 +761,7 @@ mod tests {
         queue.restrict(&revoked);
         queue.restrict(&settings);
         queue.open(&profile).unwrap();
-        for record in [manual, pending, auto] {
+        for record in [manual, pending, auto, reply] {
             assert_eq!(
                 queue.get(&settings, &record.operation_id).unwrap().state,
                 State::Expired
@@ -801,7 +818,9 @@ mod tests {
     #[test]
     fn deadline_is_checked_on_use_for_automatic_and_manual_writes() {
         let (_temp, _profile, mut settings, mut queue) = fixture();
-        settings.skip_review = true;
+        settings
+            .review_exceptions
+            .insert(crate::policy::ReviewGroup::NewChatMessage);
         let automatic = reserve(&mut queue, &settings, "auto");
         assert_eq!(automatic.state, State::Queued);
         assert_eq!(
@@ -809,7 +828,7 @@ mod tests {
             automatic.created_at + Duration::seconds(30)
         );
         let past = Utc::now() - Duration::seconds(1);
-        settings.skip_review = false;
+        settings.review_exceptions.clear();
         queue
             .pending
             .get_mut(&automatic.operation_id)

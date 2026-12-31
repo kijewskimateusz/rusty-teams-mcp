@@ -26,6 +26,30 @@ async fn picker(root: &Path, edits: Value) -> Output {
 }
 
 #[tokio::test]
+async fn conflicting_profile_settings_cannot_enable_automatic_writes_on_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    Helper::start(&root).await.close().await;
+    for fields in [
+        r#""send_chats":"all","skip_review":false,"skip_review":true"#,
+        r#""send_chats":"all","review_exceptions":[],"review_exceptions":["new_chat_message"]"#,
+        r#""send_chats":"all","skip_review":true,"review_exceptions":[]"#,
+        r#""send_chats":"all","review_exceptions":["unknown_action"]"#,
+        r#""send_chats":"all","review_exceptions":true"#,
+        r#""send_chats":"none","skip_review":true,"grants":[{"permission":"download","permission":"delete","conversation_id":"48:notes"}]"#,
+        r#""send_chats":{"selected":["48:notes"],"selected":["19:other@thread.v2"]},"skip_review":true"#,
+    ] {
+        let data = format!(
+            r#"{{"browser":"chrome","identity":{{"user_id":"example","tenant_id":"org"}},"chats":"all","send_channels":"none","mismatch":false,{fields}}}"#
+        );
+        fs::write(root.join("p-work.json"), data).unwrap();
+        let output = cli(&root).arg("menu-status").output().await.unwrap();
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["server"], "unavailable", "{fields}");
+    }
+}
+
+#[tokio::test]
 async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() {
     let dir = tempfile::tempdir().unwrap();
     let root = &dir.path().join("data");
@@ -43,6 +67,7 @@ async fn stored_identity_and_timestamp_cannot_unlock_menu_or_retired_commands() 
             json!({}),
             json!({"revision":"old","chats":"none"}),
             json!({"skip_review":true,"confirmed":true}),
+            json!({"revision":"old","review_exceptions":["reply"]}),
             json!({"minutes":1}),
         ] {
             let denied = picker(root, request).await;

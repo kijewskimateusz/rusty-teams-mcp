@@ -22,6 +22,10 @@ their existing digests.
 journal. Feedback and its key stay in memory. Journal retention,
 deduplication and dispatch checks stay the same.
 
+[ADR 0095](0095-review-exceptions.md) replaces temporary exceptions in a
+single conversation with standing choices for the profile. One-use
+approvals, dispatch checks and journal recovery still apply.
+
 ## Context
 
 The [stdio process](0043-standalone-teams-mcp.md) has no desktop outbox or

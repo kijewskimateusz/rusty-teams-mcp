@@ -6,6 +6,10 @@ superseded-by:
 
 # ADR 0094 — Separate the owner's decision from dispatch and confirmation
 
+[ADR 0095](0095-review-exceptions.md#changes-during-a-request) replaces
+the global switch. Turning off an exception restores review only for
+that group's unexpired automatic writes. The deadlines below still apply.
+
 ## Context
 
 A reaction and a reply can reach **Write Approvals** together and expire
